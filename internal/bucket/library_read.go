@@ -98,6 +98,31 @@ func (b *Bucket) GetLibraryObjectWithin(ctx context.Context, objectKey string, l
 	return data, nil
 }
 
+// OpenLibraryObject opens a PRIVATE library object for streaming. It has the same segment and
+// legacy-source gates as GetLibraryObject, but no in-memory size ceiling: callers must stream and
+// close the returned body. Stat happens before return so a missing object can be skipped before a
+// ZIP entry header is written.
+func (b *Bucket) OpenLibraryObject(ctx context.Context, objectKey string) (io.ReadCloser, int64, error) {
+	key := strings.Trim(objectKey, "/")
+	if !isManagedKeyInSegment(key, libraryFolder) {
+		return nil, 0, fmt.Errorf("%w: %q", ErrLibraryObjectKeyNotManaged, objectKey)
+	}
+	cli, bucketName, err := b.libraryReadSource(ctx, key)
+	if err != nil {
+		return nil, 0, err
+	}
+	obj, err := cli.GetObject(ctx, bucketName, key, minio.GetObjectOptions{})
+	if err != nil {
+		return nil, 0, fmt.Errorf("get library object %q: %w", key, err)
+	}
+	info, err := obj.Stat()
+	if err != nil {
+		obj.Close()
+		return nil, 0, fmt.Errorf("stat library object %q: %w", key, err)
+	}
+	return obj, info.Size, nil
+}
+
 // readWithinLimit reads at most limit bytes and REFUSES when there is more.
 //
 // Отдельная функция, потому что это единственная часть чтения, которую можно доказать без бакета:

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -34,7 +35,12 @@ const mysqlErrDupEntry = 1062
 
 // folderCols are the library_folder columns entity.LibraryFolder carries. Named, not *, so the
 // STORED parent_key never meets a struct that has no field for it.
-const folderCols = `id, parent_id, name, created_by_id, created_at, updated_at`
+const folderCols = `id, parent_id, name, COALESCE(color, '') AS color, created_by_id, created_at, updated_at`
+
+var folderColors = map[string]bool{
+	"red": true, "orange": true, "yellow": true, "green": true,
+	"blue": true, "purple": true, "grey": true,
+}
 
 // normalizeFolderName trims and validates a folder name: 1–120 runes, valid UTF-8, no '/', no
 // control characters. Uniqueness among siblings is left to the DB key (case- and accent-insensitive).
@@ -139,6 +145,28 @@ func nullID(id int) sql.NullInt64 {
 	return sql.NullInt64{Int64: int64(id), Valid: true}
 }
 
+type folderTopicRow struct {
+	FolderId int `db:"folder_id"`
+	TopicId  int `db:"topic_id"`
+}
+
+func loadFolderTopics(ctx context.Context, db dependency.DB, folderIDs []int) (map[int][]int, error) {
+	out := make(map[int][]int, len(folderIDs))
+	if len(folderIDs) == 0 {
+		return out, nil
+	}
+	rows, err := storeutil.QueryListNamed[folderTopicRow](ctx, db,
+		`SELECT folder_id, topic_id FROM library_folder_topic WHERE folder_id IN (:ids) ORDER BY folder_id, topic_id`,
+		map[string]any{"ids": folderIDs})
+	if err != nil {
+		return nil, fmt.Errorf("failed to load library folder topics: %w", err)
+	}
+	for _, r := range rows {
+		out[r.FolderId] = append(out[r.FolderId], r.TopicId)
+	}
+	return out, nil
+}
+
 // getFolder reads one folder row; sql.ErrNoRows becomes entity.ErrFolderNotFound.
 func getFolder(ctx context.Context, db dependency.DB, id int, lock string) (*entity.LibraryFolder, error) {
 	f, err := storeutil.QueryNamedOne[entity.LibraryFolder](ctx, db,
@@ -149,7 +177,82 @@ func getFolder(ctx context.Context, db dependency.DB, id int, lock string) (*ent
 		}
 		return nil, fmt.Errorf("failed to get library folder: %w", err)
 	}
+	topics, err := loadFolderTopics(ctx, db, []int{id})
+	if err != nil {
+		return nil, err
+	}
+	f.TopicIds = topics[id]
 	return &f, nil
+}
+
+// SetFolderLabels atomically replaces a folder's optional colour and its complete topic set.
+func (s *Store) SetFolderLabels(ctx context.Context, id int, color string, topicIDs []int) (*entity.LibraryFolder, error) {
+	if color != "" && !folderColors[color] {
+		return nil, entity.ErrFolderColorInvalid
+	}
+	unique := make(map[int]struct{}, len(topicIDs))
+	for _, topicID := range topicIDs {
+		if topicID <= 0 {
+			return nil, entity.ErrFolderTopicNotFound
+		}
+		unique[topicID] = struct{}{}
+	}
+	normalizedTopicIDs := make([]int, 0, len(unique))
+	for topicID := range unique {
+		normalizedTopicIDs = append(normalizedTopicIDs, topicID)
+	}
+	slices.Sort(normalizedTopicIDs)
+
+	var out *entity.LibraryFolder
+	err := s.txFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
+		db := rep.DB()
+		if _, err := getFolder(ctx, db, id, "FOR UPDATE"); err != nil {
+			return err
+		}
+		if len(normalizedTopicIDs) > 0 {
+			found, err := storeutil.QueryScalarListNamed[int](ctx, db,
+				`SELECT id FROM file_topic WHERE id IN (:ids) FOR SHARE`, map[string]any{"ids": normalizedTopicIDs})
+			if err != nil {
+				return fmt.Errorf("failed to check library folder topics: %w", err)
+			}
+			if len(found) != len(normalizedTopicIDs) {
+				return entity.ErrFolderTopicNotFound
+			}
+		}
+		if err := storeutil.ExecNamed(ctx, db,
+			`UPDATE library_folder SET color = :color WHERE id = :id`,
+			map[string]any{"id": id, "color": sql.NullString{String: color, Valid: color != ""}}); err != nil {
+			return fmt.Errorf("failed to set library folder color: %w", err)
+		}
+		if err := storeutil.ExecNamed(ctx, db,
+			`DELETE FROM library_folder_topic WHERE folder_id = :id`, map[string]any{"id": id}); err != nil {
+			return fmt.Errorf("failed to clear library folder topics: %w", err)
+		}
+		if len(normalizedTopicIDs) > 0 {
+			rows := make([][]any, 0, len(normalizedTopicIDs))
+			for _, topicID := range normalizedTopicIDs {
+				rows = append(rows, []any{id, topicID})
+			}
+			if err := storeutil.BulkInsertRows(ctx, db, "library_folder_topic", []string{"folder_id", "topic_id"}, rows); err != nil {
+				return fmt.Errorf("failed to set library folder topics: %w", err)
+			}
+		}
+		f, err := getFolder(ctx, db, id, "")
+		if err != nil {
+			return err
+		}
+		f.ChildCount, err = storeutil.QueryCountNamed(ctx, db,
+			`SELECT COUNT(*) FROM library_folder WHERE parent_id = :id`, map[string]any{"id": id})
+		if err != nil {
+			return fmt.Errorf("failed to count library subfolders: %w", err)
+		}
+		out = f
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // CreateFolder makes a folder under parentID (0 = root). createdByID 0 stores NULL.

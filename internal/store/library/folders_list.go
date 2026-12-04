@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/store/storeutil"
@@ -27,13 +28,49 @@ func (s *Store) ListFolders(ctx context.Context, b entity.LibraryBranches, f ent
 		return nil, err
 	}
 	folders, err := storeutil.QueryListNamed[entity.LibraryFolder](ctx, s.DB,
-		"SELECT id, parent_id, name, created_by_id, created_at, updated_at FROM library_folder"+
+		"SELECT "+folderCols+" FROM library_folder"+
 			" ORDER BY IFNULL(parent_id, 0), name, id", nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list library folders: %w", err)
 	}
 	if len(folders) == 0 {
 		return []entity.LibraryFolder{}, nil
+	}
+	folderIDs := make([]int, 0, len(folders))
+	for _, folder := range folders {
+		folderIDs = append(folderIDs, folder.Id)
+	}
+	topics, err := loadFolderTopics(ctx, s.DB, folderIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	matches := map[int]bool{}
+	if vf.Search != "" || len(vf.TopicIds) > 0 || vf.ProjectTopicId > 0 {
+		where := []string{"1 = 1"}
+		params := map[string]any{}
+		if vf.Search != "" {
+			where = append(where, `fo.name LIKE :folder_q ESCAPE '!'`)
+			params["folder_q"] = "%" + escapeLikeBang(vf.Search) + "%"
+		}
+		if len(vf.TopicIds) > 0 {
+			where = append(where, `EXISTS (SELECT 1 FROM library_folder_topic lft_match
+				WHERE lft_match.folder_id = fo.id AND lft_match.topic_id IN (:folder_topics))`)
+			params["folder_topics"] = vf.TopicIds
+		}
+		if vf.ProjectTopicId > 0 {
+			where = append(where, `EXISTS (SELECT 1 FROM library_folder_topic lft_project
+				WHERE lft_project.folder_id = fo.id AND lft_project.topic_id = :folder_project)`)
+			params["folder_project"] = vf.ProjectTopicId
+		}
+		ids, err := storeutil.QueryScalarListNamed[int](ctx, s.DB,
+			"SELECT fo.id FROM library_folder fo WHERE "+strings.Join(where, " AND "), params)
+		if err != nil {
+			return nil, fmt.Errorf("failed to match library folders: %w", err)
+		}
+		for _, id := range ids {
+			matches[id] = true
+		}
 	}
 
 	q, err := s.buildQuery(ctx, b, vf, skipAxes{folder: true}, false, &buildCache{})
@@ -73,6 +110,8 @@ func (s *Store) ListFolders(ctx context.Context, b entity.LibraryBranches, f ent
 	for i := range folders {
 		folders[i].ItemCount = counts[folders[i].Id]
 		folders[i].ChildCount = children[folders[i].Id]
+		folders[i].TopicIds = topics[folders[i].Id]
+		folders[i].Matches = matches[folders[i].Id]
 	}
 	return folders, nil
 }

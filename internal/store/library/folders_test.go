@@ -17,6 +17,7 @@ import (
 	authsrv "github.com/jekabolt/grbpwr-manager/internal/apisrv/auth"
 	"github.com/jekabolt/grbpwr-manager/internal/dependency"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
+	"github.com/jekabolt/grbpwr-manager/internal/libraryzip"
 	"github.com/jekabolt/grbpwr-manager/internal/store"
 	"github.com/jekabolt/grbpwr-manager/internal/testdbguard"
 	"github.com/stretchr/testify/require"
@@ -132,6 +133,20 @@ func randomSha() string {
 	return hex.EncodeToString(s[:])
 }
 
+func insertTopic(t *testing.T, raw *sql.DB, project bool) int {
+	t.Helper()
+	kind := "plain"
+	if project {
+		kind = "project"
+	}
+	res, err := raw.Exec(`INSERT INTO file_topic (name, kind) VALUES (?, ?)`, "folder-"+tag(), kind)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = raw.Exec(`DELETE FROM file_topic WHERE id = ?`, id) })
+	return int(id)
+}
+
 // insertFile puts a library file; access 'people' with an uploader makes it visible to that uploader only.
 func insertFile(t *testing.T, raw *sql.DB, ct, access, uploader string, folderID int) (int, string) {
 	t.Helper()
@@ -206,6 +221,114 @@ func TestFolderNameValidation(t *testing.T) {
 	}
 	_, err := lib.CreateFolder(ctx, 987654321, "orphan", 0)
 	require.ErrorIs(t, err, entity.ErrFolderNotFound)
+}
+
+func TestFolderLabelsReplaceClearAndCascade(t *testing.T) {
+	rep, raw := libraryDB(t)
+	lib, j, ctx := rep.Library(), newJanitor(t, raw), context.Background()
+	folder := mustCreate(t, lib, j, 0, "labels "+tag())
+	a, b := insertTopic(t, raw, false), insertTopic(t, raw, true)
+
+	got, err := lib.SetFolderLabels(ctx, folder.Id, "blue", []int{b, a, a})
+	require.NoError(t, err)
+	require.Equal(t, "blue", got.Color)
+	require.Equal(t, []int{a, b}, got.TopicIds)
+
+	got, err = lib.SetFolderLabels(ctx, folder.Id, "red", []int{b})
+	require.NoError(t, err)
+	require.Equal(t, "red", got.Color)
+	require.Equal(t, []int{b}, got.TopicIds)
+
+	_, err = lib.SetFolderLabels(ctx, folder.Id, "pink", nil)
+	require.ErrorIs(t, err, entity.ErrFolderColorInvalid)
+	_, err = lib.SetFolderLabels(ctx, folder.Id, "green", []int{987654321})
+	require.ErrorIs(t, err, entity.ErrFolderTopicNotFound)
+	unchanged, err := lib.RenameFolder(ctx, folder.Id, folder.Name)
+	require.NoError(t, err)
+	require.Equal(t, "red", unchanged.Color)
+	require.Equal(t, []int{b}, unchanged.TopicIds)
+
+	cleared, err := lib.SetFolderLabels(ctx, folder.Id, "", nil)
+	require.NoError(t, err)
+	require.Empty(t, cleared.Color)
+	require.Empty(t, cleared.TopicIds)
+	_, err = lib.SetFolderLabels(ctx, folder.Id, "purple", []int{a})
+	require.NoError(t, err)
+	parent := mustCreate(t, lib, j, 0, "labels parent "+tag())
+	moved, err := lib.MoveFolder(ctx, folder.Id, parent.Id)
+	require.NoError(t, err)
+	require.Equal(t, "purple", moved.Color)
+	require.Equal(t, []int{a}, moved.TopicIds)
+	require.NoError(t, lib.DeleteFolder(ctx, folder.Id))
+	var links int
+	require.NoError(t, raw.QueryRow(`SELECT COUNT(*) FROM library_folder_topic WHERE folder_id = ?`, folder.Id).Scan(&links))
+	require.Zero(t, links, "folder delete cascades labels")
+}
+
+func TestListFoldersCarriesLabelsAndOwnMatch(t *testing.T) {
+	rep, raw := libraryDB(t)
+	lib, j, ctx := rep.Library(), newJanitor(t, raw), context.Background()
+	topic := insertTopic(t, raw, false)
+	project := insertTopic(t, raw, true)
+	match := mustCreate(t, lib, j, 0, "Campaign "+tag())
+	other := mustCreate(t, lib, j, 0, "Other "+tag())
+	_, err := lib.SetFolderLabels(ctx, match.Id, "orange", []int{topic, project})
+	require.NoError(t, err)
+
+	find := func(filter entity.LibraryItemFilter, id int) entity.LibraryFolder {
+		folders, err := lib.ListFolders(ctx, entity.LibraryBranches{}, filter)
+		require.NoError(t, err)
+		for _, folder := range folders {
+			if folder.Id == id {
+				return folder
+			}
+		}
+		t.Fatalf("folder %d absent", id)
+		return entity.LibraryFolder{}
+	}
+	plain := find(entity.LibraryItemFilter{}, match.Id)
+	require.Equal(t, "orange", plain.Color)
+	require.Equal(t, []int{topic, project}, plain.TopicIds)
+	require.False(t, plain.Matches)
+	require.True(t, find(entity.LibraryItemFilter{TopicIds: []int{topic, 987654321}}, match.Id).Matches,
+		"folder topic chips use any")
+	require.False(t, find(entity.LibraryItemFilter{TopicIds: []int{topic}}, other.Id).Matches)
+	require.True(t, find(entity.LibraryItemFilter{ProjectTopicId: project}, match.Id).Matches)
+	require.True(t, find(entity.LibraryItemFilter{Search: "  campaign  "}, match.Id).Matches)
+	require.False(t, find(entity.LibraryItemFilter{Search: "no such name"}, match.Id).Matches)
+	require.False(t, find(entity.LibraryItemFilter{Search: "campaign", ProjectTopicId: 987654321}, match.Id).Matches,
+		"active folder axes compose")
+}
+
+func TestFolderZipTreeWalkAndNameDedupe(t *testing.T) {
+	rep, raw := libraryDB(t)
+	lib, j, ctx := rep.Library(), newJanitor(t, raw), context.Background()
+	ownerID, owner := insertAdmin(t, raw)
+	root := mustCreate(t, lib, j, 0, "zip "+tag())
+	child := mustCreate(t, lib, j, root.Id, "nested")
+	media := insertMedia(t, raw)
+	_, err := raw.Exec(`UPDATE media SET lib_folder_id = ?, lib_file_name = 'same.jpg', lib_size_bytes = 12 WHERE id = ?`, root.Id, media)
+	require.NoError(t, err)
+	file, _ := insertFile(t, raw, "image/jpeg", "people", owner, root.Id)
+	_, err = raw.Exec(`UPDATE library_file SET file_name = 'same.jpg', size_bytes = 8 WHERE id = ?`, file)
+	require.NoError(t, err)
+	deep, _ := insertFile(t, raw, "application/pdf", "team", owner, child.Id)
+	_, err = raw.Exec(`UPDATE library_file SET file_name = 'deep.pdf', size_bytes = 5 WHERE id = ?`, deep)
+	require.NoError(t, err)
+
+	snapshot, err := lib.GetFolderZip(ctx, root.Id, entity.LibraryFolderZipAccess{
+		Branches: entity.LibraryBranches{Media: true, Files: true}, AdminId: ownerID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, root.Id, snapshot.Root.Id)
+	require.Len(t, snapshot.Folders, 2)
+	require.Len(t, snapshot.Objects, 3)
+	plan := libraryzip.PlanEntries(snapshot)
+	paths := make([]string, 0, len(plan.Objects))
+	for _, object := range plan.Objects {
+		paths = append(paths, object.Path)
+	}
+	require.ElementsMatch(t, []string{"same.jpg", "same (2).jpg", "nested/deep.pdf"}, paths)
 }
 
 func TestFolderDepthLimit(t *testing.T) {

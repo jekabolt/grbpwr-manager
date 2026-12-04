@@ -86,6 +86,7 @@ func TestEveryChiRouteHasABindingClass(t *testing.T) {
 	s.SetPatternViewerHandler(nop)
 	s.SetRunPackHandler(nop)
 	s.SetFileLinkHandler(nop)
+	s.SetLibraryFolderZipHandler(nop)
 	s.SetTeamLogoHandler(nop)
 	s.SetAvatarHandler(nop)
 	oauthH := oauthflow.New(oauthflow.Deps{})
@@ -127,7 +128,7 @@ func TestEveryChiRouteHasABindingClass(t *testing.T) {
 	for _, r := range []string{
 		"/livez", "/readyz", "/statusz",
 		"/api/admin/*", "/api/frontend/*", "/api/auth/*", "/api/platform/*",
-		"/api/p/{token}", "/api/pv/{token}", "/api/rp/{token}", "/api/f/{token}",
+		"/api/p/{token}", "/api/pv/{token}", "/api/rp/{token}", "/api/f/{token}", "/api/lz/{token}",
 		"/api/files/upload", "/api/files/{id}/preview", "/api/techcard-archive/upload",
 		"/api/files/proxy", "/api/webhooks/stripe", "/api/auth/team-logo/{slug}",
 		"/api/auth/avatar/{sha}",
@@ -147,6 +148,7 @@ func TestEveryChiRouteHasABindingClass(t *testing.T) {
 		"/api/frontend/*":                  tenantbind.ClassStorefront,
 		"/api/webhooks/stripe":             tenantbind.ClassStorefront,
 		"/api/p/{token}":                   tenantbind.ClassToken,
+		"/api/lz/{token}":                  tenantbind.ClassToken,
 		"/api/auth/*":                      tenantbind.ClassXTeam,
 		"/api/auth/team-logo/{slug}":       tenantbind.ClassXTeam,
 		"/api/auth/avatar/{sha}":           tenantbind.ClassXTeam,

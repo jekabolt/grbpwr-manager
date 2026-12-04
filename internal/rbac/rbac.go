@@ -1109,14 +1109,16 @@ var allowlist = map[string]entity.AccessLevel{
 	// Folder edits need content:write (Media on) OR files:write (Files on); moving an item needs write
 	// in its own source's section. The writes are classed write so a read-only team is refused at the
 	// edge even though Move/Rename names match no mutating prefix.
-	"ListLibraryItems":    entity.AccessRead,
-	"GetLibraryFacets":    entity.AccessRead,
-	"ListLibraryFolders":  entity.AccessRead,
-	"CreateLibraryFolder": entity.AccessWrite,
-	"RenameLibraryFolder": entity.AccessWrite,
-	"MoveLibraryFolder":   entity.AccessWrite,
-	"DeleteLibraryFolder": entity.AccessWrite,
-	"MoveLibraryItems":    entity.AccessWrite,
+	"ListLibraryItems":           entity.AccessRead,
+	"GetLibraryFacets":           entity.AccessRead,
+	"ListLibraryFolders":         entity.AccessRead,
+	"CreateLibraryFolder":        entity.AccessWrite,
+	"RenameLibraryFolder":        entity.AccessWrite,
+	"MoveLibraryFolder":          entity.AccessWrite,
+	"DeleteLibraryFolder":        entity.AccessWrite,
+	"SetLibraryFolderLabels":     entity.AccessWrite,
+	"CreateLibraryFolderZipLink": entity.AccessRead,
+	"MoveLibraryItems":           entity.AccessWrite,
 }
 
 // EncodePermissions formats a permission set as the "section:access" strings
