@@ -119,8 +119,12 @@ func (b *Bucket) PresignLibraryObjectShortLived(ctx context.Context, objectKey s
 	if err != nil {
 		return "", time.Time{}, err
 	}
+	cli, bucketName, err := b.libraryReadSource(ctx, key)
+	if err != nil {
+		return "", time.Time{}, err
+	}
 	expiresAt := time.Now().UTC().Add(publicLinkPresignTTL)
-	u, err := b.Client.PresignedGetObject(ctx, b.S3BucketName, key, publicLinkPresignTTL, reqParams)
+	u, err := cli.PresignedGetObject(ctx, bucketName, key, publicLinkPresignTTL, reqParams)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("presign public library object %q: %w", key, err)
 	}
@@ -156,11 +160,19 @@ func (b *Bucket) presignManagedObject(ctx context.Context, objectKey, requiredSe
 		return "", time.Time{}, err
 	}
 
+	// Only library keys may route to the legacy bucket; patterns and labels stay on ours.
+	cli, bucketName := b.Client, b.S3BucketName
+	if requiredSegment == libraryFolder {
+		if cli, bucketName, err = b.libraryReadSource(ctx, key); err != nil {
+			return "", time.Time{}, err
+		}
+	}
+
 	now := time.Now().UTC()
 	windowStart := now.Truncate(presignWindow)
 	expiresAt := windowStart.Add(2 * presignWindow)
 
-	cacheKey := fmt.Sprintf("%s|%t|%s|%d", key, download, name, windowStart.Unix())
+	cacheKey := fmt.Sprintf("%s|%s|%t|%s|%d", bucketName, key, download, name, windowStart.Unix())
 	presignMu.Lock()
 	if e, ok := presignCache[cacheKey]; ok && now.Before(e.expiresAt) {
 		presignMu.Unlock()
@@ -175,7 +187,7 @@ func (b *Bucket) presignManagedObject(ctx context.Context, objectKey, requiredSe
 	}
 	presignMu.Unlock()
 
-	u, err := b.Client.PresignedGetObject(ctx, b.S3BucketName, key, time.Until(expiresAt), reqParams)
+	u, err := cli.PresignedGetObject(ctx, bucketName, key, time.Until(expiresAt), reqParams)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("presign pattern object %q: %w", key, err)
 	}

@@ -35,6 +35,13 @@ type Config struct {
 	// of the read-only installation's storage. Boot is refused when our own write endpoint + bucket is
 	// one of them — the guard for a CDN host that differs from the S3 host. Empty = no check.
 	ReadOnlyBuckets string `mapstructure:"readonly_buckets"`
+	// Legacy library source (library_legacy.go): library keys under LegacyBaseFolder are READ from
+	// LegacyBucketName (BUCKET_S3_LEGACY_*). Endpoint and keys default to ours. Empty = today's behaviour.
+	LegacyBucketName      string `mapstructure:"legacy_bucket_name"`
+	LegacyBaseFolder      string `mapstructure:"legacy_base_folder"`
+	LegacyEndpoint        string `mapstructure:"legacy_endpoint"`
+	LegacyAccessKey       string `mapstructure:"legacy_access_key"`
+	LegacySecretAccessKey string `mapstructure:"legacy_secret_access_key"`
 	// TeamsMode is set by the app (PLATFORM_MYSQL_DSN present), not by env: with it on, the
 	// read-only hosts are honoured for team #1 only.
 	TeamsMode bool `mapstructure:"-"`
@@ -45,9 +52,12 @@ type Config struct {
 // 007). fmt routes %v, %+v and %s through Stringer, so all three are covered.
 func (c Config) String() string {
 	return fmt.Sprintf("bucket.Config{S3AccessKey:%s S3SecretAccessKey:%s S3Endpoint:%s S3BucketName:%s "+
-		"S3BucketLocation:%s BaseFolder:%s SubdomainEndpoint:%s ReadOnlyHosts:%s ReadOnlyBuckets:%s}",
+		"S3BucketLocation:%s BaseFolder:%s SubdomainEndpoint:%s ReadOnlyHosts:%s ReadOnlyBuckets:%s "+
+		"LegacyBucketName:%s LegacyBaseFolder:%s LegacyEndpoint:%s LegacyAccessKey:%s LegacySecretAccessKey:%s}",
 		redactSecret(c.S3AccessKey), redactSecret(c.S3SecretAccessKey), c.S3Endpoint, c.S3BucketName,
-		c.S3BucketLocation, c.BaseFolder, c.SubdomainEndpoint, c.ReadOnlyHosts, c.ReadOnlyBuckets)
+		c.S3BucketLocation, c.BaseFolder, c.SubdomainEndpoint, c.ReadOnlyHosts, c.ReadOnlyBuckets,
+		c.LegacyBucketName, c.LegacyBaseFolder, c.LegacyEndpoint, redactSecret(c.LegacyAccessKey),
+		redactSecret(c.LegacySecretAccessKey))
 }
 
 // redactSecret masks a secret value while preserving whether it was set (empty stays empty so an
@@ -75,10 +85,17 @@ type Bucket struct {
 	meter atomic.Pointer[meterBox]
 	// signer signs the urls of private team files (teamsign.go, lane X13); built on first use.
 	signer teamURLSigner
+	// legacyLib*: the read client of the legacy library bucket (library_legacy.go), built on first use.
+	legacyLibOnce sync.Once
+	legacyLibCli  *minio.Client
+	legacyLibErr  error
 }
 
 func New(c *Config, mediaStore dependency.Media) (dependency.FileStore, error) {
 	if err := ValidateReadOnly(c); err != nil {
+		return nil, err
+	}
+	if err := ValidateLegacyLibrary(c); err != nil {
 		return nil, err
 	}
 	cli, err := minio.New(c.S3Endpoint, &minio.Options{
@@ -104,6 +121,7 @@ func New(c *Config, mediaStore dependency.Media) (dependency.FileStore, error) {
 		slog.String("bucket", c.S3BucketName),
 		slog.String("endpoint", c.S3Endpoint),
 	)
+	logLegacyLibrary(c)
 
 	return &Bucket{
 		Client: cli,

@@ -543,6 +543,9 @@ func (c *Config) Validate() error {
 	// Read-only file hosts (lane B8): a read-only host that is also one of our writable hosts, or a
 	// read-only bucket that is our write bucket, would let uploads land in the other installation's
 	// storage. Both variables are optional; unset = nothing is checked.
+	if err := bucket.ValidateLegacyLibrary(&c.Bucket); err != nil {
+		return err
+	}
 	if err := bucket.ValidateReadOnly(&c.Bucket); err != nil {
 		return err
 	}
@@ -675,6 +678,11 @@ func bindEnvVars() {
 	viper.BindEnv("bucket.subdomain_endpoint", "BUCKET_SUBDOMAIN_ENDPOINT")
 	viper.BindEnv("bucket.readonly_hosts", "BUCKET_S3_READONLY_HOSTS")
 	viper.BindEnv("bucket.readonly_buckets", "BUCKET_S3_READONLY_BUCKETS")
+	viper.BindEnv("bucket.legacy_bucket_name", "BUCKET_S3_LEGACY_BUCKET_NAME")
+	viper.BindEnv("bucket.legacy_base_folder", "BUCKET_S3_LEGACY_BASE_FOLDER")
+	viper.BindEnv("bucket.legacy_endpoint", "BUCKET_S3_LEGACY_ENDPOINT")
+	viper.BindEnv("bucket.legacy_access_key", "BUCKET_S3_LEGACY_ACCESS_KEY")
+	viper.BindEnv("bucket.legacy_secret_access_key", "BUCKET_S3_LEGACY_SECRET_ACCESS_KEY")
 
 	// Mailer
 	viper.BindEnv("mailer.sendgrid_api_key", "MAILER_SENDGRID_API_KEY")
