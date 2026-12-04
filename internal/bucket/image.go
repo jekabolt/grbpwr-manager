@@ -122,9 +122,15 @@ func imageFromString(rawB64Image string) (image.Image, error) {
 // full-size variant's hash is ever persisted (see uploadImageObj); the others are returned
 // so no call site has to guess which string belongs to which object.
 func (b *Bucket) uploadSingleImage(ctx context.Context, img image.Image, quality int, folder, imageName string) (*pb_common.MediaInfo, string, error) {
+	return b.uploadSingleWebp(ctx, newWebpSource(img), quality, folder, imageName)
+}
+
+// uploadSingleWebp is uploadSingleImage over a source already prepared for the encoder, so the
+// variants of one picture share a single conversion.
+func (b *Bucket) uploadSingleWebp(ctx context.Context, src webpSource, quality int, folder, imageName string) (*pb_common.MediaInfo, string, error) {
 	var buf bytes.Buffer
 
-	if err := encodeWEBP(&buf, img, quality); err != nil {
+	if err := src.encode(&buf, quality); err != nil {
 		return nil, "", fmt.Errorf("failed to encode WebP: %v", err)
 	}
 
@@ -135,13 +141,16 @@ func (b *Bucket) uploadSingleImage(ctx context.Context, img image.Image, quality
 
 	return &pb_common.MediaInfo{
 		MediaUrl: url,
-		Width:    int32(img.Bounds().Dx()),
-		Height:   int32(img.Bounds().Dy()),
+		Width:    int32(src.bounds().Dx()),
+		Height:   int32(src.bounds().Dy()),
 	}, sha, nil
 }
 
-// uploadImageObj composes 3 image variants (full-size, compressed, thumbnail) in parallel via errgroup,
-// then computes blurhash and the colour pixel preview from the thumbnail and records the result in the media DB table.
+// uploadImageObj composes 3 image variants (full-size, compressed, thumbnail), then computes blurhash
+// and the colour pixel preview from the thumbnail and records the result in the media DB table.
+// The two full-resolution variants are encoded ONE AFTER THE OTHER from one shared source (see
+// webpSource): in parallel they doubled the peak memory for no gain on a one-vCPU instance. The
+// small thumbnail still runs alongside them.
 func (b *Bucket) uploadImageObj(ctx context.Context, img image.Image, folder, imageName string) (*pb_common.MediaFull, error) {
 	fullSizeName := fmt.Sprintf("%s-%s", imageName, "og")
 	compressedName := fmt.Sprintf("%s-%s", imageName, "compressed")
@@ -162,18 +171,16 @@ func (b *Bucket) uploadImageObj(ctx context.Context, img image.Image, folder, im
 	g, gctx := errgroup.WithContext(ctx)
 
 	g.Go(func() error {
-		info, sha, err := b.uploadSingleImage(gctx, img, 100, folder, fullSizeName)
+		src := newWebpSource(img)
+		info, sha, err := b.uploadSingleWebp(gctx, src, 100, folder, fullSizeName)
 		if err != nil {
 			return fmt.Errorf("full-size: %w", err)
 		}
 		mu.Lock()
 		fullSize, fullSizeSHA = info, sha
 		mu.Unlock()
-		return nil
-	})
 
-	g.Go(func() error {
-		info, _, err := b.uploadSingleImage(gctx, img, 60, folder, compressedName)
+		info, _, err = b.uploadSingleWebp(gctx, src, 60, folder, compressedName)
 		if err != nil {
 			return fmt.Errorf("compressed: %w", err)
 		}
