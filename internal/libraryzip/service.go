@@ -178,9 +178,10 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Total-Bytes", strconv.FormatInt(total, 10))
 
 	zw := zip.NewWriter(w)
+	stamp := time.Now()
 	plan := PlanEntries(snapshot)
 	for _, folder := range plan.Folders {
-		h := &zip.FileHeader{Name: folder.Path, Method: zip.Store}
+		h := &zip.FileHeader{Name: folder.Path, Method: zip.Store, Modified: stamp}
 		h.SetMode(0o755 | 0o040000)
 		if _, err := zw.CreateHeader(h); err != nil {
 			slog.Default().WarnContext(r.Context(), "can't write library folder zip directory", slog.String("err", err.Error()))
@@ -197,7 +198,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			missing = append(missing, planned.Path)
 			continue
 		}
-		h := &zip.FileHeader{Name: planned.Path, Method: zip.Store}
+		h := &zip.FileHeader{Name: planned.Path, Method: zip.Store, Modified: stamp}
 		entry, err := zw.CreateHeader(h)
 		if err != nil {
 			_ = body.Close()
@@ -211,7 +212,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(missing) > 0 {
-		entry, err := zw.CreateHeader(&zip.FileHeader{Name: "_missing.txt", Method: zip.Store})
+		entry, err := zw.CreateHeader(&zip.FileHeader{Name: "_missing.txt", Method: zip.Store, Modified: stamp})
 		if err == nil {
 			_, _ = io.WriteString(entry, strings.Join(missing, "\n")+"\n")
 		}
