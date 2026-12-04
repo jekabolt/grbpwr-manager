@@ -200,7 +200,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h := &zip.FileHeader{Name: planned.Path, Method: zip.Store}
 		entry, err := zw.CreateHeader(h)
 		if err != nil {
-			body.Close()
+			_ = body.Close()
 			_ = zw.Close()
 			return
 		}

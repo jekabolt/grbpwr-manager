@@ -117,7 +117,7 @@ func (b *Bucket) OpenLibraryObject(ctx context.Context, objectKey string) (io.Re
 	}
 	info, err := obj.Stat()
 	if err != nil {
-		obj.Close()
+		_ = obj.Close()
 		return nil, 0, fmt.Errorf("stat library object %q: %w", key, err)
 	}
 	return obj, info.Size, nil
