@@ -118,8 +118,8 @@ func (s *Server) MoveLibraryFolder(ctx context.Context, req *pb_admin.MoveLibrar
 	return &pb_admin.MoveLibraryFolderResponse{Folder: libraryFolderToPb(*f)}, nil
 }
 
-// DeleteLibraryFolder deletes an empty folder. The store's emptiness check is blind to ACL, so a
-// folder holding a file the caller cannot see is folder_not_empty too, without saying what is inside.
+// DeleteLibraryFolder deletes a folder and never its files: items inside go back to unfiled,
+// subfolders move up to its parent (the store releases every row, ACL-blind).
 func (s *Server) DeleteLibraryFolder(ctx context.Context, req *pb_admin.DeleteLibraryFolderRequest) (*pb_admin.DeleteLibraryFolderResponse, error) {
 	if err := requireFolderWrite(ctx); err != nil {
 		return nil, err

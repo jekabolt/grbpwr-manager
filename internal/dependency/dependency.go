@@ -2076,8 +2076,8 @@ type (
 		CreateFolder(ctx context.Context, parentID int, name string, createdByID int) (*entity.LibraryFolder, error)
 		RenameFolder(ctx context.Context, id int, name string) (*entity.LibraryFolder, error)
 		MoveFolder(ctx context.Context, id, newParentID int) (*entity.LibraryFolder, error)
-		// DeleteFolder refuses with entity.ErrFolderNotEmpty while anything points at the
-		// folder, blind to ACL and features.
+		// DeleteFolder deletes the folder and releases its contents: items go unfiled, subfolders
+		// move up to its parent (entity.ErrFolderNameTaken on a sibling name clash).
 		DeleteFolder(ctx context.Context, id int) error
 		// MoveItems is all or nothing; folderID 0 takes the items out of every folder.
 		MoveItems(ctx context.Context, refs []entity.LibraryRef, folderID int) (int, error)

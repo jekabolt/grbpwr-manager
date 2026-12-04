@@ -283,30 +283,43 @@ func (s *Store) MoveFolder(ctx context.Context, id, newParentID int) (*entity.Li
 	return out, nil
 }
 
-// DeleteFolder deletes an empty folder. Anything inside, visible to the caller or not (a subfolder, a
-// media row, a library file), is ErrFolderNotEmpty, and the error does not say what: the check is
-// blind to ACL and features on purpose, or a user could delete a folder that still holds files they
-// cannot see and leave those rows pointing at nothing.
+// DeleteFolder deletes a folder and releases what it held (owner, 04.12: deleting a folder never
+// deletes files). Media rows and library files directly in it go back to «unfiled» (NULL folder, not
+// the parent: the owner's word), subfolders move up to the deleted folder's parent with their whole
+// subtree. Every row is released, visible to the caller or not, so nothing is left pointing at a
+// deleted folder. A subfolder whose name is taken under the parent refuses the whole delete
+// (ErrFolderNameTaken), nothing changes.
+//
+// The tree lock (as Create/Move) and the folder row FOR UPDATE serialise this against MoveItems,
+// which reads the folder FOR SHARE: a move that lands first is released here, one that comes after
+// finds no folder.
 func (s *Store) DeleteFolder(ctx context.Context, id int) error {
 	return s.txFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
+		t, err := lockTree(ctx, rep.DB())
+		if err != nil {
+			return err
+		}
 		if _, err := getFolder(ctx, rep.DB(), id, "FOR UPDATE"); err != nil {
 			return err
 		}
-		for _, q := range []string{
-			`SELECT 1 FROM library_folder WHERE parent_id = :id LIMIT 1 FOR SHARE`,
-			`SELECT 1 FROM media WHERE lib_folder_id = :id LIMIT 1 FOR SHARE`,
-			`SELECT 1 FROM library_file WHERE folder_id = :id LIMIT 1 FOR SHARE`,
-		} {
-			hit, err := storeutil.QueryScalarListNamed[int](ctx, rep.DB(), q, map[string]any{"id": id})
-			if err != nil {
-				return fmt.Errorf("failed to check library folder contents: %w", err)
+		args := map[string]any{"id": id, "parentId": nullID(t[id])}
+		if err := storeutil.ExecNamed(ctx, rep.DB(),
+			`UPDATE library_folder SET parent_id = :parentId WHERE parent_id = :id`, args); err != nil {
+			if isDupEntry(err) {
+				return entity.ErrFolderNameTaken
 			}
-			if len(hit) > 0 {
-				return entity.ErrFolderNotEmpty
+			return fmt.Errorf("failed to lift library subfolders: %w", err)
+		}
+		for _, q := range []string{
+			`UPDATE media SET lib_folder_id = NULL WHERE lib_folder_id = :id`,
+			`UPDATE library_file SET folder_id = NULL, updated_at = updated_at WHERE folder_id = :id`,
+		} {
+			if err := storeutil.ExecNamed(ctx, rep.DB(), q, args); err != nil {
+				return fmt.Errorf("failed to release library folder contents: %w", err)
 			}
 		}
 		if err := storeutil.ExecNamed(ctx, rep.DB(),
-			`DELETE FROM library_folder WHERE id = :id`, map[string]any{"id": id}); err != nil {
+			`DELETE FROM library_folder WHERE id = :id`, args); err != nil {
 			return fmt.Errorf("failed to delete library folder: %w", err)
 		}
 		return nil
