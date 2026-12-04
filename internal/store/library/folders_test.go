@@ -259,7 +259,7 @@ func TestFolderCycleRefused(t *testing.T) {
 	require.ErrorIs(t, err, entity.ErrFolderNotFound)
 }
 
-func TestFolderDeleteOnlyWhenEmpty(t *testing.T) {
+func TestFolderDeleteReleasesContents(t *testing.T) {
 	rep, raw := libraryDB(t)
 	lib, j, ctx := rep.Library(), newJanitor(t, raw), context.Background()
 	_, owner := insertAdmin(t, raw)
@@ -268,20 +268,41 @@ func TestFolderDeleteOnlyWhenEmpty(t *testing.T) {
 	require.NoError(t, lib.DeleteFolder(ctx, empty.Id))
 	require.ErrorIs(t, lib.DeleteFolder(ctx, empty.Id), entity.ErrFolderNotFound)
 
-	withChild := mustCreate(t, lib, j, 0, "parent "+tag())
-	mustCreate(t, lib, j, withChild.Id, "kid")
-	require.ErrorIs(t, lib.DeleteFolder(ctx, withChild.Id), entity.ErrFolderNotEmpty, "child folder")
-
-	withMedia := mustCreate(t, lib, j, 0, "media "+tag())
-	m := insertMedia(t, raw)
-	_, err := raw.Exec(`UPDATE media SET lib_folder_id = ? WHERE id = ?`, withMedia.Id, m)
+	// Subfolders move up to the deleted folder's parent, with their own contents.
+	top := mustCreate(t, lib, j, 0, "top "+tag())
+	mid := mustCreate(t, lib, j, top.Id, "mid")
+	kid := mustCreate(t, lib, j, mid.Id, "kid")
+	inKid := insertMedia(t, raw)
+	_, err := raw.Exec(`UPDATE media SET lib_folder_id = ? WHERE id = ?`, kid.Id, inKid)
 	require.NoError(t, err)
-	require.ErrorIs(t, lib.DeleteFolder(ctx, withMedia.Id), entity.ErrFolderNotEmpty, "media")
 
-	// A file nobody but its uploader can see still keeps the folder: the check is blind to ACL.
-	withFile := mustCreate(t, lib, j, 0, "file "+tag())
-	insertFile(t, raw, "application/pdf", "people", owner, withFile.Id)
-	require.ErrorIs(t, lib.DeleteFolder(ctx, withFile.Id), entity.ErrFolderNotEmpty, "invisible file")
+	// Media and a file nobody but its uploader can see go back to unfiled, not to the parent.
+	m := insertMedia(t, raw)
+	_, err = raw.Exec(`UPDATE media SET lib_folder_id = ? WHERE id = ?`, mid.Id, m)
+	require.NoError(t, err)
+	f, _ := insertFile(t, raw, "application/pdf", "people", owner, mid.Id)
+
+	require.NoError(t, lib.DeleteFolder(ctx, mid.Id))
+	var n int
+	require.NoError(t, raw.QueryRow(`SELECT COUNT(*) FROM library_folder WHERE id = ?`, mid.Id).Scan(&n))
+	require.Zero(t, n)
+	var parent sql.NullInt64
+	require.NoError(t, raw.QueryRow(`SELECT parent_id FROM library_folder WHERE id = ?`, kid.Id).Scan(&parent))
+	require.EqualValues(t, top.Id, parent.Int64, "kid moved up to top")
+	require.EqualValues(t, kid.Id, mediaFolder(t, raw, inKid).Int64, "kid keeps its media")
+	require.False(t, mediaFolder(t, raw, m).Valid, "media unfiled")
+	var fileFolder sql.NullInt64
+	require.NoError(t, raw.QueryRow(`SELECT folder_id FROM library_file WHERE id = ?`, f).Scan(&fileFolder))
+	require.False(t, fileFolder.Valid, "hidden file unfiled")
+
+	// A subfolder whose name is taken under the parent refuses the whole delete.
+	a := mustCreate(t, lib, j, 0, "clash "+tag())
+	mustCreate(t, lib, j, a.Id, "same")
+	b := mustCreate(t, lib, j, a.Id, "holder")
+	mustCreate(t, lib, j, b.Id, "same")
+	require.ErrorIs(t, lib.DeleteFolder(ctx, b.Id), entity.ErrFolderNameTaken)
+	require.NoError(t, raw.QueryRow(`SELECT COUNT(*) FROM library_folder WHERE id = ?`, b.Id).Scan(&n))
+	require.Equal(t, 1, n, "nothing changed")
 }
 
 func TestMoveLibraryItemsAllOrNothing(t *testing.T) {
@@ -378,13 +399,9 @@ func TestFolderConcurrentMoveVsDeleteNeverDangles(t *testing.T) {
 
 		var exists int
 		require.NoError(t, raw.QueryRow(`SELECT COUNT(*) FROM library_folder WHERE id = ?`, f.Id).Scan(&exists))
-		got := mediaFolder(t, raw, m)
-		if exists == 0 {
-			require.False(t, got.Valid, "round %d: media points at a deleted folder (move=%v delete=%v)", i, moveErr, delErr)
-			require.True(t, moveErr == nil || errors.Is(moveErr, entity.ErrFolderNotFound), "round %d: move %v", i, moveErr)
-		} else {
-			require.ErrorIs(t, delErr, entity.ErrFolderNotEmpty, "round %d: folder survived without a refusal", i)
-			require.EqualValues(t, f.Id, got.Int64, "round %d", i)
-		}
+		require.NoError(t, delErr, "round %d", i)
+		require.Zero(t, exists, "round %d", i)
+		require.False(t, mediaFolder(t, raw, m).Valid, "round %d: media points at a deleted folder (move=%v)", i, moveErr)
+		require.True(t, moveErr == nil || errors.Is(moveErr, entity.ErrFolderNotFound), "round %d: move %v", i, moveErr)
 	}
 }
