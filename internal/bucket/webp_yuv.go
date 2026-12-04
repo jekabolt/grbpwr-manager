@@ -102,30 +102,28 @@ type webpPlanes struct {
 	yStride, uStride int
 }
 
-// Lookup tables from JPEG's full-range YCbCr (JFIF: 0–255 on every channel) to the video range a
+// videoRangeTables maps JPEG's full-range YCbCr (JFIF: 0–255 on every channel) to the video range a
 // WebP decoder assumes (Y 16–235, Cb/Cr 16–240). Passing JPEG samples through unchanged would show
-// every picture with crushed blacks and clipped whites.
-var (
-	lumaToVideo   [256]byte
-	chromaToVideo [256]byte
-)
-
-func init() {
+// every picture with crushed blacks and clipped whites. Built per picture (512 bytes) rather than
+// held in package state.
+func videoRangeTables() (luma, chroma [256]byte) {
 	for i := range 256 {
-		lumaToVideo[i] = byte((i*219+127)/255 + 16)
+		luma[i] = byte((i*219+127)/255 + 16)
 		c := (i - 128) * 224
 		if c >= 0 {
 			c = (c + 127) / 255
 		} else {
 			c = (c - 127) / 255
 		}
-		chromaToVideo[i] = byte(c + 128)
+		chroma[i] = byte(c + 128)
 	}
+	return luma, chroma
 }
 
 // planesFromYCbCr converts a decoded JPEG / lossy WebP to the encoder's planes: 1.5 bytes per
 // pixel. Chroma is averaged over each 2×2 block, so 4:4:4 and 4:2:2 sources come out 4:2:0 too.
 func planesFromYCbCr(src *image.YCbCr) webpPlanes {
+	lumaToVideo, chromaToVideo := videoRangeTables()
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
 	cw, ch := (w+1)/2, (h+1)/2
