@@ -164,11 +164,40 @@ type LibraryFolder struct {
 	Id          int           `db:"id"`
 	ParentId    sql.NullInt64 `db:"parent_id"`
 	Name        string        `db:"name"`
+	Color       string        `db:"color"`
 	CreatedById sql.NullInt64 `db:"created_by_id"`
 	CreatedAt   time.Time     `db:"created_at"`
 	UpdatedAt   time.Time     `db:"updated_at"`
 	ItemCount   int           `db:"item_count"`
 	ChildCount  int           `db:"child_count"`
+	TopicIds    []int         `db:"-"`
+	Matches     bool          `db:"-"`
+}
+
+// LibraryFolderZip is the database snapshot used to describe and stream one folder subtree.
+// Objects carry only references read from database rows; the bucket applies its own segment and
+// tenant guards before opening them.
+type LibraryFolderZip struct {
+	Root    LibraryFolder
+	Folders []LibraryFolder
+	Objects []LibraryFolderZipObject
+}
+
+// LibraryFolderZipAccess is the read scope captured in a signed folder-ZIP capability. AdminId and
+// FullAccess reproduce files-library row visibility when the later plain GET has no admin JWT.
+type LibraryFolderZipAccess struct {
+	Branches   LibraryBranches
+	AdminId    int
+	FullAccess bool
+}
+
+type LibraryFolderZipObject struct {
+	Source   LibrarySource
+	Id       int
+	FolderId int
+	Name     string
+	Object   string // private object key for files, stored full-size URL for media
+	Size     int64
 }
 
 // MediaLibraryMeta is the library metadata of a media row (0483). It is embedded in MediaFull with
@@ -230,6 +259,8 @@ var (
 	ErrFolderCycle               = errors.New("folder_cycle")
 	ErrFolderNameTaken           = errors.New("folder_name_taken")
 	ErrFolderNameInvalid         = errors.New("folder_name_invalid")
+	ErrFolderColorInvalid        = errors.New("folder_color_invalid")
+	ErrFolderTopicNotFound       = errors.New("topic_not_found")
 	ErrNotCopyable               = errors.New("not_copyable")
 )
 

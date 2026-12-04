@@ -49,6 +49,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/fxsync"
 	"github.com/jekabolt/grbpwr-manager/internal/health"
 	"github.com/jekabolt/grbpwr-manager/internal/jpk"
+	"github.com/jekabolt/grbpwr-manager/internal/libraryzip"
 	"github.com/jekabolt/grbpwr-manager/internal/mail"
 	"github.com/jekabolt/grbpwr-manager/internal/marketingaggregate"
 	"github.com/jekabolt/grbpwr-manager/internal/openrouter"
@@ -1137,9 +1138,25 @@ func (a *App) Start(ctx context.Context) error {
 	// Public links carry their team signed in the token (patterntoken v2, lane X1): the edge binds
 	// each /api/p|pv|rp|f request to that team. Same pepper as the link services below, which fail
 	// the boot on an empty one.
-	if linkTokens, err := patterntoken.NewMinter(a.c.PatternToken.Pepper); err == nil {
-		binder.UseTokenTeams(linkTokens.TokenTeam)
+	linkTokens, err := patterntoken.NewMinter(a.c.PatternToken.Pepper)
+	if err != nil {
+		return err
 	}
+	folderZipSvc, err := libraryzip.New(a.db.Library(), a.b, a.c.PatternToken.Pepper,
+		strings.TrimRight(a.c.PatternToken.PublicBaseURL, "/"))
+	if err != nil {
+		return fmt.Errorf("create library folder zip service: %w", err)
+	}
+	a.hs.SetLibraryFolderZipHandler(folderZipSvc)
+	adminS.SetLibraryFolderZipService(folderZipSvc)
+	// Both public token formats carry a signed team. The edge tries the established pattern/file
+	// format first, then the expiring folder-ZIP capability.
+	binder.UseTokenTeams(func(token string) (int64, bool) {
+		if teamID, ok := linkTokens.TokenTeam(token); ok {
+			return teamID, true
+		}
+		return folderZipSvc.TokenTeam(token)
+	})
 	a.useSchemaGate(binder)
 	if err := a.wireShops(ctx, binder, adminS, frontendS); err != nil {
 		return err

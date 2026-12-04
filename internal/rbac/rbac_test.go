@@ -271,24 +271,26 @@ func TestEveryAdminMethodHasAccessClass(t *testing.T) {
 
 func TestAllowlistClasses(t *testing.T) {
 	want := map[string]entity.AccessLevel{
-		"GetDictionary":         entity.AccessRead,
-		"GetCurrentAccount":     entity.AccessRead,
-		"ListAccountSections":   entity.AccessRead,
-		"GetWorkshopSettings":   entity.AccessRead,
-		"ListAdmins":            entity.AccessRead,
-		"SetAccountSpecialties": entity.AccessWrite,
-		"TranslateFields":       entity.AccessWrite,
-		"ListTeamMembers":       entity.AccessRead,
-		"GetTeamStorage":        entity.AccessRead,
-		"GetShop":               entity.AccessRead,
-		"ListLibraryItems":      entity.AccessRead,
-		"GetLibraryFacets":      entity.AccessRead,
-		"ListLibraryFolders":    entity.AccessRead,
-		"CreateLibraryFolder":   entity.AccessWrite,
-		"RenameLibraryFolder":   entity.AccessWrite,
-		"MoveLibraryFolder":     entity.AccessWrite,
-		"DeleteLibraryFolder":   entity.AccessWrite,
-		"MoveLibraryItems":      entity.AccessWrite,
+		"GetDictionary":              entity.AccessRead,
+		"GetCurrentAccount":          entity.AccessRead,
+		"ListAccountSections":        entity.AccessRead,
+		"GetWorkshopSettings":        entity.AccessRead,
+		"ListAdmins":                 entity.AccessRead,
+		"SetAccountSpecialties":      entity.AccessWrite,
+		"TranslateFields":            entity.AccessWrite,
+		"ListTeamMembers":            entity.AccessRead,
+		"GetTeamStorage":             entity.AccessRead,
+		"GetShop":                    entity.AccessRead,
+		"ListLibraryItems":           entity.AccessRead,
+		"GetLibraryFacets":           entity.AccessRead,
+		"ListLibraryFolders":         entity.AccessRead,
+		"CreateLibraryFolder":        entity.AccessWrite,
+		"RenameLibraryFolder":        entity.AccessWrite,
+		"MoveLibraryFolder":          entity.AccessWrite,
+		"DeleteLibraryFolder":        entity.AccessWrite,
+		"SetLibraryFolderLabels":     entity.AccessWrite,
+		"CreateLibraryFolderZipLink": entity.AccessRead,
+		"MoveLibraryItems":           entity.AccessWrite,
 	}
 	if len(allowlist) != len(want) {
 		t.Errorf("allowlist has %d entries, want %d", len(allowlist), len(want))
@@ -313,7 +315,9 @@ var mutatingPrefixes = []string{
 }
 
 // readByDesign are mutating-prefix names that really are reads, each with its reason.
-var readByDesign = map[string]string{}
+var readByDesign = map[string]string{
+	"CreateLibraryFolderZipLink": "mints a short-lived read capability without changing server state",
+}
 
 func TestNoMutatingMethodIsRead(t *testing.T) {
 	for _, m := range pb_admin.AdminService_ServiceDesc.Methods {

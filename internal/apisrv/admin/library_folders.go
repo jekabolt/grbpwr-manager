@@ -8,10 +8,16 @@ import (
 
 	authsrv "github.com/jekabolt/grbpwr-manager/internal/apisrv/auth"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
+	"github.com/jekabolt/grbpwr-manager/internal/libraryzip"
 	pb_admin "github.com/jekabolt/grbpwr-manager/proto/gen/admin"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+type folderZipLinker interface {
+	CreateLink(ctx context.Context, folderID, adminID int, fullAccess bool, branches entity.LibraryBranches) (*libraryzip.Link, error)
+}
 
 // Library folder structure (02-DESIGN §1, §2.4, §4). The edge lets every account in (allowlist,
 // write class); the decision is here: an edit of the shared tree needs write in either section with
@@ -23,6 +29,10 @@ func libraryFolderError(err error) (error, bool) {
 	switch {
 	case errors.Is(err, entity.ErrFolderNameInvalid):
 		return status.Error(codes.InvalidArgument, entity.ErrFolderNameInvalid.Error()), true
+	case errors.Is(err, entity.ErrFolderColorInvalid):
+		return status.Error(codes.InvalidArgument, entity.ErrFolderColorInvalid.Error()), true
+	case errors.Is(err, entity.ErrFolderTopicNotFound):
+		return status.Error(codes.InvalidArgument, entity.ErrFolderTopicNotFound.Error()), true
 	case errors.Is(err, entity.ErrFolderNotFound):
 		return status.Error(codes.NotFound, "folder not found"), true
 	case errors.Is(err, entity.ErrFolderNotEmpty):
@@ -131,4 +141,47 @@ func (s *Server) DeleteLibraryFolder(ctx context.Context, req *pb_admin.DeleteLi
 		return nil, libraryFolderFail(ctx, "delete", err)
 	}
 	return &pb_admin.DeleteLibraryFolderResponse{}, nil
+}
+
+// SetLibraryFolderLabels replaces the colour mark and complete topic set in one transaction.
+func (s *Server) SetLibraryFolderLabels(ctx context.Context, req *pb_admin.SetLibraryFolderLabelsRequest) (*pb_admin.SetLibraryFolderLabelsResponse, error) {
+	if err := requireFolderWrite(ctx); err != nil {
+		return nil, err
+	}
+	if req.GetId() <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "folder id is required")
+	}
+	topicIDs := make([]int, 0, len(req.GetTopicIds()))
+	for _, topicID := range req.GetTopicIds() {
+		topicIDs = append(topicIDs, int(topicID))
+	}
+	f, err := s.repo.Library().SetFolderLabels(ctx, int(req.GetId()), req.GetColor(), topicIDs)
+	if err != nil {
+		return nil, libraryFolderFail(ctx, "label", err)
+	}
+	return &pb_admin.SetLibraryFolderLabelsResponse{Folder: libraryFolderToPb(*f)}, nil
+}
+
+// CreateLibraryFolderZipLink mints a ten-minute capability for the branches the caller may read.
+func (s *Server) CreateLibraryFolderZipLink(ctx context.Context, req *pb_admin.CreateLibraryFolderZipLinkRequest) (*pb_admin.CreateLibraryFolderZipLinkResponse, error) {
+	access, err := libraryReadAccess(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if req.GetId() <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "folder id is required")
+	}
+	if s.folderZips == nil {
+		slog.Default().ErrorContext(ctx, "library folder zip service is not configured")
+		return nil, status.Error(codes.Internal, "can't create folder zip link")
+	}
+	az, _ := authsrv.GetAdminAuthz(ctx)
+	link, err := s.folderZips.CreateLink(ctx, int(req.GetId()), s.callerAdminID(ctx), az.FullAccess(), access.Branches())
+	if err != nil {
+		return nil, libraryFolderFail(ctx, "create zip link for", err)
+	}
+	return &pb_admin.CreateLibraryFolderZipLinkResponse{
+		Url: link.URL, ExpiresAt: timestamppb.New(link.ExpiresAt),
+		TotalBytes: link.TotalBytes, FileCount: int32(link.FileCount),
+	}, nil
 }

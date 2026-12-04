@@ -175,6 +175,11 @@ func libraryFolderToPb(f entity.LibraryFolder) *pb_admin.LibraryFolder {
 		Name:       f.Name,
 		ItemCount:  int32(f.ItemCount),
 		ChildCount: int32(f.ChildCount),
+		Color:      f.Color,
+		Matches:    f.Matches,
+	}
+	for _, topicID := range f.TopicIds {
+		out.TopicIds = append(out.TopicIds, int32(topicID))
 	}
 	if f.ParentId.Valid {
 		out.ParentId = int32(f.ParentId.Int64)

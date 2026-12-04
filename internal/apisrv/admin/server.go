@@ -75,7 +75,10 @@ type Server struct {
 	runPackTokens *runpackaccess.Service
 	// fileLinks mints the public /api/f/{token} url shown in a file's access block (Ф7).
 	// Nil-safe like the two above: без сервиса блок доступа приезжает без url, а не падает.
-	fileLinks       *fileaccess.Service
+	fileLinks *fileaccess.Service
+	// folderZips mints the ten-minute capability and serves its separate plain GET route.
+	// Kept behind a narrow interface so handler tests do not need a bucket.
+	folderZips      folderZipLinker
 	mailer          dependency.Mailer
 	renderer        *campaignrender.Renderer
 	campaignTestSem chan struct{}
@@ -452,6 +455,12 @@ func (s *Server) SetRunPackTokenService(svc *runpackaccess.Service) {
 // потом разбирает.
 func (s *Server) SetFileLinkService(svc *fileaccess.Service) {
 	s.fileLinks = svc
+}
+
+// SetLibraryFolderZipService wires folder ZIP link creation. The same concrete service is mounted
+// as a plain HTTP handler by app.App.
+func (s *Server) SetLibraryFolderZipService(svc folderZipLinker) {
+	s.folderZips = svc
 }
 
 // SetAdminAuthInvalidator wires account mutations to the auth server's account-state cache.

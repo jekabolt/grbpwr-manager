@@ -2076,6 +2076,7 @@ type (
 		CreateFolder(ctx context.Context, parentID int, name string, createdByID int) (*entity.LibraryFolder, error)
 		RenameFolder(ctx context.Context, id int, name string) (*entity.LibraryFolder, error)
 		MoveFolder(ctx context.Context, id, newParentID int) (*entity.LibraryFolder, error)
+		SetFolderLabels(ctx context.Context, id int, color string, topicIDs []int) (*entity.LibraryFolder, error)
 		// DeleteFolder deletes the folder and releases its contents: items go unfiled, subfolders
 		// move up to its parent (entity.ErrFolderNameTaken on a sibling name clash).
 		DeleteFolder(ctx context.Context, id int) error
@@ -2091,6 +2092,7 @@ type (
 		Facets(ctx context.Context, b entity.LibraryBranches, f entity.LibraryItemFilter) (*entity.LibraryFacets, error)
 		FileUsedIDs(ctx context.Context, ids []int) (map[int]bool, error)
 		ListFolders(ctx context.Context, b entity.LibraryBranches, f entity.LibraryItemFilter) ([]entity.LibraryFolder, error)
+		GetFolderZip(ctx context.Context, id int, access entity.LibraryFolderZipAccess) (*entity.LibraryFolderZip, error)
 	}
 
 	Admin interface {
@@ -2648,6 +2650,9 @@ type (
 		// GetLibraryObjectWithin is GetLibraryObject with the caller's own ceiling: the same
 		// guards, and over the limit is still a refusal rather than a truncation.
 		GetLibraryObjectWithin(ctx context.Context, objectKey string, limit int64) ([]byte, error)
+		// OpenLibraryObject opens one private files-library object for streaming. The key must
+		// come from a database row and passes the same segment/source guards as GetLibraryObject.
+		OpenLibraryObject(ctx context.Context, objectKey string) (io.ReadCloser, int64, error)
 		// RemoveObjectsByKeys best-effort deletes objects addressed by KEY rather than
 		// url. DeleteObjects takes urls, which library files do not store — they keep
 		// keys, because a private object has no durable url to keep.

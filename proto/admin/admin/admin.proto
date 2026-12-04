@@ -4888,10 +4888,33 @@ service AdminService {
     };
   }
 
-  // DeleteLibraryFolder deletes an empty folder; anything inside refuses with folder_not_empty.
+  // DeleteLibraryFolder deletes a folder and releases what was in it: subfolders move up to its
+  // parent, items go out of every folder. Nothing but the folder is deleted. A subfolder whose
+  // name is taken in the parent refuses with folder_name_taken and changes nothing.
   rpc DeleteLibraryFolder(DeleteLibraryFolderRequest) returns (DeleteLibraryFolderResponse) {
     option (google.api.http) = {
       post: "/api/admin/library/folders/delete"
+      body: "*"
+    };
+  }
+
+  // SetLibraryFolderLabels replaces a folder's colour mark and topics in one write. color is one
+  // of LibraryFolder.color's words ("" clears it); topic_ids are file topics (as on library
+  // files), unknown ids refuse with InvalidArgument `topic_not_found`.
+  rpc SetLibraryFolderLabels(SetLibraryFolderLabelsRequest) returns (SetLibraryFolderLabelsResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/library/folders/labels"
+      body: "*"
+    };
+  }
+
+  // CreateLibraryFolderZipLink answers a short-lived link that streams the folder, with its
+  // subfolders, as a zip (folders become zip folders, original file names, a repeated name gets
+  // ` (2)` before its extension). The link is a plain GET, so the browser downloads it natively;
+  // it carries its own signed token and expires at expires_at.
+  rpc CreateLibraryFolderZipLink(CreateLibraryFolderZipLinkRequest) returns (CreateLibraryFolderZipLinkResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/library/folders/zip-link"
       body: "*"
     };
   }
@@ -16404,6 +16427,12 @@ message LibraryFolder {
   google.protobuf.Timestamp created_at = 4;
   int32 item_count = 5; // direct items visible to caller under filter
   int32 child_count = 6;
+  // color is the folder's mark: "" (none) | red | orange | yellow | green | blue | purple | grey.
+  string color = 7;
+  repeated int32 topic_ids = 8; // file topics put on the folder itself
+  // matches: the folder itself passes the request filter's topic_ids / project_topic_id / search
+  // (its own topics or name), whatever its item_count; false when the filter has none of these.
+  bool matches = 9;
 }
 
 message ListLibraryFoldersRequest {
@@ -16446,6 +16475,27 @@ message DeleteLibraryFolderRequest {
 }
 
 message DeleteLibraryFolderResponse {}
+
+message SetLibraryFolderLabelsRequest {
+  int32 id = 1;
+  string color = 2;
+  repeated int32 topic_ids = 3;
+}
+
+message SetLibraryFolderLabelsResponse {
+  LibraryFolder folder = 1;
+}
+
+message CreateLibraryFolderZipLinkRequest {
+  int32 id = 1;
+}
+
+message CreateLibraryFolderZipLinkResponse {
+  string url = 1; // absolute GET url with its token
+  google.protobuf.Timestamp expires_at = 2;
+  int64 total_bytes = 3; // sum of the files' sizes, for progress
+  int32 file_count = 4;
+}
 
 message MoveLibraryItemsRequest {
   repeated LibraryItemRef refs = 1;

@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	authsrv "github.com/jekabolt/grbpwr-manager/internal/apisrv/auth"
 	mocks "github.com/jekabolt/grbpwr-manager/internal/dependency/mocks"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/feature"
+	"github.com/jekabolt/grbpwr-manager/internal/libraryzip"
 	"github.com/jekabolt/grbpwr-manager/internal/rbac"
 	pb_admin "github.com/jekabolt/grbpwr-manager/proto/gen/admin"
 	"github.com/stretchr/testify/mock"
@@ -76,6 +78,10 @@ func TestLibraryFolderMutationsNeedWrite(t *testing.T) {
 				_, err := s.DeleteLibraryFolder(ctx, &pb_admin.DeleteLibraryFolderRequest{Id: 1})
 				return err
 			},
+			"labels": func() error {
+				_, err := s.SetLibraryFolderLabels(ctx, &pb_admin.SetLibraryFolderLabelsRequest{Id: 1})
+				return err
+			},
 			"move items": func() error {
 				_, err := s.MoveLibraryItems(ctx, &pb_admin.MoveLibraryItemsRequest{Refs: []*pb_admin.LibraryItemRef{
 					{Source: pb_admin.LibrarySource_LIBRARY_SOURCE_MEDIA, Id: 1}}})
@@ -124,6 +130,8 @@ func TestLibraryFolderErrorMapping(t *testing.T) {
 		msg  string
 	}{
 		{entity.ErrFolderNameInvalid, codes.InvalidArgument, "folder_name_invalid"},
+		{entity.ErrFolderColorInvalid, codes.InvalidArgument, "folder_color_invalid"},
+		{entity.ErrFolderTopicNotFound, codes.InvalidArgument, "topic_not_found"},
 		{entity.ErrFolderNotFound, codes.NotFound, ""},
 		{entity.ErrFolderNotEmpty, codes.FailedPrecondition, "folder_not_empty"},
 		{entity.ErrFolderDepth, codes.FailedPrecondition, "folder_depth"},
@@ -147,6 +155,7 @@ func TestLibraryFolderErrorMapping(t *testing.T) {
 		lib.EXPECT().RenameFolder(mock.Anything, 5, "x").Return(nil, wrapped)
 		lib.EXPECT().MoveFolder(mock.Anything, 5, 2).Return(nil, wrapped)
 		lib.EXPECT().DeleteFolder(mock.Anything, 5).Return(wrapped)
+		lib.EXPECT().SetFolderLabels(mock.Anything, 5, "blue", []int{3}).Return(nil, wrapped)
 		s := &Server{repo: repo}
 		ctx := contentWriterCtx()
 
@@ -158,6 +167,8 @@ func TestLibraryFolderErrorMapping(t *testing.T) {
 		check("move", err)
 		_, err = s.DeleteLibraryFolder(ctx, &pb_admin.DeleteLibraryFolderRequest{Id: 5})
 		check("delete", err)
+		_, err = s.SetLibraryFolderLabels(ctx, &pb_admin.SetLibraryFolderLabelsRequest{Id: 5, Color: "blue", TopicIds: []int32{3}})
+		check("labels", err)
 	}
 }
 
@@ -174,6 +185,44 @@ func TestLibraryFolderBadIdsNeverReachTheStore(t *testing.T) {
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
 	_, err = s.DeleteLibraryFolder(ctx, &pb_admin.DeleteLibraryFolderRequest{})
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	_, err = s.SetLibraryFolderLabels(ctx, &pb_admin.SetLibraryFolderLabelsRequest{})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+}
+
+type folderZipLinkerFunc func(context.Context, int, int, bool, entity.LibraryBranches) (*libraryzip.Link, error)
+
+func (f folderZipLinkerFunc) CreateLink(ctx context.Context, folderID, adminID int, fullAccess bool, branches entity.LibraryBranches) (*libraryzip.Link, error) {
+	return f(ctx, folderID, adminID, fullAccess, branches)
+}
+
+func TestCreateLibraryFolderZipLinkUsesCallerAndReadableBranches(t *testing.T) {
+	repo, _, adm := libraryRepo(t)
+	adm.EXPECT().GetAdminByUsername(mock.Anything, "kirill").Return(&entity.Admin{Id: 7}, nil)
+	expires := time.Unix(1_800_000_000, 0).UTC()
+	called := false
+	s := &Server{repo: repo, folderZips: folderZipLinkerFunc(func(_ context.Context, folderID, adminID int, fullAccess bool, branches entity.LibraryBranches) (*libraryzip.Link, error) {
+		called = true
+		require.Equal(t, 9, folderID)
+		require.Equal(t, 7, adminID)
+		require.False(t, fullAccess)
+		require.Equal(t, entity.LibraryBranches{Media: true, Files: true}, branches)
+		return &libraryzip.Link{URL: "https://backend.example/api/lz/token", ExpiresAt: expires, TotalBytes: 12, FileCount: 2}, nil
+	})}
+
+	resp, err := s.CreateLibraryFolderZipLink(readOnlyCtx(), &pb_admin.CreateLibraryFolderZipLinkRequest{Id: 9})
+	require.NoError(t, err)
+	require.True(t, called)
+	require.Equal(t, "https://backend.example/api/lz/token", resp.GetUrl())
+	require.Equal(t, expires, resp.GetExpiresAt().AsTime())
+	require.EqualValues(t, 12, resp.GetTotalBytes())
+	require.EqualValues(t, 2, resp.GetFileCount())
+}
+
+func TestCreateLibraryFolderZipLinkNeedsLibraryRead(t *testing.T) {
+	s := &Server{repo: mocks.NewMockRepository(t)}
+	ctx := libraryCallerCtx(rbac.SectionOrders, string(entity.AccessWrite))
+	_, err := s.CreateLibraryFolderZipLink(ctx, &pb_admin.CreateLibraryFolderZipLinkRequest{Id: 1})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
 }
 
 func mediaRef(id int32) *pb_admin.LibraryItemRef {

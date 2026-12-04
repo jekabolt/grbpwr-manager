@@ -186,6 +186,7 @@ type Server struct {
 	fileProxyHandler        http.Handler
 	tcArchiveUploadHandler  http.Handler
 	fileLinkHandler         http.Handler
+	libraryFolderZipHandler http.Handler
 	teamLogoHandler         http.Handler
 	avatarHandler           http.Handler
 	oauthHandler            http.Handler
@@ -373,6 +374,12 @@ func (s *Server) SetRunPackHandler(h http.Handler) {
 // вернули в `team`, обязан быть мёртв — см. internal/fileaccess.
 func (s *Server) SetFileLinkHandler(h http.Handler) {
 	s.fileLinkHandler = h
+}
+
+// SetLibraryFolderZipHandler registers the signed folder download route (/api/lz/{token}).
+// The token is the credential; the handler streams directly to the response.
+func (s *Server) SetLibraryFolderZipHandler(h http.Handler) {
+	s.libraryFolderZipHandler = h
 }
 
 // SetTeamLogoHandler registers the public team logo route (GET / HEAD /api/auth/team-logo/{slug},
@@ -911,6 +918,11 @@ func (s *Server) setupHTTPAPI(ctx context.Context, auth *auth.Server) (http.Hand
 		if s.fileLinkHandler != nil {
 			r.Method(http.MethodGet, "/f/{token}", s.fileLinkHandler)
 			r.Method(http.MethodHead, "/f/{token}", s.fileLinkHandler)
+		}
+		// Folder ZIP download (/api/lz/{token}) is GET-only: unlike the other public links its
+		// response is a streamed archive, and a HEAD would misleadingly promise a body length.
+		if s.libraryFolderZipHandler != nil {
+			r.Method(http.MethodGet, "/lz/{token}", s.libraryFolderZipHandler)
 		}
 		// Files-library upload. Its own body cap, deliberately NOT the admin-JSON one:
 		// that limit is sized for base64-expanded media inside a gRPC message, and this
