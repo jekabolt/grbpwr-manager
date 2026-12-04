@@ -75,7 +75,11 @@ func (b *Bucket) GetLibraryObjectWithin(ctx context.Context, objectKey string, l
 		return nil, fmt.Errorf("%w: %q", ErrLibraryObjectKeyNotManaged, objectKey)
 	}
 
-	obj, err := b.Client.GetObject(ctx, b.S3BucketName, key, minio.GetObjectOptions{})
+	cli, bucketName, err := b.libraryReadSource(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	obj, err := cli.GetObject(ctx, bucketName, key, minio.GetObjectOptions{})
 	if err != nil {
 		slog.Default().ErrorContext(ctx, "can't open library object",
 			slog.String("key", key), slog.String("err", err.Error()))
@@ -88,7 +92,7 @@ func (b *Bucket) GetLibraryObjectWithin(ctx context.Context, objectKey string, l
 	data, err := readWithinLimit(obj, limit)
 	if err != nil {
 		slog.Default().ErrorContext(ctx, "can't read library object",
-			slog.String("key", key), slog.String("err", err.Error()))
+			slog.String("key", key), slog.String("bucket", bucketName), slog.String("err", err.Error()))
 		return nil, fmt.Errorf("read library object %q: %w", key, err)
 	}
 	return data, nil
