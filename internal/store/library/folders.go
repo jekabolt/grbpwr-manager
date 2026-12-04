@@ -37,9 +37,12 @@ const mysqlErrDupEntry = 1062
 // STORED parent_key never meets a struct that has no field for it.
 const folderCols = `id, parent_id, name, COALESCE(color, '') AS color, created_by_id, created_at, updated_at`
 
-var folderColors = map[string]bool{
-	"red": true, "orange": true, "yellow": true, "green": true,
-	"blue": true, "purple": true, "grey": true,
+func isFolderColor(c string) bool {
+	switch c {
+	case "red", "orange", "yellow", "green", "blue", "purple", "grey":
+		return true
+	}
+	return false
 }
 
 // normalizeFolderName trims and validates a folder name: 1–120 runes, valid UTF-8, no '/', no
@@ -187,7 +190,7 @@ func getFolder(ctx context.Context, db dependency.DB, id int, lock string) (*ent
 
 // SetFolderLabels atomically replaces a folder's optional colour and its complete topic set.
 func (s *Store) SetFolderLabels(ctx context.Context, id int, color string, topicIDs []int) (*entity.LibraryFolder, error) {
-	if color != "" && !folderColors[color] {
+	if color != "" && !isFolderColor(color) {
 		return nil, entity.ErrFolderColorInvalid
 	}
 	unique := make(map[int]struct{}, len(topicIDs))
