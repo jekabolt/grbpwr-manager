@@ -205,3 +205,21 @@ func TestLibraryMediaContentType(t *testing.T) {
 		require.Equal(t, tc.want, libraryMediaContentType(kind, m), tc.full)
 	}
 }
+
+// A tag filter on the first page marks the tags used; a later page does not write.
+func TestLibraryItemsTagFilterTouchesTopicsOnFirstPage(t *testing.T) {
+	ctx := libraryCtx(&authsrv.AdminAuthz{Perms: perms(rbac.SectionContent, string(entity.AccessRead))}, libraryAllFeatures...)
+	lib := mocks.NewMockLibrary(t)
+	lib.EXPECT().ListItems(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		Return(nil, 0, nil)
+	lib.EXPECT().TouchTopics(mock.Anything, []int{4, 9}).Return(nil).Once()
+	repo := mocks.NewMockRepository(t)
+	repo.EXPECT().Library().Return(lib)
+	s := &Server{repo: repo}
+
+	filter := &pb_admin.LibraryItemFilter{TopicIds: []int32{4, 9}}
+	_, err := s.ListLibraryItems(ctx, &pb_admin.ListLibraryItemsRequest{Filter: filter, Limit: 60})
+	require.NoError(t, err)
+	_, err = s.ListLibraryItems(ctx, &pb_admin.ListLibraryItemsRequest{Filter: filter, Limit: 60, Offset: 60})
+	require.NoError(t, err)
+}

@@ -301,10 +301,13 @@ var methodRequirements = map[string]Requirement{
 	// bucket.UploadContentNonRaster (checkGLB), а не право.
 	"UploadContentModel": wr(SectionContent),
 	"DeleteFromBucket":   wr(SectionContent),
-	"ListObjectsPaged":   rd(SectionContent),
-	"ListMediaMonths":    rd(SectionContent),
-	"ListMediaFacets":    rd(SectionContent),
-	"GetMediaUsage":      rd(SectionContent),
+	// ReplaceMediaPicture rewrites a media row's picture in place (a rotated photo): the same
+	// content:write as the upload it repeats and the delete it stands beside.
+	"ReplaceMediaPicture": wr(SectionContent),
+	"ListObjectsPaged":    rd(SectionContent),
+	"ListMediaMonths":     rd(SectionContent),
+	"ListMediaFacets":     rd(SectionContent),
+	"GetMediaUsage":       rd(SectionContent),
 	// hero
 	"AddHero":                wr(SectionHero),
 	"GetBackgroundHeroColor": rd(SectionHero),

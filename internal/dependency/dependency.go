@@ -787,7 +787,7 @@ type (
 		// entity.ErrLibraryFileInUse naming the holders) and otherwise returns the
 		// S3 keys behind it for best-effort bucket cleanup by the caller.
 		DeleteFile(ctx context.Context, id int) (objectKeys []string, err error)
-		// ListTopics returns topics ordered by usage, plus the two rail badges:
+		// ListTopics returns topics newest interaction first (last_used_at), plus the two rail badges:
 		// files carrying no topic, and the total file count. includeArchived brings
 		// the archived topics back — the topics SCREEN sets it, the canvas rail and
 		// the pickers do not (an archive visible in the pickers is not an archive).
@@ -2034,6 +2034,11 @@ type (
 		GetMediaById(ctx context.Context, id int) (*entity.MediaFull, error)
 		GetMediaByIds(ctx context.Context, ids []int) (map[int]entity.MediaFull, error)
 		DeleteMediaById(ctx context.Context, id int) error
+		// ReplaceMediaPicture writes a new picture (urls, sizes, blurhash, pixel preview, content
+		// hash) into row id in place; id, created_at and every lib_* column stay. A row twinned to
+		// a library file by its old content hash keeps that twin (lib_source_sha256 pins it). No
+		// row = entity.ErrMediaNotFound.
+		ReplaceMediaPicture(ctx context.Context, id int, media *entity.MediaItem) error
 		ListMediaPaged(ctx context.Context, limit, offset int, orderFactor entity.OrderFactor) ([]entity.MediaFull, error)
 		ListMediaMonths(ctx context.Context) ([]entity.MonthCount, error)
 		// ListMediaFacets counts the entire media library by client-visible content type,
@@ -2103,6 +2108,9 @@ type (
 		// MediaTopics returns the topics on each photo (library_media_topic), ordered by name; a
 		// photo without topics is absent.
 		MediaTopics(ctx context.Context, ids []int) (map[int][]entity.FileTopic, error)
+		// TouchTopics marks tags as just used (picked as a filter): they move to the top of the tag
+		// lists. Unknown ids are a no-op.
+		TouchTopics(ctx context.Context, ids []int) error
 		// DeleteFolder deletes the folder and releases its contents: items go unfiled, subfolders
 		// move up to its parent (entity.ErrFolderNameTaken on a sibling name clash).
 		DeleteFolder(ctx context.Context, id int) error
@@ -2640,6 +2648,11 @@ type (
 
 	FileStore interface {
 		UploadContentImage(ctx context.Context, rawB64Image, folder, imageName string) (*pb_common.MediaFull, error)
+		// ReplaceContentImage runs UploadContentImage's pipeline (new object keys) but writes the
+		// result into media row mediaID instead of a new row (Media.ReplaceMediaPicture). The old
+		// objects stay in the bucket. A missing row wraps entity.ErrMediaNotFound and the new
+		// objects are removed.
+		ReplaceContentImage(ctx context.Context, mediaID int, rawB64Image, folder, imageName string) (*pb_common.MediaFull, error)
 		// UploadContentImageBytes is UploadContentImage for raw bytes (a direct upload's staged
 		// object): same re-encoding pipeline, same ceilings expressed for a decoded payload.
 		UploadContentImageBytes(ctx context.Context, raw []byte, declaredContentType, folder, imageName string) (*pb_common.MediaFull, error)

@@ -2,8 +2,12 @@ package entity
 
 import (
 	"database/sql"
+	"errors"
 	"time"
 )
+
+// ErrMediaNotFound: no media row with this id (ReplaceMediaPicture).
+var ErrMediaNotFound = errors.New("media not found")
 
 type MediaFull struct {
 	Id        int       `db:"id" json:"id"`

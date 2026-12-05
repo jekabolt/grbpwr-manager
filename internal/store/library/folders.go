@@ -215,7 +215,7 @@ func (s *Store) SetFolderLabels(ctx context.Context, id int, color string, topic
 		}
 		if len(normalizedTopicIDs) > 0 {
 			found, err := storeutil.QueryScalarListNamed[int](ctx, db,
-				`SELECT id FROM file_topic WHERE id IN (:ids) FOR SHARE`, map[string]any{"ids": normalizedTopicIDs})
+				`SELECT id FROM file_topic WHERE id IN (:ids) FOR UPDATE`, map[string]any{"ids": normalizedTopicIDs})
 			if err != nil {
 				return fmt.Errorf("failed to check library folder topics: %w", err)
 			}
@@ -227,6 +227,26 @@ func (s *Store) SetFolderLabels(ctx context.Context, id int, color string, topic
 			`UPDATE library_folder SET color = :color WHERE id = :id`,
 			map[string]any{"id": id, "color": sql.NullString{String: color, Valid: color != ""}}); err != nil {
 			return fmt.Errorf("failed to set library folder color: %w", err)
+		}
+		// Only the tags that change on this folder count as used (the set is replaced whole).
+		current, err := storeutil.QueryScalarListNamed[int](ctx, db,
+			`SELECT topic_id FROM library_folder_topic WHERE folder_id = :id`, map[string]any{"id": id})
+		if err != nil {
+			return fmt.Errorf("failed to read library folder topics: %w", err)
+		}
+		var changed []int
+		for _, topicID := range current {
+			if !slices.Contains(normalizedTopicIDs, topicID) {
+				changed = append(changed, topicID)
+			}
+		}
+		for _, topicID := range normalizedTopicIDs {
+			if !slices.Contains(current, topicID) {
+				changed = append(changed, topicID)
+			}
+		}
+		if err := fileslibrary.TouchTopics(ctx, db, changed); err != nil {
+			return err
 		}
 		if err := storeutil.ExecNamed(ctx, db,
 			`DELETE FROM library_folder_topic WHERE folder_id = :id`, map[string]any{"id": id}); err != nil {
