@@ -57,6 +57,7 @@ jobs:
         uses: bufbuild/buf-setup-action@v1
         with:
           version: 1.28.0
+          github_token: ${{ github.token }}
 
       - name: Install generators
         run: |
@@ -119,6 +120,7 @@ jobs:
         uses: bufbuild/buf-setup-action@v1
         with:
           version: 1.28.0
+          github_token: ${{ github.token }}
 
       - name: Install generators
         run: |
@@ -150,6 +152,7 @@ jobs:
         uses: bufbuild/buf-setup-action@v1
         with:
           version: 1.28.0
+          github_token: ${{ github.token }}
 
       - name: Install generators
         run: |
