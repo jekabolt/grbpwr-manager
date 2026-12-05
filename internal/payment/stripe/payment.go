@@ -81,6 +81,9 @@ type Processor struct {
 	monWg sync.WaitGroup
 }
 
+// New builds the storefront team's card processor from env keys. ctx must carry the team the
+// processor serves (the boot ctx: team #1, the storefront team): its payment method and unpaid
+// orders are read from that team, and its payment monitors keep running as that team after ctx ends.
 func New(ctx context.Context, c *Config, rep dependency.Repository, m dependency.Mailer, pmn entity.PaymentMethodName) (dependency.Invoicer, error) {
 	if c.SecretKey == "" {
 		// Without this guard an empty key only surfaces at the first live charge
@@ -105,10 +108,13 @@ func New(ctx context.Context, c *Config, rep dependency.Repository, m dependency
 	if ttl <= 0 {
 		ttl = 30 * time.Minute
 	}
-	// Parent context for all in-process payment monitors. Derived from
-	// context.Background() (NOT the boot ctx) so monitors live for the lifetime
-	// of the process and are stopped explicitly via StopAllMonitors at shutdown.
-	monParentCtx, monParentCancel := context.WithCancel(context.Background())
+	// Parent context for all in-process payment monitors. Detached from the boot
+	// ctx's cancellation (context.WithoutCancel) so monitors live for the lifetime
+	// of the process and are stopped explicitly via StopAllMonitors at shutdown,
+	// but it keeps the boot ctx's values: the team the processor serves. In teams
+	// mode the store refuses a call with no team, so a monitor on a bare
+	// background ctx could never expire an order or top up its settled amount.
+	monParentCtx, monParentCancel := context.WithCancel(context.WithoutCancel(ctx))
 
 	p := Processor{
 		c:               c,
@@ -631,10 +637,10 @@ func (p *Processor) GetOrderInvoice(ctx context.Context, orderUUID string) (*ent
 		Valid: true,
 	}
 
-	// The monitor's lifecycle is governed by the processor's parent context
+	// The monitor's lifecycle and team are the processor's parent context
 	// (monParentCtx), not the passed ctx — see monitorPayment.
 	p.monWg.Add(1)
-	go p.monitorPayment(context.Background(), orderUUID, payment)
+	go p.monitorPayment(ctx, orderUUID, payment)
 
 	return &payment.PaymentInsert, nil
 }
