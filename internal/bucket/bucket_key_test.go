@@ -34,6 +34,8 @@ func TestManagedObjectKeyFromURLRequiresConfiguredHost(t *testing.T) {
 	for _, raw := range []string{
 		"https://cdn.grbpwr.example/" + want,
 		"https://grbpwr-patterns.fra1.digitaloceanspaces.com/" + want,
+		// path-style origin, as a presigned GET of a private object looks
+		"https://fra1.digitaloceanspaces.com/grbpwr-patterns/" + want + "?X-Amz-Signature=abc",
 	} {
 		got, err := b.managedObjectKeyFromURL(raw)
 		if err != nil {
@@ -47,6 +49,10 @@ func TestManagedObjectKeyFromURLRequiresConfiguredHost(t *testing.T) {
 		"https://attacker.example/" + want,
 		"https://cdn.grbpwr.example.attacker.invalid/" + want,
 		"http://cdn.grbpwr.example/" + want,
+		// path-style origin of SOMEONE ELSE's bucket on the same endpoint
+		"https://fra1.digitaloceanspaces.com/other-bucket/" + want,
+		"https://fra1.digitaloceanspaces.com/grbpwr-patterns/",
+		"https://fra1.digitaloceanspaces.com/grbpwr-patterns",
 	} {
 		if _, err := b.managedObjectKeyFromURL(raw); err == nil {
 			t.Fatalf("managedObjectKeyFromURL(%q) unexpectedly accepted an unmanaged URL", raw)
