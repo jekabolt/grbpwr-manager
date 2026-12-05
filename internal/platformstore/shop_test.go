@@ -38,6 +38,26 @@ func TestShopHosts(t *testing.T) {
 		t.Fatalf("open hosts %v %v", open, err)
 	}
 
+	// The platform address waits for its attach at the domain provider until the provider has it.
+	if !platformstore.ShopSubdomainPending(hosts[0]) || hosts[0].VerifiedAt != nil {
+		t.Fatalf("a new platform address is not pending: %+v", hosts[0])
+	}
+	if err := st.MarkShopSubdomainAttached(ctx, 3, sub, true, now); !errors.Is(err, platformstore.ErrShopHostNotFound) {
+		t.Fatalf("another team's platform address: %v", err)
+	}
+	if err := st.MarkShopSubdomainAttached(ctx, 2, sub, false, now); err != nil {
+		t.Fatal(err)
+	}
+	if h, _ := st.ShopHost(ctx, 2, sub); !platformstore.ShopSubdomainPending(h) || h.CheckedAt == nil || h.Status != platformstore.ShopHostLive {
+		t.Fatalf("a failed attach: %+v", h)
+	}
+	if err := st.MarkShopSubdomainAttached(ctx, 2, sub, true, now); err != nil {
+		t.Fatal(err)
+	}
+	if h, _ := st.ShopHost(ctx, 2, sub); platformstore.ShopSubdomainPending(h) || h.VerifiedAt == nil {
+		t.Fatalf("an attached platform address is still pending: %+v", h)
+	}
+
 	// A custom host: records needed, then live, then main.
 	recs := []platformstore.ShopRecord{{Type: "CNAME", Name: "shop", Value: "cname.vercel-dns.com"}}
 	if err := st.AttachShopHost(ctx, 2, "shop.acme.com", platformstore.ShopHostRecordsNeeded, recs, now); err != nil {
@@ -93,8 +113,21 @@ func TestShopHosts(t *testing.T) {
 	if _, ok, _ := st.ShopHostTeam(ctx, sub); ok {
 		t.Fatal("the old platform address still answers")
 	}
-	if h, err := st.ShopHost(ctx, 2, sub2); err != nil || !h.Primary {
+	if h, err := st.ShopHost(ctx, 2, sub2); err != nil || !h.Primary || !platformstore.ShopSubdomainPending(h) {
 		t.Fatalf("new platform address %+v %v", h, err)
+	}
+	// The old one leaves the domain provider.
+	if n := countRows(t, st, `SELECT COUNT(*) FROM shop_domain_drop WHERE host = '`+sub+`'`); n != 1 {
+		t.Fatalf("old platform address queued for removal = %d", n)
+	}
+	removed := 0
+	if n, err := st.DrainShopDomainDrops(ctx, now.Add(time.Second), func(_ context.Context, h string) error {
+		if h == sub {
+			removed++
+		}
+		return nil
+	}); err != nil || n != 1 || removed != 1 {
+		t.Fatalf("drain old platform address n=%d removed=%d %v", n, removed, err)
 	}
 
 	// Mail, operator close, switch off.
@@ -133,5 +166,9 @@ func TestShopHosts(t *testing.T) {
 		if n := countRows(t, st, q); n != 0 {
 			t.Fatalf("%s = %d", q, n)
 		}
+	}
+	// ... and its platform address leaves the domain provider.
+	if n := countRows(t, st, `SELECT COUNT(*) FROM shop_domain_drop WHERE host = '`+sub2+`'`); n != 1 {
+		t.Fatalf("wiped platform address queued for removal = %d", n)
 	}
 }

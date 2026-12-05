@@ -353,11 +353,14 @@ func (s *Store) ensureSubdomainTx(ctx context.Context, tx *sqlx.Tx, teamID int64
 		return fmt.Errorf("platformstore: shop hosts: %w", err)
 	}
 	have, primary, oldPrimary := false, false, false
-	var ignored []string
+	var ignored, old []string
 	for _, h := range hosts {
 		if h.Host == subdomain {
 			have = true
 			continue
+		}
+		if h.Kind == ShopHostSubdomain {
+			old = append(old, h.Host)
 		}
 		if h.Primary && !s.counts(h) {
 			// The main address of a former storefront team on a legacy row that no longer counts:
@@ -376,6 +379,10 @@ func (s *Store) ensureSubdomainTx(ctx context.Context, tx *sqlx.Tx, teamID int64
 	if _, err := tx.ExecContext(ctx, `DELETE FROM shop_host WHERE team_id = ? AND kind = 'subdomain' AND host <> ?`, teamID, subdomain); err != nil {
 		return fmt.Errorf("platformstore: old shop subdomain: %w", err)
 	}
+	// ... and leaves the domain provider too, so a freed slug is never left on the storefront project.
+	if err := enqueueDomainDropTx(ctx, tx, old, now); err != nil {
+		return err
+	}
 	if oldPrimary {
 		primary = false
 	}
@@ -392,8 +399,10 @@ func (s *Store) ensureSubdomainTx(ctx context.Context, tx *sqlx.Tx, teamID int64
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO shop_host (host, team_id, kind, managed, is_primary, status, records, created_at, verified_at)
-VALUES (?, ?, 'subdomain', 1, 0, 'live', ?, ?, ?)`, subdomain, teamID, recs, now, now); err != nil {
+		// Live at once (the zone's wildcard DNS routes it), but not yet on the domain provider:
+		// verified_at stays empty until the provider attaches it (MarkShopSubdomainAttached).
+		if _, err := tx.ExecContext(ctx, `INSERT INTO shop_host (host, team_id, kind, managed, is_primary, status, records, created_at)
+VALUES (?, ?, 'subdomain', 1, 0, 'live', ?, ?)`, subdomain, teamID, recs, now); err != nil {
 			if dupKey(err, "PRIMARY") {
 				return ErrShopHostTaken
 			}
@@ -411,6 +420,34 @@ VALUES (?, ?, 'subdomain', 1, 0, 'live', ?, ?, ?)`, subdomain, teamID, recs, now
 		}
 	}
 	return nil
+}
+
+// MarkShopSubdomainAttached stores an attach of the team's platform address at the domain provider:
+// checked now, and verified once the provider answers live (a failed or unfinished attach clears
+// verified_at, so the shopdomains worker retries it). The host's status never changes: the zone's
+// wildcard DNS routes it whatever the provider says. ErrShopHostNotFound when the team no longer has
+// that platform address (renamed or wiped meanwhile).
+func (s *Store) MarkShopSubdomainAttached(ctx context.Context, teamID int64, host string, live bool, now time.Time) error {
+	now = now.UTC()
+	var verified *time.Time
+	if live {
+		verified = &now
+	}
+	r, err := s.db.ExecContext(ctx, `UPDATE shop_host SET checked_at = ?, verified_at = CASE WHEN ? THEN COALESCE(verified_at, ?) ELSE NULL END
+WHERE host = ? AND team_id = ? AND kind = 'subdomain'`, now, live, verified, host, teamID)
+	if err != nil {
+		return fmt.Errorf("platformstore: shop subdomain attached: %w", err)
+	}
+	if n, _ := r.RowsAffected(); n == 0 {
+		return ErrShopHostNotFound
+	}
+	return nil
+}
+
+// ShopSubdomainPending reports whether a platform address still needs its attach at the domain
+// provider: never checked (a row from before attaches existed included), or not yet verified.
+func ShopSubdomainPending(h ShopHost) bool {
+	return h.Kind == ShopHostSubdomain && (h.CheckedAt == nil || h.VerifiedAt == nil)
 }
 
 // AttachShopHost adds a custom host of the team with the records it needs. Attaching a host the team
@@ -824,12 +861,13 @@ func shopTables() []string {
 }
 
 // DeleteTeamShopTx removes every shop row of a team (the day-30 wipe's finish calls it beside the
-// team's other control-plane rows) and answers the rows deleted, by table. Its custom hosts are queued
-// for removal at the domain provider (shop_domain_drop); its hosts are free again.
+// team's other control-plane rows) and answers the rows deleted, by table. Its custom hosts and its
+// platform address are queued for removal at the domain provider (shop_domain_drop); its hosts are
+// free again.
 func DeleteTeamShopTx(ctx context.Context, tx *sqlx.Tx, teamID int64) (map[string]int64, error) {
 	out := map[string]int64{}
 	var custom []string
-	if err := tx.SelectContext(ctx, &custom, `SELECT host FROM shop_host WHERE team_id = ? AND kind = 'custom'`, teamID); err != nil {
+	if err := tx.SelectContext(ctx, &custom, `SELECT host FROM shop_host WHERE team_id = ? AND kind IN ('custom', 'subdomain')`, teamID); err != nil {
 		return nil, fmt.Errorf("platformstore: delete team shop: hosts: %w", err)
 	}
 	if err := enqueueDomainDropTx(ctx, tx, custom, time.Now().UTC()); err != nil {

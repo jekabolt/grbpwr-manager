@@ -165,7 +165,8 @@ func TestShopHostTakeoverGuards(t *testing.T) {
 		t.Fatalf("drop now with nothing queued %v %v", removed, err)
 	}
 
-	// The wipe queues every custom host of the team.
+	// The wipe queues every custom host of the team and its platform address (each is attached to
+	// the provider on its own; there is no wildcard).
 	if err := st.AttachShopHost(ctx, 2, "wiped.com", platformstore.ShopHostLive, nil, now); err != nil {
 		t.Fatal(err)
 	}
@@ -182,8 +183,8 @@ func TestShopHostTakeoverGuards(t *testing.T) {
 	if n := countRows(t, st, `SELECT COUNT(*) FROM shop_domain_drop WHERE host = 'wiped.com'`); n != 1 {
 		t.Fatalf("wipe queued %d drops", n)
 	}
-	if n := countRows(t, st, `SELECT COUNT(*) FROM shop_domain_drop WHERE host LIKE '%lekalo.studio'`); n != 0 {
-		t.Fatal("a platform address was queued for the provider")
+	if n := countRows(t, st, `SELECT COUNT(*) FROM shop_domain_drop WHERE host = 'acme.shop.beta.lekalo.studio'`); n != 1 {
+		t.Fatalf("wipe queued the platform address %d times", n)
 	}
 }
 

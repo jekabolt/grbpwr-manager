@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
 	"github.com/jekabolt/grbpwr-manager/internal/shop"
 	pb_admin "github.com/jekabolt/grbpwr-manager/proto/gen/admin"
 	"github.com/stretchr/testify/require"
@@ -40,12 +41,17 @@ func TestShopScreenFlow(t *testing.T) {
 	_, err = w.s.SetShopEnabled(bob, &pb_admin.SetShopEnabledRequest{Enabled: true})
 	require.Contains(t, refusal(err), "PermissionDenied")
 
+	// The provider has the platform address at once (each host gets its own certificate).
+	fake.Live["acme.shop.beta.lekalo.studio"] = true
 	on, err := w.s.SetShopEnabled(ann, &pb_admin.SetShopEnabledRequest{Enabled: true})
 	require.NoError(t, err)
 	require.True(t, on.Shop.Enabled)
 	require.Equal(t, "acme.shop.beta.lekalo.studio", on.Shop.Address)
 	require.Equal(t, "acme.shop.beta.lekalo.studio", on.Shop.PrimaryHost)
 	require.Equal(t, 1, invalidated)
+	subHost, err := w.s.platform.store.ShopHost(context.Background(), 2, "acme.shop.beta.lekalo.studio")
+	require.NoError(t, err)
+	require.False(t, platformstore.ShopSubdomainPending(subHost), "the platform address was not attached on enable")
 
 	// A custom domain: stored, with the records to add, not yet the main address.
 	_, err = w.s.AttachShopDomain(ann, &pb_admin.AttachShopDomainRequest{Host: "x.vercel.app"})

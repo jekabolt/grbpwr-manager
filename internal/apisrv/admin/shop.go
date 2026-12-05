@@ -113,6 +113,33 @@ func (s *Server) shopChanged(ctx context.Context, teamID int64) {
 	s.revalidateAsync(ctx, &dto.RevalidationData{Profile: true})
 }
 
+// attachShopSubdomain puts the team's platform address on the storefront project (the domain
+// provider gives each host its own certificate) when it is not there yet. Best effort: a failure
+// leaves it pending and the shopdomains worker retries it.
+func (s *Server) attachShopSubdomain(ctx context.Context, teamID int64, host string) {
+	if s.shopW == nil || s.shopW.Domains == nil || host == "" {
+		return
+	}
+	h, err := s.platform.store.ShopHost(ctx, teamID, host)
+	if err != nil || !platformstore.ShopSubdomainPending(h) {
+		return
+	}
+	actx, cancel := context.WithTimeout(ctx, subdomainAttachTimeout)
+	defer cancel()
+	state, err := s.shopW.Domains.Attach(actx, host)
+	if err != nil {
+		slog.Default().WarnContext(ctx, "shop: attach platform address", slog.String("host", host), slog.String("err", err.Error()))
+	}
+	live := err == nil && state.Status == platformstore.ShopHostLive
+	if err := s.platform.store.MarkShopSubdomainAttached(ctx, teamID, host, live, time.Now()); err != nil &&
+		!errors.Is(err, platformstore.ErrShopHostNotFound) {
+		slog.Default().WarnContext(ctx, "shop: store platform address", slog.String("host", host), slog.String("err", err.Error()))
+	}
+}
+
+// subdomainAttachTimeout bounds the attach a request waits for; the worker finishes a slow one.
+const subdomainAttachTimeout = 15 * time.Second
+
 func (s *Server) shopZone() string { return s.platform.cfg.ShopZoneHost() }
 
 // shopView builds the screen's Shop of team t (eff = its effective features).
@@ -157,6 +184,7 @@ func (s *Server) shopView(ctx context.Context, t tenant.Team, eff []feature.Key)
 		if err := st.EnsureShopSubdomain(ctx, t.ID, sub, time.Now()); err != nil {
 			return nil, err
 		}
+		s.attachShopSubdomain(ctx, t.ID, sub)
 		if s.shopW.Invalidate != nil {
 			s.shopW.Invalidate(t.ID)
 		}
@@ -284,6 +312,9 @@ func (s *Server) SetShopEnabled(ctx context.Context, req *pb_admin.SetShopEnable
 		action = "shop.enabled"
 	}
 	s.peopleAudit(ctx, p, action, map[string]string{"address": sub})
+	if req.GetEnabled() {
+		s.attachShopSubdomain(ctx, p.w.Team.ID, sub)
+	}
 	s.shopChanged(ctx, p.w.Team.ID)
 	out, err := s.shopOf(ctx, p)
 	if err != nil {

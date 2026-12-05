@@ -2,6 +2,8 @@
 // every minute for the first hour after a domain is attached, then every 30 minutes, and after
 // 7 days a domain still not live is marked failed (the «check» button in the shop screen retries).
 // A domain that turns live (or changes state) drops this instance's caches and redraws the shop.
+// A team's platform address ({slug}.<shop zone>) is attached to the provider here too until the
+// provider has it (each host gets its own certificate; there is no wildcard one), and never failed.
 package shopdomains
 
 import (
@@ -41,6 +43,8 @@ type Store interface {
 	// SetShopHostStatus returns the status it stored: a provider «live» stays «verifying» until the
 	// team's DNS proof is seen.
 	SetShopHostStatus(ctx context.Context, teamID int64, host, status string, records []platformstore.ShopRecord, now time.Time) (string, error)
+	// MarkShopSubdomainAttached stores an attach of a team's platform address at the provider.
+	MarkShopSubdomainAttached(ctx context.Context, teamID int64, host string, live bool, now time.Time) error
 }
 
 // Worker re-checks pending custom domains.
@@ -178,6 +182,13 @@ func (w *Worker) team(ctx context.Context) bool {
 	}
 	good := true
 	for _, h := range hosts {
+		if platformstore.ShopSubdomainPending(h) {
+			// The platform address: attached (again) until the provider has it; never given up on.
+			if due, _ := Due(h, w.now()); due && !w.attachSubdomain(ctx, t.ID, h.Host) {
+				good = false
+			}
+			continue
+		}
 		if !pending(h) {
 			continue
 		}
@@ -190,6 +201,29 @@ func (w *Worker) team(ctx context.Context) bool {
 		}
 	}
 	return good
+}
+
+// attachSubdomain attaches a team's platform address to the provider (idempotent) and stores the
+// answer; a failure is stored too, so the next try waits its turn (Due).
+func (w *Worker) attachSubdomain(ctx context.Context, teamID int64, host string) bool {
+	state, aerr := w.dp.Attach(ctx, host)
+	if aerr != nil {
+		w.tracker.MarkError(aerr)
+		slog.Default().WarnContext(ctx, "shopdomains: attach platform address", slog.String("host", host), slog.String("err", aerr.Error()))
+	}
+	live := aerr == nil && state.Status == platformstore.ShopHostLive
+	err := w.st.MarkShopSubdomainAttached(ctx, teamID, host, live, w.now())
+	if errors.Is(err, platformstore.ErrShopHostNotFound) {
+		return aerr == nil // renamed or wiped while the attach ran: the drop queue takes it off
+	} else if err != nil {
+		w.tracker.MarkError(err)
+		slog.Default().ErrorContext(ctx, "shopdomains: store platform address", slog.String("host", host), slog.String("err", err.Error()))
+		return false
+	}
+	if live {
+		slog.Default().InfoContext(ctx, "shopdomains: platform address attached", slog.String("host", host))
+	}
+	return aerr == nil
 }
 
 func (w *Worker) check(ctx context.Context, teamID int64, h platformstore.ShopHost, giveUp bool) bool {

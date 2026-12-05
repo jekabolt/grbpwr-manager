@@ -43,10 +43,36 @@ func (m *memStore) SetShopHostStatus(_ context.Context, teamID int64, host, stat
 	return "", platformstore.ErrShopHostNotFound
 }
 
+func (m *memStore) MarkShopSubdomainAttached(_ context.Context, teamID int64, host string, live bool, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, h := range m.hosts[teamID] {
+		if h.Host == host && h.Kind == platformstore.ShopHostSubdomain {
+			h.CheckedAt, h.VerifiedAt = &now, nil
+			if live {
+				h.VerifiedAt = &now
+			}
+			m.hosts[teamID][i] = h
+			return nil
+		}
+	}
+	return platformstore.ErrShopHostNotFound
+}
+
 type countingDomains struct {
 	shop.FakeDomains
-	checks int
-	err    error
+	checks    int
+	attaches  int
+	err       error
+	attachErr error
+}
+
+func (c *countingDomains) Attach(ctx context.Context, host string) (shop.DomainState, error) {
+	c.attaches++
+	if c.attachErr != nil {
+		return shop.DomainState{}, c.attachErr
+	}
+	return c.FakeDomains.Attach(ctx, host)
 }
 
 func (c *countingDomains) Check(ctx context.Context, host string) (shop.DomainState, error) {
@@ -209,5 +235,45 @@ func TestProviderErrorFailsTickAndKeepsState(t *testing.T) {
 func TestBackoff(t *testing.T) {
 	if backoff(1) != time.Minute || backoff(2) != 2*time.Minute || backoff(10) != 30*time.Minute {
 		t.Fatal("backoff")
+	}
+}
+
+// A team's platform address is attached to the provider until the provider has it: a failed attach
+// waits its turn and is retried, a live one is never touched again, and it never turns «failed».
+func TestPlatformAddressAttachedUntilLive(t *testing.T) {
+	base := time.Date(2026, 11, 23, 11, 50, 0, 0, time.UTC)
+	sub := "acme.shop.lekalo.studio"
+	st, dp, w, changed, now := setup(t,
+		platformstore.ShopHost{Host: sub, TeamID: 7, Kind: platformstore.ShopHostSubdomain, Status: platformstore.ShopHostLive, CreatedAt: base})
+	ctx := context.Background()
+	dp.attachErr = errors.New("vercel down")
+	if w.RunOnce(ctx) {
+		t.Fatal("a failed attach must fail the tick")
+	}
+	if dp.attaches != 1 || st.hosts[7][0].CheckedAt == nil || st.hosts[7][0].VerifiedAt != nil {
+		t.Fatalf("first tick: attaches=%d host=%+v", dp.attaches, st.hosts[7][0])
+	}
+	*now = now.Add(20 * time.Second)
+	w.RunOnce(ctx)
+	if dp.attaches != 1 {
+		t.Fatalf("retried before due: %d", dp.attaches)
+	}
+	dp.attachErr = nil
+	*now = now.Add(time.Minute)
+	if !w.RunOnce(ctx) {
+		t.Fatal("tick failed")
+	}
+	if dp.attaches != 2 || st.hosts[7][0].VerifiedAt != nil {
+		t.Fatalf("not live yet must stay pending: attaches=%d host=%+v", dp.attaches, st.hosts[7][0])
+	}
+	dp.Live[sub] = true
+	*now = now.Add(time.Minute)
+	if !w.RunOnce(ctx) || st.hosts[7][0].VerifiedAt == nil {
+		t.Fatalf("not attached: %+v", st.hosts[7][0])
+	}
+	*now = now.Add(30 * 24 * time.Hour)
+	w.RunOnce(ctx)
+	if dp.attaches != 3 || dp.checks != 0 || len(*changed) != 0 || st.hosts[7][0].Status != platformstore.ShopHostLive {
+		t.Fatalf("attached host touched again: attaches=%d checks=%d changed=%v status=%s", dp.attaches, dp.checks, *changed, st.hosts[7][0].Status)
 	}
 }
