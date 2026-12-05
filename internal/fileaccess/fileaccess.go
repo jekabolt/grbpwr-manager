@@ -141,7 +141,9 @@ type Service struct {
 	// folders / media serve /api/fd/{token} (folder.go); nil until SetFolders.
 	folders Folders
 	media   bucket.ManagedObjectGetter
-	stopCh  chan struct{}
+	// zipper streams a folder link's «download all» (?zip=1); nil until SetFolderZip.
+	zipper FolderZipWriter
+	stopCh chan struct{}
 	// flushDone закрывается тикером при выходе; Stop ЖДЁТ его прежде чем досбросить остаток,
 	// иначе сброс по тику продолжал бы писать в базу, которую App.Stop закрывает следом.
 	flushDone chan struct{}

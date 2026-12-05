@@ -244,6 +244,7 @@ type publicFileRow struct {
 	FileName    string `db:"file_name"`
 	ContentType string `db:"content_type"`
 	SizeBytes   int64  `db:"size_bytes"`
+	HasPreview  bool   `db:"has_preview"`
 }
 
 type publicMediaRow struct {
@@ -281,7 +282,8 @@ func (s *Store) ListFolderPublicItems(ctx context.Context, folderID int) ([]enti
 		return nil, err
 	}
 	files, err := storeutil.QueryListNamed[publicFileRow](ctx, s.DB, `
-		SELECT lf.id, lf.folder_id, lf.file_name, lf.content_type, lf.size_bytes
+		SELECT lf.id, lf.folder_id, lf.file_name, lf.content_type, lf.size_bytes,
+			(COALESCE(lf.preview_object_key, '') <> '') AS has_preview
 		FROM library_file lf
 		WHERE lf.folder_id IN (:ids) AND `+publicFileWhere+`
 		ORDER BY lf.folder_id, lf.file_name, lf.id`, map[string]any{"ids": ids})
@@ -302,6 +304,7 @@ func (s *Store) ListFolderPublicItems(ctx context.Context, folderID int) ([]enti
 		out = append(out, entity.LibraryFolderPublicItem{
 			Source: entity.LibrarySourceFile, Id: f.Id, FileName: f.FileName,
 			ContentType: f.ContentType, SizeBytes: f.SizeBytes, Path: paths[f.FolderId],
+			HasPreview: f.HasPreview,
 		})
 	}
 	for _, m := range media {
@@ -361,7 +364,7 @@ func (s *Store) GetFolderPublicMedia(ctx context.Context, folderID, mediaID int)
 	}
 	row, err := storeutil.QueryNamedOne[entity.LibraryFolderPublicMedia](ctx, s.DB, `
 		SELECT m.id, COALESCE(m.lib_file_name, '') AS name, m.full_size,
-			COALESCE(m.lib_size_bytes, 0) AS size_bytes
+			COALESCE(m.lib_size_bytes, 0) AS size_bytes, COALESCE(m.thumbnail, '') AS thumbnail
 		FROM media m
 		WHERE m.id = :mid AND m.lib_folder_id IN (:ids)`,
 		map[string]any{"mid": mediaID, "ids": ids})

@@ -68,6 +68,8 @@ type LibraryFolderPublicItem struct {
 	ContentType string
 	SizeBytes   int64
 	Path        string
+	// HasPreview: a library file with a rendered preview image (the page draws it on the tile).
+	HasPreview bool
 }
 
 // LibraryFolderPublicMedia is a photo resolved through a folder link: the stored url is read from
@@ -77,6 +79,8 @@ type LibraryFolderPublicMedia struct {
 	FileName  string `db:"name"`
 	StoredURL string `db:"full_size"`
 	SizeBytes int64  `db:"size_bytes"`
+	// ThumbURL is the stored thumbnail of the photo ("" when the row has none): the tile preview.
+	ThumbURL string `db:"thumbnail"`
 }
 
 // MediaContentType is the content type a library photo is served under on a folder link: decided on

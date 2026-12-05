@@ -102,6 +102,20 @@ func TestFolderPublicItemsLiveSubtree(t *testing.T) {
 	require.Equal(t, "raw", seen[[2]int{int(entity.LibrarySourceMedia), photo}])
 	require.Equal(t, "", items[0].Path, "root items first")
 
+	// «download all» holds exactly the listed items (no people file, no mirror, nothing foreign).
+	zipSnap, err := lib.GetFolderPublicZip(ctx, root.Id)
+	require.NoError(t, err)
+	zipped := map[[2]int]bool{}
+	for _, o := range zipSnap.Objects {
+		zipped[[2]int{int(o.Source), o.Id}] = true
+		require.False(t, o.StoredURL)
+	}
+	require.Len(t, zipSnap.Objects, 3, "%+v", zipSnap.Objects)
+	for k := range seen {
+		require.True(t, zipped[k], "listed item %v must be in the zip", k)
+	}
+	require.Equal(t, root.Id, zipSnap.Root.Id)
+
 	_, err = lib.GetFolderPublicFile(ctx, root.Id, nested)
 	require.NoError(t, err)
 	for _, id := range []int{private, foreign, mirror} {
