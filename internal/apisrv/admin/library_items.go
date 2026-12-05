@@ -62,10 +62,18 @@ func (s *Server) ListLibraryItems(ctx context.Context, req *pb_admin.ListLibrary
 	if err != nil {
 		return nil, err
 	}
-	rows, total, err := s.repo.Library().ListItems(ctx, acc.Branches(), libraryFilterFromPb(req.GetFilter()),
+	filter := libraryFilterFromPb(req.GetFilter())
+	rows, total, err := s.repo.Library().ListItems(ctx, acc.Branches(), filter,
 		librarySortFromPb(req.GetSort()), int(req.GetLimit()), int(req.GetOffset()))
 	if err != nil {
 		return nil, libraryReadError(ctx, "list library items", err)
+	}
+	// A tag picked as a filter is a use of it: it moves to the top of the tag lists. Only the first
+	// page counts, so scrolling does not write. Best effort: the list answers even if this fails.
+	if req.GetOffset() == 0 && len(filter.TopicIds) > 0 {
+		if err := s.repo.Library().TouchTopics(ctx, filter.TopicIds); err != nil {
+			slog.Default().WarnContext(ctx, "can't mark filter tags used", slog.String("err", err.Error()))
+		}
 	}
 	items, err := s.hydrateLibraryItems(ctx, rows)
 	if err != nil {

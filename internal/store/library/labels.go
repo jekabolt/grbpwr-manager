@@ -124,7 +124,7 @@ func (s *Store) LabelItems(ctx context.Context, c entity.LibraryLabelChange) ([]
 		}
 		if named := append(slices.Clone(addIDs), removeIDs...); len(named) > 0 {
 			found, err := storeutil.QueryScalarListNamed[int](ctx, db,
-				`SELECT id FROM file_topic WHERE id IN (:ids) FOR SHARE`, map[string]any{"ids": named})
+				`SELECT id FROM file_topic WHERE id IN (:ids) FOR UPDATE`, map[string]any{"ids": named})
 			if err != nil {
 				return fmt.Errorf("failed to check library label topics: %w", err)
 			}
@@ -151,6 +151,10 @@ func (s *Store) LabelItems(ctx context.Context, c entity.LibraryLabelChange) ([]
 			}
 		}
 
+		// Every tag added (named or typed) or removed is a use: it moves to the top of the tag lists.
+		if err := fileslibrary.TouchTopics(ctx, db, append(slices.Clone(add), removeIDs...)); err != nil {
+			return err
+		}
 		if c.SetColor {
 			color := sql.NullString{String: c.Color, Valid: c.Color != ""}
 			if len(fileIDs) > 0 {
@@ -234,6 +238,11 @@ func (s *Store) LabelItems(ctx context.Context, c entity.LibraryLabelChange) ([]
 		return nil, err
 	}
 	return newTopicIDs, nil
+}
+
+// TouchTopics marks the tags as just used, outside any write (a tag picked as a library filter).
+func (s *Store) TouchTopics(ctx context.Context, ids []int) error {
+	return fileslibrary.TouchTopics(ctx, s.DB, ids)
 }
 
 // maxLabelItems bounds each id list of one LabelItems call (the files library's page cap).
