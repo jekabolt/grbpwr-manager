@@ -39,7 +39,25 @@ func (b *Bucket) UploadContentImage(ctx context.Context, rawB64Image, folder, im
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode base64 image: %v", err)
 	}
+	return b.uploadContentImageRaw(ctx, raw, declaredCT, folder, imageName)
+}
 
+// UploadContentImageBytes is UploadContentImage for bytes that never had a base64 envelope (a direct
+// upload's staged object): the same re-encoding pipeline, the same ceilings expressed for a raw
+// payload (maxRawImagePayloadBytes, the verbatim path's number). declaredContentType only names the
+// payload in a refusal; the format is sniffed from the bytes.
+func (b *Bucket) UploadContentImageBytes(ctx context.Context, raw []byte, declaredContentType, folder, imageName string) (*pb_common.MediaFull, error) {
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("image payload is empty")
+	}
+	if len(raw) > maxRawImagePayloadBytes {
+		return nil, fmt.Errorf("image payload too large: %d bytes, max %d bytes", len(raw), maxRawImagePayloadBytes)
+	}
+	return b.uploadContentImageRaw(ctx, raw, ContentType(declaredContentType), folder, imageName)
+}
+
+// uploadContentImageRaw is the shared core of both entry points above.
+func (b *Bucket) uploadContentImageRaw(ctx context.Context, raw []byte, declaredCT ContentType, folder, imageName string) (*pb_common.MediaFull, error) {
 	// Animated GIFs are stored verbatim: the WebP re-encode path below would flatten
 	// them to a single frame, so they'd stop animating in emails and the media library.
 	if sniffImageType(raw) == contentTypeGIF {

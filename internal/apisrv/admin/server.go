@@ -29,6 +29,7 @@ import (
 	pb_admin "github.com/jekabolt/grbpwr-manager/proto/gen/admin"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // maxConcurrentRevalidations bounds how many async storefront revalidations may run
@@ -207,6 +208,12 @@ type Server struct {
 	designKindGate func(kind string) error
 	// storageRoom: the team's storage cap, asked before paid generation and archive import (X11).
 	storageRoom func(ctx context.Context) error
+	// directUploads signs and verifies the direct-upload tokens (direct_upload.go); nil = the
+	// direct-upload routes answer 503 and the multipart routes stay the only way in.
+	directUploads *directUploadSigner
+	// responseURLs signs the private team file urls of a response built outside the gateway (the
+	// gateway's own interceptor does it for every RPC); nil = responses go out as built.
+	responseURLs func(ctx context.Context, m proto.Message) proto.Message
 	// designEngines is the per-run engine table (designgen.EngineTable, PLAYGROUND phase 2): the
 	// door validates and prices params.image against it, the band advertises it. Nil = no engine
 	// is offered, and the door refuses every params.image.

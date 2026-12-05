@@ -221,6 +221,18 @@ func (s *Store) GetFileById(ctx context.Context, id int) (*entity.LibraryFile, e
 	return &f, nil
 }
 
+// GetFileIdByObjectKey is the id of the row that owns objectKey, or sql.ErrNoRows. Deliberately NOT
+// filtered by the visibility predicate: it answers «is this object owned already» (a direct upload's
+// completion asks it to stay idempotent and never to delete bytes a row points at), not «may the
+// caller see the file» — GetFileById, which the caller reads next, decides that.
+func (s *Store) GetFileIdByObjectKey(ctx context.Context, objectKey string) (int, error) {
+	var id int
+	if err := s.DB.GetContext(ctx, &id, `SELECT id FROM library_file WHERE object_key = ?`, objectKey); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
 // ListFilesByIds resolves an explicit set (task attachments). Order follows the
 // given ids so the card shows attachments in the order they were attached.
 //
