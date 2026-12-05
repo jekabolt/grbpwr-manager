@@ -169,7 +169,8 @@ func (s *Store) Facets(ctx context.Context, b entity.LibraryBranches, f entity.L
 		return nil, err
 	}
 	cache := &buildCache{}
-	out := &entity.LibraryFacets{Months: []entity.MonthCount{}, Kinds: []entity.LibraryKindCount{}, Ratios: []entity.LibraryRatioCount{}}
+	out := &entity.LibraryFacets{Months: []entity.MonthCount{}, Kinds: []entity.LibraryKindCount{}, Ratios: []entity.LibraryRatioCount{},
+		Types: []entity.LibraryFileTypeCount{}}
 
 	// Months; the total is their sum (every row has exactly one month).
 	q, err := s.buildQuery(ctx, b, vf, skipAxes{}, false, cache)
@@ -222,6 +223,30 @@ func (s *Store) Facets(ctx context.Context, b entity.LibraryBranches, f entity.L
 		entity.LibraryKindModel, entity.LibraryKindDocument} {
 		if kinds[k] > 0 {
 			out.Kinds = append(out.Kinds, entity.LibraryKindCount{Kind: k, Count: kinds[k]})
+		}
+	}
+
+	// Types, under the filter minus types (kinds and accept still apply).
+	q, err = s.buildQuery(ctx, b, vf, skipAxes{types: true}, false, cache)
+	if err != nil {
+		return nil, err
+	}
+	types := map[entity.LibraryFileType]int{}
+	if q.media {
+		if err := s.addTypes(ctx, types, "SELECT "+mediaTypeSQL+" AS k, COUNT(*) AS c FROM "+q.mediaFrom+
+			" WHERE "+q.mediaWhere+" GROUP BY k", q.params); err != nil {
+			return nil, err
+		}
+	}
+	if q.files {
+		if err := s.addTypes(ctx, types, "SELECT "+fileTypeSQL+" AS k, COUNT(*) AS c FROM library_file lf WHERE "+
+			q.fileWhere+" GROUP BY k", q.params); err != nil {
+			return nil, err
+		}
+	}
+	for _, t := range entity.LibraryFileTypes {
+		if types[t] > 0 {
+			out.Types = append(out.Types, entity.LibraryFileTypeCount{Type: t, Count: types[t]})
 		}
 	}
 
@@ -314,6 +339,17 @@ func (s *Store) addKinds(ctx context.Context, into map[entity.LibraryKind]int, q
 	}
 	for _, r := range rows {
 		into[entity.LibraryKindFromValue(r.Kind)] += r.Count
+	}
+	return nil
+}
+
+func (s *Store) addTypes(ctx context.Context, into map[entity.LibraryFileType]int, query string, params map[string]any) error {
+	rows, err := storeutil.QueryListNamed[kindCountRow](ctx, s.DB, query, params)
+	if err != nil {
+		return fmt.Errorf("failed to count library file types: %w", err)
+	}
+	for _, r := range rows {
+		into[entity.LibraryFileTypeFromValue(r.Kind)] += r.Count
 	}
 	return nil
 }

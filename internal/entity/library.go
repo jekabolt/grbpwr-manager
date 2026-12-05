@@ -139,6 +139,7 @@ type LibraryItemFilter struct {
 	Usage             LibraryUsage
 	Ratios            []string
 	Access            LibraryItemAccess
+	Types             []LibraryFileType // OR inside, AND with the other axes (kinds included)
 }
 
 // LibraryBranches says which tables a library read may touch, decided by the handler from the
@@ -232,6 +233,12 @@ type LibraryKindCount struct {
 	Count int
 }
 
+// LibraryFileTypeCount is one file type and its row count.
+type LibraryFileTypeCount struct {
+	Type  LibraryFileType
+	Count int
+}
+
 // LibraryRatioCount is one reduced ratio ("4:5" or "other") and its row count.
 type LibraryRatioCount struct {
 	Ratio string
@@ -250,6 +257,8 @@ type LibraryFacets struct {
 	// twin and media. Their sum is the total of the same filter without access.
 	AccessPrivate int
 	AccessPublic  int
+	// Types counts the filter minus its types axis, zero counts left out, in LibraryFileTypes order.
+	Types []LibraryFileTypeCount
 }
 
 // Folder rules (store internal/store/library/folders.go).

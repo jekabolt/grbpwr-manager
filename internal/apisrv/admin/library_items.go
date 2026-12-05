@@ -79,7 +79,7 @@ func (s *Server) ListLibraryItems(ctx context.Context, req *pb_admin.ListLibrary
 	}, nil
 }
 
-// GetLibraryFacets answers the month, kind, usage and ratio counts under the filter.
+// GetLibraryFacets answers the month, kind, type, usage and ratio counts under the filter.
 func (s *Server) GetLibraryFacets(ctx context.Context, req *pb_admin.GetLibraryFacetsRequest) (*pb_admin.GetLibraryFacetsResponse, error) {
 	acc, err := libraryReadAccess(ctx)
 	if err != nil {
@@ -193,6 +193,7 @@ func (s *Server) hydrateLibraryItems(ctx context.Context, rows []entity.LibraryI
 			item := &pb_admin.LibraryItem{
 				Ref:         libraryRefToPb(entity.LibraryRef{Source: entity.LibrarySourceFile, Id: f.Id}),
 				Kind:        libraryKindToPb(entity.FileKindOf(f.ContentType)),
+				Type:        libraryFileTypeToPb(entity.FileTypeOf(f.ContentType, f.FileName)),
 				Name:        f.FileName,
 				SizeBytes:   f.SizeBytes,
 				ContentType: f.ContentType,
@@ -223,6 +224,7 @@ func libraryMediaItemToPb(m *entity.MediaFull, inUse bool, usernames map[int]str
 	item := &pb_admin.LibraryItem{
 		Ref:         libraryRefToPb(entity.LibraryRef{Source: entity.LibrarySourceMedia, Id: m.Id}),
 		Kind:        libraryKindToPb(kind),
+		Type:        libraryFileTypeToPb(entity.MediaFileTypeOf(kind)),
 		Name:        m.FileName.String,
 		SizeBytes:   m.SizeBytes.Int64,
 		ContentType: libraryMediaContentType(kind, m),

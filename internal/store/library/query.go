@@ -45,6 +45,53 @@ var fileKindSQL = "(CASE" +
 	" WHEN " + fileContentTypeSQL + " = 'model/gltf-binary' THEN '" + entity.LibraryKindValueModel + "'" +
 	" ELSE '" + entity.LibraryKindValueDocument + "' END)"
 
+// mediaTypeSQL is a media row's file type, the SQL twin of entity.MediaFileTypeOf: a video is a
+// video, a model "other", the rest (image, vector) an image.
+var mediaTypeSQL = "(CASE m.lib_kind" +
+	" WHEN '" + entity.LibraryKindValueVideo + "' THEN '" + entity.LibraryFileTypeValueVideo + "'" +
+	" WHEN '" + entity.LibraryKindValueModel + "' THEN '" + entity.LibraryFileTypeValueOther + "'" +
+	" ELSE '" + entity.LibraryFileTypeValueImage + "' END)"
+
+// fileExtSQL is entity.lastExt of the file name: the lowercased text after the last dot, empty when
+// there is no dot or it is the last character.
+const fileExtSQL = "(CASE WHEN LOCATE('.', COALESCE(lf.file_name, '')) = 0 THEN ''" +
+	" ELSE LOWER(SUBSTRING_INDEX(lf.file_name, '.', -1)) END)"
+
+// fileTypeSQL is a library file's type, the SQL twin of entity.FileTypeOf, built from the same
+// ordered entity.FileTypeRules so the two cannot drift. TestLibraryFileTypeMatchesGo pins them on
+// real rows.
+var fileTypeSQL = buildFileTypeSQL()
+
+func sqlStringList(vs []string) string {
+	quoted := make([]string, 0, len(vs))
+	for _, v := range vs {
+		quoted = append(quoted, "'"+strings.ReplaceAll(v, "'", "''")+"'")
+	}
+	return "(" + strings.Join(quoted, ", ") + ")"
+}
+
+func buildFileTypeSQL() string {
+	generic := fileContentTypeSQL + " IN " + sqlStringList(entity.FileTypeGenericContentTypes)
+	var b strings.Builder
+	b.WriteString("(CASE")
+	for _, r := range entity.FileTypeRules {
+		var cond string
+		switch {
+		case len(r.ContentTypes) > 0:
+			cond = fileContentTypeSQL + " IN " + sqlStringList(r.ContentTypes)
+		case r.Prefix != "":
+			cond = fileContentTypeSQL + " LIKE '" + r.Prefix + "%'"
+		case len(r.Exts) > 0:
+			cond = generic + " AND " + fileExtSQL + " IN " + sqlStringList(r.Exts)
+		default:
+			continue
+		}
+		b.WriteString(" WHEN " + cond + " THEN '" + r.Type.String() + "'")
+	}
+	b.WriteString(" ELSE '" + entity.LibraryFileTypeValueOther + "' END)")
+	return b.String()
+}
+
 // fileUsedSQL is "the file is in use" (02-DESIGN §3.4): a task attachment or a garment-label artwork
 // (0447) or a piece print (0467). An invoice attachment (material_stock_movement.invoice_file_id)
 // is not usage: it is not something anybody picks.
@@ -116,6 +163,12 @@ func validateItemFilter(f entity.LibraryItemFilter) (itemFilter, error) {
 			out.Kinds = append(out.Kinds, k)
 		}
 	}
+	out.Types = nil
+	for _, t := range f.Types {
+		if t.String() != "" && !slices.Contains(out.Types, t) {
+			out.Types = append(out.Types, t)
+		}
+	}
 	out.Sources = nil
 	for _, s := range f.Sources {
 		if (s == entity.LibrarySourceMedia || s == entity.LibrarySourceFile) && !slices.Contains(out.Sources, s) {
@@ -179,6 +232,19 @@ func kindsSubset(ks []entity.LibraryKind, allowed ...entity.LibraryKind) bool {
 	return true
 }
 
+// typesSubset reports whether every type of ts is in allowed; empty ts is never a subset.
+func typesSubset(ts []entity.LibraryFileType, allowed ...entity.LibraryFileType) bool {
+	if len(ts) == 0 {
+		return false
+	}
+	for _, t := range ts {
+		if !slices.Contains(allowed, t) {
+			return false
+		}
+	}
+	return true
+}
+
 // planBranches narrows the handler's gating by the filter (02-DESIGN §3.1). A branch it drops is
 // left out of the SQL entirely.
 func planBranches(b entity.LibraryBranches, f itemFilter) entity.LibraryBranches {
@@ -205,6 +271,16 @@ func planBranches(b entity.LibraryBranches, f itemFilter) entity.LibraryBranches
 	if kindsSubset(f.Kinds, entity.LibraryKindDocument) {
 		b.Media = false
 	}
+	// A media row is only ever an image, a video or "other" (a model).
+	if typesSubset(f.Types, entity.LibraryFileTypePdf, entity.LibraryFileTypeNote, entity.LibraryFileTypeTable,
+		entity.LibraryFileTypeArchive, entity.LibraryFileTypeDxf) {
+		b.Media = false
+	}
+	// A copyable file is an image/* or video/*, so an image or a video by type.
+	if f.Accept == entity.LibraryAcceptVisual && len(f.Types) > 0 &&
+		!slices.Contains(f.Types, entity.LibraryFileTypeImage) && !slices.Contains(f.Types, entity.LibraryFileTypeVideo) {
+		b.Files = false
+	}
 	// A picker for pictures takes copyable files only (images, vectors, videos): none is a
 	// document or a model.
 	if f.Accept == entity.LibraryAcceptVisual && kindsSubset(f.Kinds, entity.LibraryKindDocument, entity.LibraryKindModel) {
@@ -216,12 +292,15 @@ func planBranches(b entity.LibraryBranches, f itemFilter) entity.LibraryBranches
 // skipAxes says which axes of the filter a count ignores (facets: "filter minus its own axis";
 // folder rail: the folder fields).
 type skipAxes struct {
-	kinds, usage, ratios, folder bool
+	kinds, types, usage, ratios, folder bool
 }
 
 func (f itemFilter) without(skip skipAxes) itemFilter {
 	if skip.kinds {
 		f.Kinds = nil
+	}
+	if skip.types {
+		f.Types = nil
 	}
 	if skip.usage {
 		f.Usage = entity.LibraryUsageUnspecified
@@ -335,11 +414,21 @@ func (s *Store) buildQuery(ctx context.Context, b entity.LibraryBranches, full i
 	if len(kindValues) > 0 {
 		q.params["lib_kinds"] = kindValues
 	}
+	typeValues := make([]string, 0, len(f.Types))
+	for _, t := range f.Types {
+		typeValues = append(typeValues, t.String())
+	}
+	if len(typeValues) > 0 {
+		q.params["lib_types"] = typeValues
+	}
 
 	if q.media {
 		where := []string{"1 = 1"}
 		if len(kindValues) > 0 {
 			where = append(where, "m.lib_kind IN (:lib_kinds)")
+		}
+		if len(typeValues) > 0 {
+			where = append(where, mediaTypeSQL+" IN (:lib_types)")
 		}
 		switch {
 		case len(folderIDs) > 0:
@@ -408,6 +497,9 @@ func (s *Store) buildQuery(ctx context.Context, b entity.LibraryBranches, full i
 		}
 		if len(kindValues) > 0 {
 			where = append(where, fileKindSQL+" IN (:lib_kinds)")
+		}
+		if len(typeValues) > 0 {
+			where = append(where, fileTypeSQL+" IN (:lib_types)")
 		}
 		if f.Accept == entity.LibraryAcceptVisual {
 			q.params["lib_copyable"] = entity.CopyableToMediaContentTypes

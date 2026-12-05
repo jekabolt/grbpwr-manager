@@ -68,6 +68,23 @@ func libraryKindToPb(v entity.LibraryKind) pb_admin.LibraryKind {
 	}
 }
 
+// libraryFileTypeFromPb / libraryFileTypeToPb: entity.LibraryFileType keeps the proto numbers
+// (pinned by TestLibraryFileTypeEnumMatchesProto), so the conversion is a guarded cast.
+func libraryFileTypeFromPb(v pb_admin.LibraryFileType) entity.LibraryFileType {
+	t := entity.LibraryFileType(v)
+	if t.String() == "" {
+		return entity.LibraryFileTypeUnspecified
+	}
+	return t
+}
+
+func libraryFileTypeToPb(v entity.LibraryFileType) pb_admin.LibraryFileType {
+	if v.String() == "" {
+		return pb_admin.LibraryFileType_LIBRARY_FILE_TYPE_UNSPECIFIED
+	}
+	return pb_admin.LibraryFileType(v)
+}
+
 func libraryAcceptFromPb(v pb_admin.LibraryAccept) entity.LibraryAccept {
 	switch v {
 	case pb_admin.LibraryAccept_LIBRARY_ACCEPT_ANY:
@@ -148,6 +165,9 @@ func libraryFilterFromPb(f *pb_admin.LibraryItemFilter) entity.LibraryItemFilter
 	for _, k := range f.GetKinds() {
 		out.Kinds = append(out.Kinds, libraryKindFromPb(k))
 	}
+	for _, t := range f.GetTypes() {
+		out.Types = append(out.Types, libraryFileTypeFromPb(t))
+	}
 	for _, s := range f.GetSources() {
 		out.Sources = append(out.Sources, librarySourceFromPb(s))
 	}
@@ -206,6 +226,9 @@ func libraryFacetsToPb(f *entity.LibraryFacets) *pb_admin.GetLibraryFacetsRespon
 	}
 	for _, k := range f.Kinds {
 		out.Kinds = append(out.Kinds, &pb_admin.LibraryKindCount{Kind: libraryKindToPb(k.Kind), Count: int32(k.Count)})
+	}
+	for _, t := range f.Types {
+		out.Types = append(out.Types, &pb_admin.LibraryFileTypeCount{Type: libraryFileTypeToPb(t.Type), Count: int32(t.Count)})
 	}
 	for _, r := range f.Ratios {
 		out.Ratios = append(out.Ratios, &pb_admin.LibraryRatioCount{Ratio: r.Ratio, Count: int32(r.Count)})

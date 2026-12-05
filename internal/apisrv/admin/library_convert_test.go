@@ -2,6 +2,7 @@ package admin
 
 import (
 	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +19,15 @@ func TestLibraryEnumConverters(t *testing.T) {
 		if got := librarySourceToPb(librarySourceFromPb(p)); got != p {
 			t.Errorf("source %v round-trips to %v", p, got)
 		}
+	}
+	for v := range pb_admin.LibraryFileType_name {
+		p := pb_admin.LibraryFileType(v)
+		if got := libraryFileTypeToPb(libraryFileTypeFromPb(p)); got != p {
+			t.Errorf("file type %v round-trips to %v", p, got)
+		}
+	}
+	if libraryFileTypeFromPb(pb_admin.LibraryFileType(99)) != entity.LibraryFileTypeUnspecified {
+		t.Error("unknown file type must be unspecified")
 	}
 	for v := range pb_admin.LibraryKind_name {
 		p := pb_admin.LibraryKind(v)
@@ -107,5 +117,29 @@ func TestLibraryRefAndFolderConverters(t *testing.T) {
 	}
 	if libraryFacetsToPb(nil) == nil {
 		t.Error("nil facets must be an empty response")
+	}
+}
+
+// TestLibraryFileTypeEnumMatchesProto pins entity.LibraryFileType to the proto numbers by name, so the
+// guarded cast of the converters stays right.
+func TestLibraryFileTypeEnumMatchesProto(t *testing.T) {
+	for _, ft := range entity.LibraryFileTypes {
+		name := pb_admin.LibraryFileType(ft).String()
+		want := "LIBRARY_FILE_TYPE_" + strings.ToUpper(ft.String())
+		if name != want {
+			t.Errorf("entity type %d (%s) is proto %s, want %s", ft, ft, name, want)
+		}
+	}
+	if len(entity.LibraryFileTypes) != len(pb_admin.LibraryFileType_name)-1 {
+		t.Errorf("entity has %d types, proto %d", len(entity.LibraryFileTypes), len(pb_admin.LibraryFileType_name)-1)
+	}
+	f := libraryFacetsToPb(&entity.LibraryFacets{Types: []entity.LibraryFileTypeCount{{Type: entity.LibraryFileTypeDxf, Count: 2}}})
+	if len(f.Types) != 1 || f.Types[0].Type != pb_admin.LibraryFileType_LIBRARY_FILE_TYPE_DXF || f.Types[0].Count != 2 {
+		t.Errorf("type facets = %+v", f.Types)
+	}
+	filter := libraryFilterFromPb(&pb_admin.LibraryItemFilter{Types: []pb_admin.LibraryFileType{
+		pb_admin.LibraryFileType_LIBRARY_FILE_TYPE_NOTE, pb_admin.LibraryFileType_LIBRARY_FILE_TYPE_ARCHIVE}})
+	if len(filter.Types) != 2 || filter.Types[0] != entity.LibraryFileTypeNote || filter.Types[1] != entity.LibraryFileTypeArchive {
+		t.Errorf("filter types = %v", filter.Types)
 	}
 }
