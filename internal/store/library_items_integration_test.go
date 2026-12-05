@@ -198,7 +198,7 @@ func TestLibraryItems(t *testing.T) {
 	fVis := insertLibFolderFixture(ctx, t, 0, "test-lib-visibility")
 
 	aliceID, alice := insertAdminFixture(ctx, t, "test-lib-alice")
-	_, bob := insertAdminFixture(ctx, t, "test-lib-bob")
+	bobID, bob := insertAdminFixture(ctx, t, "test-lib-bob")
 
 	t0 := time.Date(2031, 3, 10, 12, 0, 0, 0, time.UTC)
 	jan := t0.AddDate(0, 0, -40) // 2031-01-29, far from a month edge in any session time zone
@@ -542,6 +542,42 @@ func TestLibraryItems(t *testing.T) {
 		f.Kinds = []entity.LibraryKind{entity.LibraryKindDocument}
 		g, _ = got(f)
 		assert.Equal(t, want(func(x libFixture) bool { return x.kind == entity.LibraryKindDocument }), g)
+	})
+
+	t.Run("uploaders facet: everyone with a row, filter minus uploader, disabled kept", func(t *testing.T) {
+		extra := libFixture{name: "zulu.pdf", ct: "application/pdf", size: 10, created: t0, folder: fSub}
+		insertLibFileFixture(ctx, t, &extra, bobID, bob)
+		_, err := testDB.ExecContext(ctx, `UPDATE admins SET disabled = TRUE WHERE id = ?`, bobID)
+		require.NoError(t, err)
+
+		want := []entity.LibraryUploaderCount{
+			{AdminId: aliceID, Username: alice, Count: len(files)},
+			{AdminId: bobID, Username: bob, Count: 1},
+		}
+		fc, err := lib.Facets(ctx, both, scope)
+		require.NoError(t, err)
+		assert.Equal(t, want, fc.Uploaders, "media rows carry no uploader; files count per account, most first")
+
+		f := scope
+		f.UploadedById = bobID
+		fc, err = lib.Facets(ctx, both, f)
+		require.NoError(t, err)
+		assert.Equal(t, want, fc.Uploaders, "the chosen person does not narrow its own facet")
+		assert.Equal(t, 1, fc.Total)
+
+		f = scope
+		f.FolderId = fRoot
+		f.IncludeSubfolders = false
+		fc, err = lib.Facets(ctx, both, f)
+		require.NoError(t, err)
+		rootFiles := len(libWhere(files, func(x libFixture) bool { return x.folder == fRoot }))
+		assert.Equal(t, []entity.LibraryUploaderCount{{AdminId: aliceID, Username: alice, Count: rootFiles}},
+			fc.Uploaders, "other axes still narrow it")
+
+		fc, err = lib.Facets(ctx, entity.LibraryBranches{Media: true}, scope)
+		require.NoError(t, err)
+		assert.Empty(t, fc.Uploaders)
+		assert.NotNil(t, fc.Uploaders)
 	})
 
 	t.Run("facets", func(t *testing.T) {

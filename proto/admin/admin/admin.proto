@@ -16446,6 +16446,15 @@ message LibraryRatioCount {
   int32 count = 2;
 }
 
+// LibraryUploaderCount is one person of the «uploaded by» facet: every account that uploaded at
+// least one row under the filter minus uploaded_by_id. username is the account's handle (disabled
+// accounts included: they still uploaded); the picker does not depend on ListAdmins.
+message LibraryUploaderCount {
+  int32 admin_id = 1;
+  string username = 2;
+  int32 count = 3;
+}
+
 message GetLibraryFacetsRequest {
   LibraryItemFilter filter = 1;
 }
@@ -16460,6 +16469,7 @@ message GetLibraryFacetsResponse {
   int32 access_private = 7; // filter minus `access`: files without a public twin
   int32 access_public = 8; // filter minus `access`: media
   repeated LibraryFileTypeCount types = 9; // filter minus `types`; zero counts left out
+  repeated LibraryUploaderCount uploaders = 10; // filter minus `uploaded_by_id`; most rows first
 }
 
 message LibraryFolder {
