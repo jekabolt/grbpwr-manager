@@ -771,6 +771,9 @@ type (
 		// the existing topic instead of failing.
 		AddFile(ctx context.Context, f *entity.LibraryFileInsert, topicIDs []int, newTopics []string) (int, error)
 		GetFileById(ctx context.Context, id int) (*entity.LibraryFile, error)
+		// GetFileIdByObjectKey is the id of the row owning objectKey (sql.ErrNoRows when none),
+		// not filtered by visibility: it keeps a direct upload's completion idempotent.
+		GetFileIdByObjectKey(ctx context.Context, objectKey string) (int, error)
 		ListFiles(ctx context.Context, f entity.LibraryFileListFilter) ([]entity.LibraryFile, int, error)
 		// ListFilesByIds resolves an explicit set (a task's attachments), preserving
 		// the order of the given ids.
@@ -2605,6 +2608,26 @@ type (
 
 	FileStore interface {
 		UploadContentImage(ctx context.Context, rawB64Image, folder, imageName string) (*pb_common.MediaFull, error)
+		// UploadContentImageBytes is UploadContentImage for raw bytes (a direct upload's staged
+		// object): same re-encoding pipeline, same ceilings expressed for a decoded payload.
+		UploadContentImageBytes(ctx context.Context, raw []byte, declaredContentType, folder, imageName string) (*pb_common.MediaFull, error)
+		// PresignDirectUpload mints the object key of a direct upload (kind library | content |
+		// archive; importID for archive only) and a presigned PUT with a signed Content-Type.
+		PresignDirectUpload(ctx context.Context, kind, ext, contentType, importID string) (objectKey, url string, expiresAt time.Time, err error)
+		// StatDirectUpload is the stored size of a presigned object (bucket.ErrDirectUploadMissing
+		// when it was never PUT). Only direct-upload keys of the ctx team are accepted, here and in
+		// OpenDirectUpload / DiscardDirectUpload.
+		StatDirectUpload(ctx context.Context, objectKey string) (int64, error)
+		// OpenDirectUpload streams a presigned object back.
+		OpenDirectUpload(ctx context.Context, objectKey string) (io.ReadCloser, error)
+		// DiscardDirectUpload removes a presigned object that was never admitted to the meter.
+		DiscardDirectUpload(ctx context.Context, objectKey string) error
+		// AdmitDirectUpload counts n stored bytes to the ctx team (bucket.ErrStorageFull refuses);
+		// ReleaseDirectUpload gives an admission back.
+		AdmitDirectUpload(ctx context.Context, n int64) error
+		ReleaseDirectUpload(ctx context.Context, n int64)
+		// StorageRoomFor answers bucket.ErrStorageFull when n more bytes would not fit the team's cap.
+		StorageRoomFor(ctx context.Context, n int64) error
 		// UploadContentVideo uploads mp4 video to bucket
 		UploadContentVideo(ctx context.Context, raw []byte, folder, videoName, contentType string) (*pb_common.MediaFull, error)
 		// UploadPatternFile uploads a raw cut pattern (выкройка) — PDF or DXF, sniffed from

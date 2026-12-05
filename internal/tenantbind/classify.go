@@ -74,7 +74,7 @@ func ClassifyMethod(fullMethod string) Class {
 func ClassifyPath(path string) Class {
 	switch {
 	case under(path, "/api/admin"), under(path, "/api/files"), under(path, "/api/techcard-archive"),
-		path == "/statusz":
+		under(path, "/api/uploads"), under(path, "/api/content"), path == "/statusz":
 		return ClassClaim
 	case under(path, "/api/auth"):
 		return ClassXTeam

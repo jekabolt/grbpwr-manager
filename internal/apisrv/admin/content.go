@@ -87,6 +87,13 @@ func (s *Server) uploadContentImageVerbatim(ctx context.Context, rawB64Image, fi
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "%v", err)
 	}
+	return s.uploadContentImageVerbatimRaw(ctx, raw, declared, fileName)
+}
+
+// uploadContentImageVerbatimRaw is the verbatim branch once the bytes are in hand: the data URL of
+// the RPC above, or a direct upload's staged object (direct_upload.go). declared names the payload
+// in the refusal only.
+func (s *Server) uploadContentImageVerbatimRaw(ctx context.Context, raw []byte, declared, fileName string) (*pb_admin.UploadContentImageResponse, error) {
 	if family, _ := tcflSniffMedia(raw); family != tcflFamilyImage {
 		return nil, status.Errorf(codes.InvalidArgument,
 			"preserve_original stores JPEG, PNG, WebP and GIF byte for byte; %s has no verbatim path "+

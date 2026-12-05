@@ -185,6 +185,7 @@ type Server struct {
 	filePreviewHandler      http.Handler
 	fileProxyHandler        http.Handler
 	tcArchiveUploadHandler  http.Handler
+	directUploads           DirectUploadHandlers
 	fileLinkHandler         http.Handler
 	libraryFolderZipHandler http.Handler
 	teamLogoHandler         http.Handler
@@ -347,6 +348,22 @@ func (s *Server) SetFileProxyHandler(h http.Handler) {
 // the format's number and not the files-library one.
 func (s *Server) SetTechCardArchiveUploadHandler(h http.Handler) {
 	s.tcArchiveUploadHandler = h
+}
+
+// DirectUploadHandlers are the four JSON routes of the direct upload (presign → the browser PUTs
+// straight into the bucket → complete), the Safari-safe twin of the three multipart uploads above.
+// Same posture: each handler arrives already wrapped in admin authorization by the caller. A nil
+// handler leaves its route unmounted.
+type DirectUploadHandlers struct {
+	Presign                 http.Handler // POST /api/uploads/presign
+	FileComplete            http.Handler // POST /api/files/upload-complete
+	ContentImageComplete    http.Handler // POST /api/content/image-complete
+	TechCardArchiveComplete http.Handler // POST /api/techcard-archive/upload-complete
+}
+
+// SetDirectUploadHandlers registers the direct-upload routes.
+func (s *Server) SetDirectUploadHandlers(h DirectUploadHandlers) {
+	s.directUploads = h
 }
 
 // SetPatternViewerHandler registers the card-level pattern viewer manifest endpoint
@@ -955,6 +972,21 @@ func (s *Server) setupHTTPAPI(ctx context.Context, auth *auth.Server) (http.Hand
 		if s.tcArchiveUploadHandler != nil {
 			r.With(limitBody(maxImportArchiveBodyBytes)).
 				Method(http.MethodPost, "/techcard-archive/upload", s.tcArchiveUploadHandler)
+		}
+		// Direct upload: small JSON bodies only (a token, a name, topics, at most one preview) —
+		// the file itself goes from the browser straight into the bucket.
+		for _, d := range []struct {
+			path string
+			h    http.Handler
+		}{
+			{"/uploads/presign", s.directUploads.Presign},
+			{"/files/upload-complete", s.directUploads.FileComplete},
+			{"/content/image-complete", s.directUploads.ContentImageComplete},
+			{"/techcard-archive/upload-complete", s.directUploads.TechCardArchiveComplete},
+		} {
+			if d.h != nil {
+				r.With(limitBody(maxJSONBodyBytes)).Method(http.MethodPost, d.path, d.h)
+			}
 		}
 	})
 
