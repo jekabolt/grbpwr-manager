@@ -584,6 +584,7 @@ func (s *Server) SetDesignReferenceRole(ctx context.Context, req *pb_admin.SetDe
 	if ref != nil {
 		resp.Reference = designReferenceToPb(*ref)
 	}
+	s.fileTechCard(ctx, int(req.GetTechCardId()))
 	return resp, nil
 }
 
@@ -719,6 +720,7 @@ func (s *Server) RegisterDesignUpload(ctx context.Context, req *pb_admin.Registe
 	if res.Slot != nil {
 		resp.Slot = designSlotToPb(*res.Slot)
 	}
+	s.fileTechCard(ctx, int(req.GetTechCardId()))
 	return resp, nil
 }
 
@@ -1131,6 +1133,7 @@ func (s *Server) SplitDesignPicture(ctx context.Context, req *pb_admin.SplitDesi
 	if len(orphans) > 0 {
 		s.designCompensateMedia(ctx, orphans)
 	}
+	s.fileTechCards(ctx, entity.TechCardFilingRef{DesignPictureId: int(req.GetPictureId())})
 	return &pb_admin.SplitDesignPictureResponse{Pictures: designPicturesToPb(pics)}, nil
 }
 

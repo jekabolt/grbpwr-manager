@@ -4949,6 +4949,18 @@ service AdminService {
       body: "*"
     };
   }
+
+  // FileTechCardsIntoLibrary files every tech card of the team into its library folders:
+  // collection / item / {dxf, moodboard, prototyping, fittings / <date>, other}. Only files that sit
+  // out of every folder are filed; a file a human moved stays where it is. Pattern versions get a
+  // library file row each (same object, no copy) unless the user removed that row. dry_run counts
+  // and writes nothing. Saving a card files that card on its own; this call is the backfill.
+  rpc FileTechCardsIntoLibrary(FileTechCardsIntoLibraryRequest) returns (FileTechCardsIntoLibraryResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/library/tech-cards/file"
+      body: "*"
+    };
+  }
 }
 
 // DICITONARY
@@ -16485,6 +16497,16 @@ message LibraryFolder {
   // matches: the folder itself passes the request filter's topic_ids / project_topic_id / search
   // (its own topics or name), whatever its item_count; false when the filter has none of these.
   bool matches = 9;
+  // system_role marks a folder the server keeps for tech card files; "" = an ordinary user folder.
+  // One of: collection | item | dxf | moodboard | prototyping | fittings | fitting | other.
+  // While its tech card exists (a collection folder: while any card of that collection exists) a
+  // system folder cannot be renamed or deleted (FailedPrecondition `folder_system`); moving it,
+  // colour, topics and putting files into it all work. The server finds its folders by role and
+  // card, never by name, so a moved one is not created twice. When the card is deleted its folders
+  // become ordinary folders (system_role "", tech_card_id 0).
+  string system_role = 10;
+  // tech_card_id is the card a system folder belongs to; 0 = none (user folders, collection folders).
+  int32 tech_card_id = 11;
 }
 
 message ListLibraryFoldersRequest {
@@ -16582,4 +16604,27 @@ message CopyLibraryFileToMediaRequest {
 message CopyLibraryFileToMediaResponse {
   common.MediaFull media = 1;
   bool existed = 2;
+}
+
+message FileTechCardsIntoLibraryRequest {
+  // dry_run answers what would happen and writes nothing.
+  bool dry_run = 1;
+}
+
+message FileTechCardsIntoLibraryResponse {
+  int32 folders_created = 1; // system folders created (or to create, on a dry run)
+  int32 media_filed = 2; // media rows put into a card folder
+  int32 files_filed = 3; // library files put into a card folder
+  int32 patterns_mirrored = 4; // dxf / pdf pattern versions added to the library as files
+  int32 cards = 5; // tech cards walked
+  repeated FileTechCardsCollectionLine collections = 6; // one line per collection folder, by name
+}
+
+message FileTechCardsCollectionLine {
+  string collection = 1; // the collection folder name ("no collection" for cards without one)
+  int32 cards = 2;
+  int32 folders_created = 3;
+  int32 media_filed = 4;
+  int32 files_filed = 5;
+  int32 patterns_mirrored = 6;
 }

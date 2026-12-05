@@ -70,6 +70,9 @@ type Server struct {
 	// omit the tokenized urls.
 	patternURLs        *patternaccess.Service
 	patternURLsBaseURL string
+	// cardFiles files a card's media and files into its library folders after a save (0492,
+	// techcard_files.go). Nil-safe: nil = no filing.
+	cardFiles dependency.TechCardFiles
 	// runPackTokens mints the output-only run_pack_token on a run read (/api/rp). Nil-safe
 	// for the same reason patternURLs is.
 	runPackTokens *runpackaccess.Service

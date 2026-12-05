@@ -1234,6 +1234,7 @@ func (a *App) Start(ctx context.Context) error {
 	a.hs.SetPatternAccessHandler(patternSvc)
 	a.hs.SetPatternViewerHandler(patternSvc.ManifestHandler())
 	a.adminS.SetPatternURLService(patternSvc, strings.TrimRight(a.c.PatternToken.PublicBaseURL, "/"))
+	a.adminS.SetTechCardFiles(a.db.TechCardFiles())
 
 	// Публичный наряд на партию (/api/rp/{token}): та же капабилити-схема, что у вьюера выкроек,
 	// на том же pepper — скоуп токена ('r') подписан вместе с id, поэтому один секрет обслуживает

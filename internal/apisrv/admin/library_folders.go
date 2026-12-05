@@ -41,6 +41,8 @@ func libraryFolderError(err error) (error, bool) {
 		return status.Error(codes.FailedPrecondition, entity.ErrFolderDepth.Error()), true
 	case errors.Is(err, entity.ErrFolderCycle):
 		return status.Error(codes.FailedPrecondition, entity.ErrFolderCycle.Error()), true
+	case errors.Is(err, entity.ErrFolderSystem):
+		return status.Error(codes.FailedPrecondition, entity.ErrFolderSystem.Error()), true
 	case errors.Is(err, entity.ErrFolderNameTaken):
 		return status.Error(codes.AlreadyExists, entity.ErrFolderNameTaken.Error()), true
 	}

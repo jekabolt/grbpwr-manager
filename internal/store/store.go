@@ -50,6 +50,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/store/support"
 	"github.com/jekabolt/grbpwr-manager/internal/store/task"
 	"github.com/jekabolt/grbpwr-manager/internal/store/techcard"
+	"github.com/jekabolt/grbpwr-manager/internal/store/techcardfiles"
 	"github.com/jekabolt/grbpwr-manager/internal/store/tenantdb"
 	"github.com/jekabolt/grbpwr-manager/internal/store/workshop"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
@@ -166,6 +167,7 @@ type MYSQLStore struct {
 	taskStore          *task.Store
 	filesStore         *fileslibrary.Store
 	libraryStore       *library.Store
+	techCardFiles      *techcardfiles.Store
 	fulfillmentStore   *fulfillment.Store
 	techCardStore      *techcard.Store
 	productionRunStore *productionrun.Store
@@ -465,6 +467,7 @@ func initSubStores(ms *MYSQLStore) {
 	ms.taskStore = task.New(base, ms.Tx)
 	ms.filesStore = fileslibrary.New(base, ms.Tx)
 	ms.libraryStore = library.New(base, ms.Tx)
+	ms.techCardFiles = techcardfiles.New(base, ms.Tx)
 	ms.fulfillmentStore = fulfillment.New(base, ms.Tx)
 	ms.techCardStore = techcard.New(base, ms.Tx, ms.readTx, func() dependency.Repository { return ms })
 	ms.productionRunStore = productionrun.New(base, ms.Tx)
@@ -507,6 +510,7 @@ func initSubStoresForTx(txStore *MYSQLStore, outerTx func(context.Context, func(
 	txStore.taskStore = task.New(base, outerTx)
 	txStore.filesStore = fileslibrary.New(base, outerTx)
 	txStore.libraryStore = library.New(base, outerTx)
+	txStore.techCardFiles = techcardfiles.New(base, outerTx)
 	txStore.fulfillmentStore = fulfillment.New(base, outerTx)
 	txStore.techCardStore = techcard.New(base, outerTx, outerTx, func() dependency.Repository { return txStore })
 	txStore.productionRunStore = productionrun.New(base, outerTx)
@@ -582,6 +586,7 @@ func (ms *MYSQLStore) Campaigns() dependency.Campaigns           { return ms.cam
 func (ms *MYSQLStore) Archive() dependency.Archive               { return ms.content }
 func (ms *MYSQLStore) Media() dependency.Media                   { return ms.content }
 func (ms *MYSQLStore) Library() dependency.Library               { return ms.libraryStore }
+func (ms *MYSQLStore) TechCardFiles() dependency.TechCardFiles   { return ms.techCardFiles }
 func (ms *MYSQLStore) Settings() dependency.Settings             { return ms.settingsStore }
 func (ms *MYSQLStore) Workshop() dependency.Workshop             { return ms.workshopStore }
 func (ms *MYSQLStore) AI() dependency.AI                         { return ms.aiStore }

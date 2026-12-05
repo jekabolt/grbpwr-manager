@@ -141,6 +141,21 @@ type LibraryFile struct {
 	// Color is the file's optional mark (0491): the same words as LibraryFolder.Color, NULL = none.
 	// Written only through LabelLibraryItems.
 	Color sql.NullString `db:"color"`
+	// Source / SourceURL (0492): "tech_card_pattern" marks a mirror row of a tech card pattern version.
+	// It shares the pattern's object (SourceURL = the stored pattern URL, ObjectKey its bucket key),
+	// so its bytes are read and signed through the pattern paths, not files-library. NULL = an
+	// ordinary library file.
+	Source    sql.NullString `db:"source"`
+	SourceURL sql.NullString `db:"source_url"`
+}
+
+// LibraryFileSourceTechCardPattern is library_file.source of a tech card pattern mirror row.
+const LibraryFileSourceTechCardPattern = "tech_card_pattern"
+
+// IsPatternMirror reports whether the row mirrors a tech card pattern version: its bytes are the
+// pattern's object, which the library never deletes and never signs as a files-library key.
+func (f LibraryFile) IsPatternMirror() bool {
+	return f.Source.Valid && f.Source.String == LibraryFileSourceTechCardPattern && f.SourceURL.Valid && f.SourceURL.String != ""
 }
 
 // LibraryFileComment is one remark in a file's discussion (0316).

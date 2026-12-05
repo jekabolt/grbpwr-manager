@@ -162,10 +162,14 @@ type LibraryItemRow struct {
 // LibraryFolder is one folder of the shared tree. ParentId 0 = root. ItemCount is the direct items
 // visible to the caller under the filter; ChildCount the direct subfolders.
 type LibraryFolder struct {
-	Id          int           `db:"id"`
-	ParentId    sql.NullInt64 `db:"parent_id"`
-	Name        string        `db:"name"`
-	Color       string        `db:"color"`
+	Id       int           `db:"id"`
+	ParentId sql.NullInt64 `db:"parent_id"`
+	Name     string        `db:"name"`
+	Color    string        `db:"color"`
+	// SystemRole marks a folder the server keeps for tech card files ("" = an ordinary folder);
+	// TechCardId is its card (0 for user folders and collection folders).
+	SystemRole  string        `db:"system_role"`
+	TechCardId  int           `db:"tech_card_id"`
 	CreatedById sql.NullInt64 `db:"created_by_id"`
 	CreatedAt   time.Time     `db:"created_at"`
 	UpdatedAt   time.Time     `db:"updated_at"`
@@ -212,6 +216,8 @@ type LibraryFolderZipObject struct {
 	Name     string
 	Object   string // private object key for files, stored full-size URL for media
 	Size     int64
+	// StoredURL: a file row whose Object is a stored URL (a tech card pattern mirror), read like media.
+	StoredURL bool
 }
 
 // MediaLibraryMeta is the library metadata of a media row (0483). It is embedded in MediaFull with
@@ -294,6 +300,8 @@ var (
 	ErrFolderNameInvalid         = errors.New("folder_name_invalid")
 	ErrFolderColorInvalid        = errors.New("folder_color_invalid")
 	ErrFolderTopicNotFound       = errors.New("topic_not_found")
+	// ErrFolderSystem: rename or delete of a folder the server keeps for a tech card that still exists.
+	ErrFolderSystem = errors.New("folder_system")
 	// ErrLibraryLabelFileNotFound: a LabelLibraryItems file id that is missing or hidden from the
 	// caller (the two are indistinguishable on purpose).
 	ErrLibraryLabelFileNotFound = errors.New("file_not_found")

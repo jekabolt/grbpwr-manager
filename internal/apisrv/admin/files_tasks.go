@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	"github.com/jekabolt/grbpwr-manager/internal/dto"
+	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	pb_admin "github.com/jekabolt/grbpwr-manager/proto/gen/admin"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -76,6 +77,7 @@ func (s *Server) AttachLibraryFileToTask(ctx context.Context, req *pb_admin.Atta
 			slog.String("err", err.Error()))
 		return nil, status.Error(codes.Internal, "can't attach file to task")
 	}
+	s.fileTechCards(ctx, entity.TechCardFilingRef{TaskId: int(req.TaskId)})
 	return &pb_admin.AttachLibraryFileToTaskResponse{}, nil
 }
 

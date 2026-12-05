@@ -1138,6 +1138,14 @@ func (s *Store) deleteTechCardAndListOrphanedPatternURLs(ctx context.Context, id
 		if systemCount > 0 {
 			return entity.ErrTechCardSystem
 		}
+		// The card's library folders (0492) become ordinary folders: same place, same name, same
+		// files, now free to rename and delete. First in the tx, so it takes the folder rows before
+		// the card row, in the order a filing pass takes them (store/techcardfiles).
+		if err := storeutil.ExecNamed(ctx, rep.DB(), `
+			UPDATE library_folder SET system_role = NULL, tech_card_id = NULL, fitting_id = NULL, system_key = NULL
+			WHERE tech_card_id = :id`, map[string]any{"id": id}); err != nil {
+			return fmt.Errorf("failed to release tech card library folders: %w", err)
+		}
 		n, err := storeutil.QueryCountNamed(ctx, rep.DB(), `
 			SELECT COUNT(*) FROM material_stock_movement m
 			JOIN sample s ON s.id = m.sample_id WHERE s.tech_card_id = :id`, map[string]any{"id": id})

@@ -2069,6 +2069,20 @@ type (
 		SetMediaPixelPreview(ctx context.Context, id int, preview string) (bool, error)
 	}
 
+	// TechCardFiles files a tech card's media and library files into the library tree
+	// library / <collection> / <item> / {dxf, moodboard, prototyping, fittings / <date>, other} (0492).
+	// Only rows that are out of every folder and were never filed before move; a row a person moved
+	// stays where they put it.
+	TechCardFiles interface {
+		// File files one card; idempotent. A missing or backend-owned system card is a no-op.
+		File(ctx context.Context, techCardID int) error
+		// FileRelated files every card ref points at (a fitting's, a sample's, a task's…), each in
+		// its own transaction.
+		FileRelated(ctx context.Context, ref entity.TechCardFilingRef) error
+		// FileAll files every card. A dry run writes nothing and reports what a real run would do.
+		FileAll(ctx context.Context, dryRun bool) (entity.TechCardFilingReport, error)
+	}
+
 	// Library is the unified library: media rows and library files as one list keyed by
 	// (source, id), plus the shared folder tree. The files branch always applies the
 	// caller's file visibility; b says which branches the caller may read at all.
@@ -2531,6 +2545,7 @@ type (
 		Analytics() Analytics
 		Media() Media
 		Library() Library
+		TechCardFiles() TechCardFiles
 		Settings() Settings
 		Workshop() Workshop
 		AI() AI

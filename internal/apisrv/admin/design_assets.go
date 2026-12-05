@@ -46,6 +46,7 @@ func (s *Server) UpsertDesignAsset(ctx context.Context, req *pb_admin.UpsertDesi
 	if err != nil {
 		return nil, designError(ctx, "failed to write the design asset", err, nil)
 	}
+	s.fileTechCard(ctx, int(req.GetTechCardId()))
 	return &pb_admin.UpsertDesignAssetResponse{Asset: designAssetToPb(*asset)}, nil
 }
 

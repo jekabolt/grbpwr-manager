@@ -137,7 +137,7 @@ func contentDisposition(name string) string {
 }
 
 func (s *Service) open(ctx context.Context, object entity.LibraryFolderZipObject) (io.ReadCloser, int64, error) {
-	if object.Source == entity.LibrarySourceFile {
+	if object.Source == entity.LibrarySourceFile && !object.StoredURL {
 		return s.objects.OpenLibraryObject(ctx, object.Object)
 	}
 	return bucket.OpenStoredObject(ctx, s.objects, object.Object)

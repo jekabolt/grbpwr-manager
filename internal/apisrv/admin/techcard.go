@@ -297,6 +297,7 @@ func (s *Server) CreateTechCard(ctx context.Context, req *pb_admin.CreateTechCar
 	if created {
 		s.seedProductCostsFromTechCard(ctx, id, 0)
 		s.snapshotReleaseIfReleased(ctx, id)
+		s.fileTechCard(ctx, id)
 	}
 	return &pb_admin.CreateTechCardResponse{Id: int32(id)}, nil
 }
@@ -864,6 +865,7 @@ func (s *Server) finalizeTechCardWrite(ctx context.Context, id, expectedLockVers
 	s.deleteOrphanedPatternObjects(ctx, "tech_card", id, orphanedPatternURLs)
 	s.seedProductCostsFromTechCard(ctx, id, expectedLockVersion+1)
 	s.snapshotReleaseIfReleased(ctx, id)
+	s.fileTechCard(ctx, id)
 }
 
 // UpdateTechCard updates a tech card, replacing its nested sections.
@@ -952,6 +954,9 @@ func (s *Server) UpdateTechCard(ctx context.Context, req *pb_admin.UpdateTechCar
 		s.finalizeTechCardWrite(ctx, int(req.Id), int(req.ExpectedLockVersion), orphanedPatternURLs)
 		// MOODBOARD LABELS (101): a document save may have changed the board pictures or purpose.
 		s.designBoardLabelKick(ctx, int(req.Id))
+	} else {
+		// An attached piece rename can bring new pattern versions: file them like any save.
+		s.fileTechCard(ctx, int(req.Id))
 	}
 	// The header UPDATE (`WHERE lock_version = :expected_lock_version`) is the save's only bump, so
 	// the committed version is expected + 1 — the same number finalizeTechCardWrite seeds costs at.
