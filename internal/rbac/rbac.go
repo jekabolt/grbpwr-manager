@@ -1117,6 +1117,7 @@ var allowlist = map[string]entity.AccessLevel{
 	"MoveLibraryFolder":          entity.AccessWrite,
 	"DeleteLibraryFolder":        entity.AccessWrite,
 	"SetLibraryFolderLabels":     entity.AccessWrite,
+	"LabelLibraryItems":          entity.AccessWrite,
 	"CreateLibraryFolderZipLink": entity.AccessRead,
 	"MoveLibraryItems":           entity.AccessWrite,
 }

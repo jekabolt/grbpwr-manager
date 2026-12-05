@@ -1116,6 +1116,12 @@ func upsertTopic(ctx context.Context, db dependency.DB, name, description string
 		map[string]any{"name": name, "description": nullString(description)})
 }
 
+// UpsertTopic is upsertTopic for the unified library store (LabelLibraryItems), which resolves names
+// typed on the fly exactly as the file writes here do. Call it inside the caller's transaction.
+func UpsertTopic(ctx context.Context, db dependency.DB, name string) (int, error) {
+	return upsertTopic(ctx, db, name, "")
+}
+
 // attachTopics resolves the label set of the given files in one query — AND their
 // (project → role) pairs out of the same rows, without a second round-trip.
 //

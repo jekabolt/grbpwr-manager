@@ -174,6 +174,19 @@ type LibraryFolder struct {
 	Matches     bool          `db:"-"`
 }
 
+// LibraryLabelChange is one LabelLibraryItems call: deltas over a set of files and folders, applied in
+// one transaction. AddTopicIds / NewTopics / RemoveTopicIds touch only the named topics; SetColor=false
+// leaves every colour as it is, SetColor with Color "" clears the mark.
+type LibraryLabelChange struct {
+	FileIds        []int
+	FolderIds      []int
+	SetColor       bool
+	Color          string
+	AddTopicIds    []int
+	NewTopics      []string
+	RemoveTopicIds []int
+}
+
 // LibraryFolderZip is the database snapshot used to describe and stream one folder subtree.
 // Objects carry only references read from database rows; the bucket applies its own segment and
 // tenant guards before opening them.
@@ -261,6 +274,11 @@ var (
 	ErrFolderNameInvalid         = errors.New("folder_name_invalid")
 	ErrFolderColorInvalid        = errors.New("folder_color_invalid")
 	ErrFolderTopicNotFound       = errors.New("topic_not_found")
+	// ErrLibraryLabelFileNotFound: a LabelLibraryItems file id that is missing or hidden from the
+	// caller (the two are indistinguishable on purpose).
+	ErrLibraryLabelFileNotFound = errors.New("file_not_found")
+	// ErrLibraryLabelTopicConflict: one topic both added and removed in the same LabelLibraryItems call.
+	ErrLibraryLabelTopicConflict = errors.New("topic_conflict")
 	ErrNotCopyable               = errors.New("not_copyable")
 )
 

@@ -289,6 +289,7 @@ func TestAllowlistClasses(t *testing.T) {
 		"MoveLibraryFolder":          entity.AccessWrite,
 		"DeleteLibraryFolder":        entity.AccessWrite,
 		"SetLibraryFolderLabels":     entity.AccessWrite,
+		"LabelLibraryItems":          entity.AccessWrite,
 		"CreateLibraryFolderZipLink": entity.AccessRead,
 		"MoveLibraryItems":           entity.AccessWrite,
 	}

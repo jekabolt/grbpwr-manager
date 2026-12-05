@@ -4919,6 +4919,20 @@ service AdminService {
     };
   }
 
+  // LabelLibraryItems puts the same labels on a set of library files and folders in one
+  // transaction, all or nothing: the «⋯» menu of one tile and the select bar's colour / topic for
+  // many. It carries DELTAS, never sets — a bulk action has not seen every item's labels (see
+  // AssignLibraryFileTopics), so add_topic_ids / remove_topic_ids touch only the named topics and
+  // set_color = false leaves every colour alone. Unknown file, folder or topic ids refuse with
+  // InvalidArgument (`file_not_found`, `folder_not_found`, `topic_not_found`); an unknown colour
+  // word with `bad_color`. Media items carry no labels and are not accepted.
+  rpc LabelLibraryItems(LabelLibraryItemsRequest) returns (LabelLibraryItemsResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/library/items/labels"
+      body: "*"
+    };
+  }
+
   // MoveLibraryItems puts items into a folder (0 = out of every folder), all or nothing.
   rpc MoveLibraryItems(MoveLibraryItemsRequest) returns (MoveLibraryItemsResponse) {
     option (google.api.http) = {
@@ -7355,6 +7369,9 @@ message LibraryFile {
   // without media read access. Filled by GetLibraryFile, ListLibraryFiles and the file rows of
   // ListLibraryItems; 0 everywhere else.
   int32 public_media_id = 21;
+  // color is the file's mark, the same words as LibraryFolder.color: "" (none) | red | orange |
+  // yellow | green | blue | purple | grey. Set through LabelLibraryItems.
+  string color = 22;
 }
 
 // FileTopic is a topic LABEL, not a folder.
@@ -16495,6 +16512,23 @@ message CreateLibraryFolderZipLinkResponse {
   google.protobuf.Timestamp expires_at = 2;
   int64 total_bytes = 3; // sum of the files' sizes, for progress
   int32 file_count = 4;
+}
+
+message LabelLibraryItemsRequest {
+  repeated int32 file_ids = 1; // library files (LIBRARY_SOURCE_FILE ids)
+  repeated int32 folder_ids = 2;
+  bool set_color = 3; // false = keep every colour as it is
+  string color = 4; // with set_color: a LibraryFolder.color word, "" clears the mark
+  repeated int32 add_topic_ids = 5;
+  // new_topics are names typed on the fly, added like add_topic_ids; an existing name resolves
+  // to the existing topic instead of failing.
+  repeated string new_topics = 6;
+  repeated int32 remove_topic_ids = 7;
+}
+
+message LabelLibraryItemsResponse {
+  // new_topic_ids are the ids new_topics resolved to, in the same order.
+  repeated int32 new_topic_ids = 1;
 }
 
 message MoveLibraryItemsRequest {
