@@ -608,6 +608,9 @@ var methodRequirements = map[string]Requirement{
 	// wr(tech_cards) руками, до чтения тела.
 	"ExportTechCardArchive": wr(SectionTechCards),
 	"CommitTechCardImport":  wr(SectionTechCards),
+	// FileTechCardsIntoLibrary (0492) files every card's media and files into the library tree, the
+	// same write every tech card save does for its own card; a dry run only reports.
+	"FileTechCardsIntoLibrary": wr(SectionTechCards),
 	// Отчёт импорта — обычное чтение тех-карты: он не несёт ни денег, ни чужих секций, а без него
 	// баннер «импортировано» на карточке не объясним. Закрытие баннера — запись: жест снимает
 	// предупреждение у ВСЕХ, кто откроет карточку, и берёт дыры импорта на себя.

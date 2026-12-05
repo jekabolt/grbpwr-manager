@@ -32,6 +32,7 @@ func (s *Server) AddSample(ctx context.Context, req *pb_admin.AddSampleRequest) 
 		slog.Default().ErrorContext(ctx, "can't add sample", slog.String("err", err.Error()))
 		return nil, status.Error(codes.Internal, "can't add sample")
 	}
+	s.fileTechCards(ctx, entity.TechCardFilingRef{SampleId: id})
 	return &pb_admin.AddSampleResponse{Id: int32(id)}, nil
 }
 
@@ -73,6 +74,7 @@ func (s *Server) UpdateSample(ctx context.Context, req *pb_admin.UpdateSampleReq
 		slog.Default().ErrorContext(ctx, "can't update sample", slog.String("err", err.Error()))
 		return nil, status.Error(codes.Internal, "can't update sample")
 	}
+	s.fileTechCards(ctx, entity.TechCardFilingRef{SampleId: int(req.GetId())})
 	return &pb_admin.UpdateSampleResponse{}, nil
 }
 

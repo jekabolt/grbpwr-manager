@@ -1234,6 +1234,7 @@ func (a *App) Start(ctx context.Context) error {
 	a.hs.SetPatternAccessHandler(patternSvc)
 	a.hs.SetPatternViewerHandler(patternSvc.ManifestHandler())
 	a.adminS.SetPatternURLService(patternSvc, strings.TrimRight(a.c.PatternToken.PublicBaseURL, "/"))
+	a.adminS.SetTechCardFiles(a.db.TechCardFiles())
 
 	// Публичный наряд на партию (/api/rp/{token}): та же капабилити-схема, что у вьюера выкроек,
 	// на том же pepper — скоуп токена ('r') подписан вместе с id, поэтому один секрет обслуживает
@@ -1286,6 +1287,22 @@ func (a *App) Start(ctx context.Context) error {
 	// остальных методов, простого HTTP-маршрута не видит вовсе. Сам маршрут дополнительно
 	// требует tech_cards:write внутри хендлера — обёртка аутентифицирует, секцию решает он.
 	a.hs.SetTechCardArchiveUploadHandler(authS.WithAdminAuthz(a.fair.HTTP(teamfair.Upload, a.adminS.TechCardArchiveUploadHandler())))
+	// Direct upload (Safari 408 on big multipart POSTs): presign → the browser PUTs straight into
+	// the bucket → one JSON complete per kind. Same admin chain + fair wrapper as the three uploads
+	// above; each handler repeats its multipart twin's section check. The token key is derived from
+	// the pattern-token pepper. The multipart routes stay: they are the fallback.
+	if err := a.adminS.SetDirectUploadPepper(a.c.PatternToken.Pepper); err != nil {
+		return fmt.Errorf("direct upload: %w", err)
+	}
+	a.hs.SetDirectUploadHandlers(httpapi.DirectUploadHandlers{
+		Presign:                 authS.WithAdminAuthz(a.fair.HTTP(teamfair.Upload, a.adminS.DirectUploadPresignHandler())),
+		FileComplete:            authS.WithAdminAuthz(a.fair.HTTP(teamfair.Upload, a.adminS.FileUploadCompleteHandler())),
+		ContentImageComplete:    authS.WithAdminAuthz(a.fair.HTTP(teamfair.Upload, a.adminS.ContentImageCompleteHandler())),
+		TechCardArchiveComplete: authS.WithAdminAuthz(a.fair.HTTP(teamfair.Upload, a.adminS.TechCardArchiveUploadCompleteHandler())),
+	})
+	// The content complete route answers an UploadContentImageResponse built outside the gRPC chain:
+	// the gateway's private-file url signing is hung on it (a pass-through outside teams mode).
+	a.adminS.SetResponseURLSigner(a.hs.SignFileURLsInResponse)
 	// Authenticated file proxy (GET /api/files/proxy, lane V1): replaces the Vercel function
 	// media-proxy for installations without functions. Same admin chain as the uploads; the bucket
 	// decides which urls (managed hosts, the caller's team prefix). Not mounted when the file store is

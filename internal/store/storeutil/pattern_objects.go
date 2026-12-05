@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	"github.com/jekabolt/grbpwr-manager/internal/dependency"
+	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/patternrefs"
 )
 
@@ -36,7 +37,8 @@ func ResolveNullableOnPresence(payload, prior sql.NullString) sql.NullString {
 }
 
 // UnreferencedPatternObjectURLs returns candidate pattern URLs whose canonical object key no tech
-// card or fitting row references after the caller's mutation. It is intended to run inside the same
+// card or fitting row, and no library mirror row (library_file source='tech_card_pattern', 0492),
+// references after the caller's mutation. It is intended to run inside the same
 // write transaction that removed the references, so rolled-back mutations never produce cleanup
 // candidates. The caller performs the external object deletion only after commit.
 //
@@ -60,8 +62,22 @@ func UnreferencedPatternObjectURLs(ctx context.Context, db dependency.DB, candid
 	if err != nil {
 		return nil, fmt.Errorf("check remaining pattern object references: %w", err)
 	}
-	referencedURLs := make([]string, 0, len(refs))
+	// A library mirror row shares the pattern's object: while it exists the object stays. Its own
+	// query, so no UNION has to reconcile library_file's collation with the pattern tables'.
+	mirrors, err := QueryListNamed[struct {
+		URL string `db:"url"`
+	}](ctx, db, `
+		SELECT source_url AS url FROM library_file
+		WHERE source = :source AND source_url IS NOT NULL`,
+		map[string]any{"source": entity.LibraryFileSourceTechCardPattern})
+	if err != nil {
+		return nil, fmt.Errorf("check pattern references in library files: %w", err)
+	}
+	referencedURLs := make([]string, 0, len(refs)+len(mirrors))
 	for _, ref := range refs {
+		referencedURLs = append(referencedURLs, ref.URL)
+	}
+	for _, ref := range mirrors {
 		referencedURLs = append(referencedURLs, ref.URL)
 	}
 

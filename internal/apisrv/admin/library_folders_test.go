@@ -136,6 +136,7 @@ func TestLibraryFolderErrorMapping(t *testing.T) {
 		{entity.ErrFolderNotEmpty, codes.FailedPrecondition, "folder_not_empty"},
 		{entity.ErrFolderDepth, codes.FailedPrecondition, "folder_depth"},
 		{entity.ErrFolderCycle, codes.FailedPrecondition, "folder_cycle"},
+		{entity.ErrFolderSystem, codes.FailedPrecondition, "folder_system"},
 		{entity.ErrFolderNameTaken, codes.AlreadyExists, "folder_name_taken"},
 		{errors.New("boom"), codes.Internal, ""},
 	}

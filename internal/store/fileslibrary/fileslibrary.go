@@ -173,13 +173,23 @@ func (s *Store) DeleteFile(ctx context.Context, id int) ([]string, error) {
 		if err != nil {
 			return err // sql.ErrNoRows passes through untouched
 		}
-		keys = append(keys, f.ObjectKey)
+		// A tech card pattern mirror (0492) shares the pattern's object: only the library row goes,
+		// the card's pattern version and its object stay. library_pattern_mirror keeps the key, so the
+		// row is never created again.
+		if !f.IsPatternMirror() {
+			keys = append(keys, f.ObjectKey)
+		}
 		if f.PreviewObjectKey.Valid && f.PreviewObjectKey.String != "" {
 			keys = append(keys, f.PreviewObjectKey.String)
 		}
 		if err := storeutil.ExecNamed(ctx, rep.DB(),
 			`DELETE FROM library_file WHERE id = :id`, map[string]any{"id": id}); err != nil {
 			return fmt.Errorf("failed to delete library file: %w", err)
+		}
+		if err := storeutil.ExecNamed(ctx, rep.DB(),
+			`DELETE FROM library_card_filed WHERE item_source = 'file' AND item_id = :id`,
+			map[string]any{"id": id}); err != nil {
+			return fmt.Errorf("failed to forget filed library file: %w", err)
 		}
 		return nil
 	})
@@ -209,6 +219,18 @@ func (s *Store) GetFileById(ctx context.Context, id int) (*entity.LibraryFile, e
 		return nil, err
 	}
 	return &f, nil
+}
+
+// GetFileIdByObjectKey is the id of the row that owns objectKey, or sql.ErrNoRows. Deliberately NOT
+// filtered by the visibility predicate: it answers «is this object owned already» (a direct upload's
+// completion asks it to stay idempotent and never to delete bytes a row points at), not «may the
+// caller see the file» — GetFileById, which the caller reads next, decides that.
+func (s *Store) GetFileIdByObjectKey(ctx context.Context, objectKey string) (int, error) {
+	var id int
+	if err := s.DB.GetContext(ctx, &id, `SELECT id FROM library_file WHERE object_key = ?`, objectKey); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 // ListFilesByIds resolves an explicit set (task attachments). Order follows the

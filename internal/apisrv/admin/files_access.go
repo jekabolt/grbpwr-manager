@@ -126,6 +126,9 @@ func (s *Server) SetLibraryFileAccess(ctx context.Context, req *pb_admin.SetLibr
 	if !mayEditLibraryFileOwners(ctx, current) {
 		return nil, status.Error(codes.PermissionDenied, libraryFileAccessMsg)
 	}
+	if level == entity.LibraryFileAccessLink && current.IsPatternMirror() {
+		return nil, status.Error(codes.FailedPrecondition, errPatternMirrorLink)
+	}
 	if level == entity.LibraryFileAccessPeople {
 		// ЗАГРУЗИВШИЙ ДОБАВЛЯЕТСЯ НЕЯВНО. Человек, выкинувший себя из списка на собственном
 		// файле, потерял бы и файл, и возможность это починить: список правит тот, кто файл

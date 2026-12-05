@@ -24,6 +24,25 @@ func (s *Server) SetFileURLRewriter(r FileURLRewriter) {
 	s.fileURLs = r
 }
 
+// SignFileURLsInResponse signs the private team file urls of a response built outside the gRPC
+// chain (the direct-upload complete routes answer the same messages the RPCs do). Exactly what the
+// unary interceptor does to a response; m itself is never changed. A pass-through until
+// SetFileURLRewriter is called.
+func (s *Server) SignFileURLsInResponse(ctx context.Context, m proto.Message) proto.Message {
+	if s.fileURLs == nil || m == nil {
+		return m
+	}
+	out, err := fileURLCall(ctx, s.fileURLs, nil, func(context.Context, any) (any, error) { return m, nil })
+	if err != nil {
+		return m
+	}
+	signed, ok := out.(proto.Message)
+	if !ok || signed == nil {
+		return m
+	}
+	return signed
+}
+
 // fileURLUnary signs the private team file urls of a response and un-signs those of a request.
 // A pass-through until SetFileURLRewriter is called.
 func (s *Server) fileURLUnary() grpc.UnaryServerInterceptor {

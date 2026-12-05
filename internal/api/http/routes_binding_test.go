@@ -96,6 +96,9 @@ func TestEveryChiRouteHasABindingClass(t *testing.T) {
 	s.SetFilePreviewHandler(nop)
 	s.SetTechCardArchiveUploadHandler(nop)
 	s.SetFileProxyHandler(nop)
+	s.SetDirectUploadHandlers(DirectUploadHandlers{
+		Presign: nop, FileComplete: nop, ContentImageComplete: nop, TechCardArchiveComplete: nop,
+	})
 	s.SetWebhookHandler(nopWebhooks{})
 	s.SetStripeWebhookHandler(nopWebhooks{})
 	s.SetAftershipWebhookHandler(nopWebhooks{})
@@ -131,6 +134,8 @@ func TestEveryChiRouteHasABindingClass(t *testing.T) {
 		"/api/p/{token}", "/api/pv/{token}", "/api/rp/{token}", "/api/f/{token}", "/api/lz/{token}",
 		"/api/files/upload", "/api/files/{id}/preview", "/api/techcard-archive/upload",
 		"/api/files/proxy", "/api/webhooks/stripe", "/api/auth/team-logo/{slug}",
+		"/api/uploads/presign", "/api/files/upload-complete", "/api/content/image-complete",
+		"/api/techcard-archive/upload-complete",
 		"/api/auth/avatar/{sha}",
 		"/api/auth/oauth/{provider}/start", "/api/auth/oauth/google/callback", "/api/auth/oauth/apple/callback",
 	} {
@@ -140,22 +145,26 @@ func TestEveryChiRouteHasABindingClass(t *testing.T) {
 	}
 
 	expect := map[string]tenantbind.Class{
-		"/api/admin/*":                     tenantbind.ClassClaim,
-		"/api/files/{id}/preview":          tenantbind.ClassClaim,
-		"/api/files/proxy":                 tenantbind.ClassClaim,
-		"/statusz":                         tenantbind.ClassClaim,
-		"/api/platform/*":                  tenantbind.ClassPlatform,
-		"/api/frontend/*":                  tenantbind.ClassStorefront,
-		"/api/webhooks/stripe":             tenantbind.ClassStorefront,
-		"/api/p/{token}":                   tenantbind.ClassToken,
-		"/api/lz/{token}":                  tenantbind.ClassToken,
-		"/api/auth/*":                      tenantbind.ClassXTeam,
-		"/api/auth/team-logo/{slug}":       tenantbind.ClassXTeam,
-		"/api/auth/avatar/{sha}":           tenantbind.ClassXTeam,
-		"/api/auth/oauth/{provider}/start": tenantbind.ClassXTeam,
-		"/api/auth/oauth/google/callback":  tenantbind.ClassXTeam,
-		"/api/auth/oauth/apple/callback":   tenantbind.ClassXTeam,
-		"/livez":                           tenantbind.ClassHealth,
+		"/api/admin/*":                          tenantbind.ClassClaim,
+		"/api/files/{id}/preview":               tenantbind.ClassClaim,
+		"/api/files/proxy":                      tenantbind.ClassClaim,
+		"/statusz":                              tenantbind.ClassClaim,
+		"/api/uploads/presign":                  tenantbind.ClassClaim,
+		"/api/files/upload-complete":            tenantbind.ClassClaim,
+		"/api/content/image-complete":           tenantbind.ClassClaim,
+		"/api/techcard-archive/upload-complete": tenantbind.ClassClaim,
+		"/api/platform/*":                       tenantbind.ClassPlatform,
+		"/api/frontend/*":                       tenantbind.ClassStorefront,
+		"/api/webhooks/stripe":                  tenantbind.ClassStorefront,
+		"/api/p/{token}":                        tenantbind.ClassToken,
+		"/api/lz/{token}":                       tenantbind.ClassToken,
+		"/api/auth/*":                           tenantbind.ClassXTeam,
+		"/api/auth/team-logo/{slug}":            tenantbind.ClassXTeam,
+		"/api/auth/avatar/{sha}":                tenantbind.ClassXTeam,
+		"/api/auth/oauth/{provider}/start":      tenantbind.ClassXTeam,
+		"/api/auth/oauth/google/callback":       tenantbind.ClassXTeam,
+		"/api/auth/oauth/apple/callback":        tenantbind.ClassXTeam,
+		"/livez":                                tenantbind.ClassHealth,
 	}
 	for r, want := range expect {
 		if got := tenantbind.ClassifyPath(r); got != want {

@@ -62,6 +62,7 @@ func (s *Server) AddFitting(ctx context.Context, req *pb_admin.AddFittingRequest
 		)
 		return nil, status.Errorf(codes.Internal, "can't add fitting")
 	}
+	s.fileTechCards(ctx, entity.TechCardFilingRef{FittingId: id})
 	return &pb_admin.AddFittingResponse{Id: int32(id)}, nil
 }
 
@@ -180,6 +181,7 @@ func (s *Server) UpdateFitting(ctx context.Context, req *pb_admin.UpdateFittingR
 		return nil, status.Errorf(codes.Internal, "can't update fitting")
 	}
 	s.deleteOrphanedPatternObjects(ctx, "fitting", int(req.Id), orphanedPatternURLs)
+	s.fileTechCards(ctx, entity.TechCardFilingRef{FittingId: int(req.Id)})
 	return &pb_admin.UpdateFittingResponse{}, nil
 }
 

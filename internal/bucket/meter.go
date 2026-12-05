@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -14,7 +15,9 @@ import (
 
 // STORAGE CAP (teams wave, lane X11, gap 11). Every byte a team writes to the bucket goes through
 // put below — the only PutObject call of the package (TestPutObjectOnlyInPut) — so no upload path
-// skips the team's cap. Reads, presigned links and the proxy never touch the meter.
+// skips the team's cap. Reads, presigned links and the proxy never touch the meter. The one write
+// around put is a presigned PUT (presignPut, direct_upload.go): the browser writes the bytes, and
+// the size is counted when the upload is completed (AdmitDirectUpload).
 //
 //   - known size n: the meter reserves n atomically BEFORE the bytes go out (refused = nothing is
 //     written); a failed put gives the reservation back.
@@ -151,6 +154,25 @@ func (b *Bucket) removeMetered(ctx context.Context, key string) error {
 		meterAdd(ctx, m, team, -size)
 	}
 	return nil
+}
+
+// presignPut mints a presigned PUT for key with contentType as a signed header (no acl header: the
+// object stays private). The PUT goes around put: the caller counts the object when the upload is
+// completed (AdmitDirectUpload) and drops one it refuses with removeUnadmitted.
+func (b *Bucket) presignPut(ctx context.Context, key, contentType string, ttl time.Duration) (string, error) {
+	u, err := b.Client.PresignHeader(ctx, http.MethodPut, b.S3BucketName, key, ttl, nil,
+		http.Header{"Content-Type": []string{contentType}})
+	if err != nil {
+		return "", err
+	}
+	return u.String(), nil
+}
+
+// removeUnadmitted removes a presigned-PUT object that was never counted (refused, empty, oversize,
+// or a content staging object after its media was made): removeMetered would take off the count
+// bytes that were never on it.
+func (b *Bucket) removeUnadmitted(ctx context.Context, key string) error {
+	return b.Client.RemoveObject(ctx, b.S3BucketName, key, minio.RemoveObjectOptions{})
 }
 
 // StorageTotals is one listing of the bucket split by owner: TeamOne = team #1's legacy keys (under

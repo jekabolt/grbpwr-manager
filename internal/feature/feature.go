@@ -316,6 +316,13 @@ var routeFeatures = map[route][]Key{
 	{method: "POST", pattern: "/api/files/upload"}:            {Files},
 	{method: "POST", pattern: "/api/files/{id}/preview"}:      {Files},
 	{method: "POST", pattern: "/api/techcard-archive/upload"}: {TechCards},
+	// Direct upload (presign → PUT to the bucket → complete). The presign route serves three
+	// features, so it is Core here and the handler asks the kind's own feature; each complete route
+	// carries its multipart twin's feature.
+	{method: "POST", pattern: "/api/uploads/presign"}:                  {Core},
+	{method: "POST", pattern: "/api/files/upload-complete"}:            {Files},
+	{method: "POST", pattern: "/api/content/image-complete"}:           {Media},
+	{method: "POST", pattern: "/api/techcard-archive/upload-complete"}: {TechCards},
 	// The file proxy serves media, patterns, crops and 3D models of the caller's own team: every
 	// screen that shows a file needs it, so it is Core like the token reads below.
 	{method: "GET", pattern: "/api/files/proxy"}: {Core},
