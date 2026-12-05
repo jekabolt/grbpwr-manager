@@ -26,15 +26,20 @@ import (
 // условиями и два независимых EXISTS — оба рабочие запросы, оба возвращают строки, и неправильный
 // не выглядит сломанным — он просто отвечает на другой вопрос.
 
-// insertProjectTopicFixture creates a topic and promotes it to a PROJECT through the
-// real store path, so the test exercises the same promotion the topics screen does.
+// insertProjectTopicFixture creates a topic and makes it a PROJECT the way the rows that already
+// exist got there: projects are retired, the store refuses plain → project, so the fixture writes
+// kind and the default role vocabulary the old promotion seeded straight into the schema.
 func insertProjectTopicFixture(ctx context.Context, t *testing.T, s *MYSQLStore, prefix string) int {
 	t.Helper()
+	_ = s
 	id := insertFileTopicFixture(ctx, t, prefix)
-	_, err := s.Files().UpdateTopicMeta(superCtx(ctx), entity.FileTopicMetaUpdate{
-		TopicId: id, Kind: entity.FileTopicKindProject,
-	})
+	_, err := testDB.ExecContext(ctx, `UPDATE file_topic SET kind = 'project' WHERE id = ?`, id)
 	require.NoError(t, err)
+	for i, name := range []string{"исходники", "обработанные", "идея", "планирование"} {
+		_, err := testDB.ExecContext(ctx,
+			`INSERT IGNORE INTO file_role (project_topic_id, name, sort_order) VALUES (?, ?, ?)`, id, name, (i+1)*10)
+		require.NoError(t, err)
+	}
 	return id
 }
 

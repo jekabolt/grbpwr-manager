@@ -85,81 +85,40 @@ func TestFileRolesPerProject(t *testing.T) {
 			"ни одна строка связи не имеет права нести роль чужого проекта: это и есть весь инвариант 0323")
 	}
 
-	t.Run("повышение темы засевает словарь, а повторное — нет", func(t *testing.T) {
-		// Довод из 0312 дословно: раздел, открывшийся пустым, заставляет придумывать структуру на
-		// месте, а придумывать её никто не будет. Новый проект без единой роли — это страница без
-		// разбивки, то есть ровно тот пустой рейл.
-		topic := insertFileTopicFixture(ctx, t, "test-rp-seed")
-		require.Empty(t, rolesOf(t, topic), "фикстура: обычный ярлык словаря не имеет")
-
+	t.Run("projects are retired: plain never becomes a project, an existing one keeps working", func(t *testing.T) {
+		topic := insertFileTopicFixture(ctx, t, "test-rp-retired")
 		_, err := s.Files().UpdateTopicMeta(admin, entity.FileTopicMetaUpdate{
 			TopicId: topic, Kind: entity.FileTopicKindProject,
 		})
-		require.NoError(t, err)
-		seeded := rolesOf(t, topic)
-		require.Len(t, seeded, 4, "повышение обязано завести стандартный набор")
-		for _, name := range []string{"исходники", "обработанные", "идея", "планирование"} {
-			require.Contains(t, seeded, name)
-		}
+		require.ErrorIs(t, err, entity.ErrFileTopicProjectRetired)
+		var kind string
+		require.NoError(t, testDB.QueryRowContext(ctx, `SELECT kind FROM file_topic WHERE id = ?`, topic).Scan(&kind))
+		require.Equal(t, "plain", kind, "the refusal leaves the topic as it was")
+		require.Empty(t, rolesOf(t, topic), "and seeds nothing")
 
-		// Затравка НЕ ДОБИРАЕТ недостающее: словарь правит человек, и «удалил лишнюю роль, а она
-		// вернулась после сохранения дат» читается как потеря правки.
-		idea := rolesOf(t, topic)["идея"]
+		// An existing project: its dates stay editable and the edit seeds nothing.
+		project := insertProjectTopicFixture(ctx, t, s, "test-rp-existing")
+		idea := rolesOf(t, project)["идея"]
 		require.NotZero(t, idea)
 		_, err = testDB.ExecContext(ctx, `DELETE FROM file_role WHERE id = ?`, idea)
 		require.NoError(t, err)
 		_, err = s.Files().UpdateTopicMeta(admin, entity.FileTopicMetaUpdate{
-			TopicId:  topic,
+			TopicId:  project,
 			Kind:     entity.FileTopicKindProject,
 			StartsAt: sql.NullTime{Time: time.Date(2026, 9, 12, 0, 0, 0, 0, time.UTC), Valid: true},
 		})
 		require.NoError(t, err)
-		require.Len(t, rolesOf(t, topic), 3,
-			"правка дат уже-проекта не имеет права восстанавливать удалённое человеком")
+		require.Len(t, rolesOf(t, project), 3, "editing an existing project never restores a deleted role")
 
-		// Понижение словарь НЕ трогает (роли снимаются со СТРОК СВЯЗИ, строки словаря остаются
-		// спать), поэтому обратное повышение находит выстраданный набор и не кладёт поверх него
-		// четыре чужих слова. Мутант «снять zero-guard» краснеет ровно здесь.
+		// Demoting still works; promoting back is refused.
 		_, err = s.Files().UpdateTopicMeta(admin, entity.FileTopicMetaUpdate{
-			TopicId: topic, Kind: entity.FileTopicKindPlain,
-		})
-		require.NoError(t, err)
-		require.Len(t, rolesOf(t, topic), 3, "понижение снимает разметку файлов, а не словарь проекта")
-
-		_, err = s.Files().UpdateTopicMeta(admin, entity.FileTopicMetaUpdate{
-			TopicId: topic, Kind: entity.FileTopicKindProject,
-		})
-		require.NoError(t, err)
-		require.Len(t, rolesOf(t, topic), 3,
-			"повторное повышение обязано найти спящий словарь и НЕ сеять поверх него")
-
-		// ПУСТОЙ СЛОВАРЬ У УЖЕ-ПРОЕКТА — И ЗАТРАВКА ВСЁ РАВНО МОЛЧИТ. Это единственное место, где
-		// видно, что сеется ПЕРЕХОД, а не итоговый тип: пока в словаре хоть что-то есть, обе
-		// формулировки ведут себя одинаково, и zero-guard маскирует разницу. Мутант «сеять по
-		// итоговому типу» краснеет ровно здесь и больше нигде.
-		_, err = testDB.ExecContext(ctx, `DELETE FROM file_role WHERE project_topic_id = ?`, topic)
-		require.NoError(t, err)
-		_, err = s.Files().UpdateTopicMeta(admin, entity.FileTopicMetaUpdate{
-			TopicId:  topic,
-			Kind:     entity.FileTopicKindProject,
-			StartsAt: sql.NullTime{Time: time.Date(2026, 9, 13, 0, 0, 0, 0, time.UTC), Valid: true},
-		})
-		require.NoError(t, err)
-		require.Empty(t, rolesOf(t, topic),
-			"правка уже-проекта — не переход: словарь, вычищенный человеком, обязан остаться пустым")
-
-		// А вот ПЕРЕХОД на пустом словаре сеет заново, и это названный краевой случай: владелец,
-		// удаливший все роли и прогнавший понижение-повышение, получит стандартные четыре.
-		_, err = s.Files().UpdateTopicMeta(admin, entity.FileTopicMetaUpdate{
-			TopicId: topic, Kind: entity.FileTopicKindPlain,
+			TopicId: project, Kind: entity.FileTopicKindPlain,
 		})
 		require.NoError(t, err)
 		_, err = s.Files().UpdateTopicMeta(admin, entity.FileTopicMetaUpdate{
-			TopicId: topic, Kind: entity.FileTopicKindProject,
+			TopicId: project, Kind: entity.FileTopicKindProject,
 		})
-		require.NoError(t, err)
-		require.Len(t, rolesOf(t, topic), 4,
-			"переход plain → project на пустом словаре сеет: раздел, открывшийся пустым, заставляет придумывать структуру на месте")
+		require.ErrorIs(t, err, entity.ErrFileTopicProjectRetired)
 	})
 
 	t.Run("роль чужого проекта отвергается ФРАЗОЙ, а не отказом ключа", func(t *testing.T) {

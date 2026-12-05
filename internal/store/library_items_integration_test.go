@@ -28,6 +28,7 @@ type libFixture struct {
 	created time.Time
 	size    int64
 	kind    entity.LibraryKind
+	ftype   entity.LibraryFileType
 	ct      string // files only
 	folder  int
 	used    bool
@@ -208,6 +209,7 @@ func TestLibraryItems(t *testing.T) {
 		{name: "", kind: entity.LibraryKindImage, w: 1000, h: 1000, created: t0.Add(time.Hour), folder: fRoot},
 		{name: "charlie.svg", kind: entity.LibraryKindVector, w: 1447, h: 1080, size: 300, created: jan, folder: fRoot, used: true},
 		{name: "delta.webp", kind: entity.LibraryKindImage, w: 1080, h: 1350, size: 700, created: t0.Add(2 * time.Hour), folder: fSub, used: true},
+		{name: "kilo.glb", kind: entity.LibraryKindModel, w: 800, h: 800, size: 650, created: t0.Add(7 * time.Hour), folder: fSub},
 	}
 	files := []libFixture{
 		{name: "alpha.pdf", ct: "application/pdf", size: 500, created: t0.Add(time.Hour), folder: fRoot},
@@ -217,12 +219,24 @@ func TestLibraryItems(t *testing.T) {
 		{name: "hotel.svg", ct: "IMAGE/SVG+XML; charset=utf-8", size: 200, created: t0.Add(5 * time.Hour), folder: fSub},
 		{name: "india.dxf", ct: "image/vnd.dxf", size: 50, created: t0.Add(5 * time.Hour), folder: fSub, used: true},
 		{name: "juliet.mp4", ct: "video/mp4", size: 60, created: t0.Add(6 * time.Hour), folder: fSub},
+		{name: "lima.md", ct: "text/markdown", size: 61, created: t0.Add(8 * time.Hour), folder: fSub},
+		{name: "mike.MD", ct: "text/plain", size: 62, created: t0.Add(9 * time.Hour), folder: fSub},
+		{name: "november.txt", ct: "text/plain", size: 63, created: t0.Add(10 * time.Hour), folder: fSub},
+		{name: "oscar.xlsx", ct: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", size: 64, created: t0.Add(11 * time.Hour), folder: fSub},
+		{name: "papa.csv", ct: "application/octet-stream", size: 65, created: t0.Add(12 * time.Hour), folder: fSub},
+		{name: "quebec.zip", ct: "application/x-zip-compressed", size: 66, created: t0.Add(13 * time.Hour), folder: fSub},
+		{name: "romeo.DXF", ct: "", size: 67, created: t0.Add(14 * time.Hour), folder: fSub},
+		{name: "sierra.html", ct: "text/html", size: 68, created: t0.Add(15 * time.Hour), folder: fSub},
+		{name: "tango", ct: "application/octet-stream", size: 69, created: t0.Add(16 * time.Hour), folder: fSub},
+		{name: "uniform.pdf", ct: "application/octet-stream", size: 70, created: t0.Add(17 * time.Hour), folder: fSub},
 	}
 	for i := range media {
+		media[i].ftype = entity.MediaFileTypeOf(media[i].kind)
 		insertLibMediaFixture(ctx, t, &media[i])
 	}
 	for i := range files {
 		files[i].kind = entity.FileKindOf(files[i].ct)
+		files[i].ftype = entity.FileTypeOf(files[i].ct, files[i].name)
 		insertLibFileFixture(ctx, t, &files[i], aliceID, alice)
 	}
 	all := append(slices.Clone(media), files...)
@@ -445,6 +459,89 @@ func TestLibraryItems(t *testing.T) {
 			f.Kinds = []entity.LibraryKind{k}
 			check(t, "file kind "+k.String(), f, func(x libFixture) bool { return x.src == 2 && x.kind == k })
 		}
+	})
+
+	t.Run("file types in SQL match entity.FileTypeOf and MediaFileTypeOf", func(t *testing.T) { // TestLibraryFileTypeMatchesGo
+		for _, ft := range entity.LibraryFileTypes {
+			f := scope
+			f.Types = []entity.LibraryFileType{ft}
+			check(t, "type "+ft.String(), f, func(x libFixture) bool { return x.ftype == ft })
+		}
+	})
+
+	t.Run("types filter: OR inside, AND with kinds and other axes", func(t *testing.T) {
+		f := scope
+		f.Types = []entity.LibraryFileType{entity.LibraryFileTypeNote, entity.LibraryFileTypeTable}
+		check(t, "note or table", f, func(x libFixture) bool {
+			return x.ftype == entity.LibraryFileTypeNote || x.ftype == entity.LibraryFileTypeTable
+		})
+		f = scope
+		f.Types = []entity.LibraryFileType{entity.LibraryFileTypeImage, entity.LibraryFileTypeOther}
+		f.Kinds = []entity.LibraryKind{entity.LibraryKindVector, entity.LibraryKindModel}
+		check(t, "types AND kinds", f, func(x libFixture) bool {
+			return (x.ftype == entity.LibraryFileTypeImage || x.ftype == entity.LibraryFileTypeOther) &&
+				(x.kind == entity.LibraryKindVector || x.kind == entity.LibraryKindModel)
+		})
+		f = scope
+		f.Types = []entity.LibraryFileType{entity.LibraryFileTypeImage}
+		f.Usage = entity.LibraryUsageUsed
+		check(t, "used images", f, func(x libFixture) bool { return x.ftype == entity.LibraryFileTypeImage && x.used })
+		f = scope
+		f.Types = []entity.LibraryFileType{entity.LibraryFileTypePdf}
+		f.Accept = entity.LibraryAcceptVisual
+		rows, n, err := lib.ListItems(ctx, both, f, entity.LibrarySortNew, 10, 0)
+		require.NoError(t, err)
+		assert.Empty(t, rows, "a picture picker has no pdf")
+		assert.Zero(t, n)
+	})
+
+	t.Run("types facet: filter minus its own axis", func(t *testing.T) {
+		want := func(keep func(libFixture) bool) map[entity.LibraryFileType]int {
+			out := map[entity.LibraryFileType]int{}
+			for _, x := range libWhere(all, keep) {
+				out[x.ftype]++
+			}
+			return out
+		}
+		got := func(f entity.LibraryItemFilter) (map[entity.LibraryFileType]int, *entity.LibraryFacets) {
+			fc, err := lib.Facets(ctx, both, f)
+			require.NoError(t, err)
+			out := map[entity.LibraryFileType]int{}
+			prev := -1
+			for _, c := range fc.Types {
+				require.Positive(t, c.Count, "zero counts are left out")
+				idx := slices.Index(entity.LibraryFileTypes, c.Type)
+				require.Greater(t, idx, prev, "types come in LibraryFileTypes order")
+				prev = idx
+				out[c.Type] = c.Count
+			}
+			return out, fc
+		}
+		g, _ := got(scope)
+		assert.Equal(t, want(func(libFixture) bool { return true }), g)
+
+		// Its own axis is ignored, the others narrow it; the kinds facet narrows by types.
+		f := scope
+		f.Types = []entity.LibraryFileType{entity.LibraryFileTypeNote}
+		f.Usage = entity.LibraryUsageFree
+		g, fc := got(f)
+		assert.Equal(t, want(func(x libFixture) bool { return !x.used }), g)
+		notes := libWhere(all, func(x libFixture) bool { return x.ftype == entity.LibraryFileTypeNote && !x.used })
+		assert.Equal(t, len(notes), fc.Total)
+		gotKinds := map[entity.LibraryKind]int{}
+		for _, k := range fc.Kinds {
+			gotKinds[k.Kind] = k.Count
+		}
+		wantKinds := map[entity.LibraryKind]int{}
+		for _, x := range notes {
+			wantKinds[x.kind]++
+		}
+		assert.Equal(t, wantKinds, gotKinds)
+
+		f = scope
+		f.Kinds = []entity.LibraryKind{entity.LibraryKindDocument}
+		g, _ = got(f)
+		assert.Equal(t, want(func(x libFixture) bool { return x.kind == entity.LibraryKindDocument }), g)
 	})
 
 	t.Run("facets", func(t *testing.T) {

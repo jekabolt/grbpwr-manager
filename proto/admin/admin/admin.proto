@@ -16330,6 +16330,23 @@ enum LibraryKind {
   LIBRARY_KIND_DOCUMENT = 5;
 }
 
+// LibraryFileType is the file-type axis of the library filter (the toolbar's «type» group). Media:
+// image and vector = IMAGE, video = VIDEO, model = OTHER. Files by content type, the file name's
+// extension deciding when the content type is generic (empty, application/octet-stream, text/plain):
+// dxf = DXF, pdf = PDF, markdown = NOTE, xlsx/xls/csv/ods/numbers = TABLE, zip/rar/7z/gzip/tar =
+// ARCHIVE, image/* (svg too) = IMAGE, video/* = VIDEO, the rest = OTHER. Additive to LibraryKind.
+enum LibraryFileType {
+  LIBRARY_FILE_TYPE_UNSPECIFIED = 0;
+  LIBRARY_FILE_TYPE_IMAGE = 1;
+  LIBRARY_FILE_TYPE_VIDEO = 2;
+  LIBRARY_FILE_TYPE_PDF = 3;
+  LIBRARY_FILE_TYPE_NOTE = 4;
+  LIBRARY_FILE_TYPE_TABLE = 5;
+  LIBRARY_FILE_TYPE_ARCHIVE = 6;
+  LIBRARY_FILE_TYPE_DXF = 7;
+  LIBRARY_FILE_TYPE_OTHER = 8;
+}
+
 enum LibraryAccept {
   LIBRARY_ACCEPT_UNSPECIFIED = 0; // = ANY
   LIBRARY_ACCEPT_ANY = 1;
@@ -16380,6 +16397,7 @@ message LibraryItemFilter {
   LibraryUsage usage = 13;
   repeated string ratios = 14; // "4:5" reduced named ratios or "other"; => files dropped
   LibraryAccess access = 15; // PRIVATE: files without a public twin; PUBLIC: media; ANDed with sources
+  repeated LibraryFileType types = 16; // empty = all; OR within, AND with kinds and the rest
 }
 
 message LibraryItem {
@@ -16397,6 +16415,7 @@ message LibraryItem {
   LibraryFile file = 12; // set iff source = FILE (presigned via libraryFilesToPb)
   int32 width = 13; // media thumbnail dims; file 0
   int32 height = 14;
+  LibraryFileType type = 15;
 }
 
 message ListLibraryItemsRequest {
@@ -16414,6 +16433,11 @@ message ListLibraryItemsResponse {
 
 message LibraryKindCount {
   LibraryKind kind = 1;
+  int32 count = 2;
+}
+
+message LibraryFileTypeCount {
+  LibraryFileType type = 1;
   int32 count = 2;
 }
 
@@ -16435,6 +16459,7 @@ message GetLibraryFacetsResponse {
   int32 total = 6;
   int32 access_private = 7; // filter minus `access`: files without a public twin
   int32 access_public = 8; // filter minus `access`: media
+  repeated LibraryFileTypeCount types = 9; // filter minus `types`; zero counts left out
 }
 
 message LibraryFolder {

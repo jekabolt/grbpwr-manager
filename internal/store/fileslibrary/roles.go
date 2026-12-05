@@ -414,6 +414,11 @@ func (s *Store) UpdateTopicMeta(ctx context.Context, m entity.FileTopicMetaUpdat
 		if err != nil {
 			return err // sql.ErrNoRows нетронутым
 		}
+		// Projects are retired (they become tags): a topic that is not a project already never
+		// becomes one. An existing project keeps working, its dates and archive stay editable.
+		if prev.Kind != entity.FileTopicKindProject && m.Kind == entity.FileTopicKindProject {
+			return entity.ErrFileTopicProjectRetired
+		}
 		if m.Kind == entity.FileTopicKindPlain {
 			countParams := map[string]any{"id": m.TopicId}
 			visible, err := storeutil.QueryCountNamed(ctx, rep.DB(), `
