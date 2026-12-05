@@ -47,6 +47,7 @@ jobs:
         uses: bufbuild/buf-setup-action@v1
         with:
           version: 1.28.0
+          github_token: ${{ github.token }}
 
       - name: Verify format, build, lint, breaking and mirror parity
         run: make check-proto-contracts PROTO_MIRROR_DIR="$GITHUB_WORKSPACE/proto-mirror"
