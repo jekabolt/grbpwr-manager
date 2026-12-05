@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"testing"
+	"time"
 
 	authsrv "github.com/jekabolt/grbpwr-manager/internal/apisrv/auth"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
@@ -292,4 +293,45 @@ func TestPhotoTopicLinksFollowMergeAndDeletes(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, mediaTopics(t, raw, m1))
 	require.Equal(t, []int{dst}, mediaTopics(t, raw, m2))
+}
+
+// Tags list newest interaction first: a label write, a filter pick, a folder relabel and a rename
+// each move the tag to the top; never-used tags follow.
+func TestTopicsListMostRecentlyUsedFirst(t *testing.T) {
+	rep, raw := libraryDB(t)
+	lib, j, ctx := rep.Library(), newJanitor(t, raw), superCtx()
+	a, b, c := insertTopic(t, raw, false), insertTopic(t, raw, false), insertTopic(t, raw, false)
+	m := insertMedia(t, raw)
+	d := mustCreate(t, lib, j, 0, "recent "+tag())
+	first := func() int {
+		t.Helper()
+		topics, _, _, err := rep.Files().ListTopics(ctx, false)
+		require.NoError(t, err)
+		for _, tp := range topics {
+			if tp.Id == a || tp.Id == b || tp.Id == c {
+				return tp.Id
+			}
+		}
+		t.Fatal("test topics not listed")
+		return 0
+	}
+	step := func() { time.Sleep(5 * time.Millisecond) }
+
+	_, err := lib.LabelItems(ctx, entity.LibraryLabelChange{MediaIds: []int{m}, AddTopicIds: []int{b}})
+	require.NoError(t, err)
+	require.Equal(t, b, first(), "added to a photo")
+	step()
+	require.NoError(t, lib.TouchTopics(ctx, []int{a}))
+	require.Equal(t, a, first(), "picked as a filter")
+	step()
+	_, err = lib.SetFolderLabels(ctx, d.Id, "", []int{c})
+	require.NoError(t, err)
+	require.Equal(t, c, first(), "set on a folder")
+	step()
+	_, err = lib.LabelItems(ctx, entity.LibraryLabelChange{MediaIds: []int{m}, RemoveTopicIds: []int{b}})
+	require.NoError(t, err)
+	require.Equal(t, b, first(), "removed from a photo")
+	step()
+	require.NoError(t, rep.Files().RenameTopic(ctx, a, "renamed-"+tag(), ""))
+	require.Equal(t, a, first(), "renamed")
 }
