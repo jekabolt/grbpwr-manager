@@ -411,6 +411,13 @@ func MediaRefRegistryTargets() []string {
 	return out
 }
 
+// MediaRefNotUsage lists the "table.column" foreign keys into media(id) that are labels, not usage:
+// they go with the photo by ON DELETE CASCADE and never make it "in use" (a tagged photo is still
+// free to delete). The same integration test accepts them in place of a registry row.
+func MediaRefNotUsage() []string {
+	return []string{"library_media_topic.media_id"}
+}
+
 // mediaUsageQuery is the whole registry as a single UNION ALL, built once at init.
 //
 // One statement, not one per table: the library asks about a page of ~50 tiles at a time, and

@@ -171,6 +171,13 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed", http.StatusInternalServerError)
 		return
 	}
+	s.WriteSnapshot(w, r, snapshot)
+}
+
+// WriteSnapshot streams snapshot as the ZIP download (headers included). The folder link's
+// «download all» (fileaccess, /api/fd/{token}?zip=1) reuses it with the public snapshot, so both
+// archives share one layout, naming and _missing.txt behaviour.
+func (s *Service) WriteSnapshot(w http.ResponseWriter, r *http.Request, snapshot *entity.LibraryFolderZip) {
 	total, _ := summarize(snapshot)
 	archiveName := SanitizeName(snapshot.Root.Name, fmt.Sprintf("folder-%d", snapshot.Root.Id)) + ".zip"
 	w.Header().Set("Content-Type", "application/zip")

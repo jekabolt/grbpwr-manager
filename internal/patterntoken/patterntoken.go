@@ -72,6 +72,11 @@ const (
 	// 'team' keeps its access row, and a token that only matched the epoch would outlive
 	// the decision to close the file.
 	ScopeFile Scope = 'f'
+	// ScopeFolder marks public library-folder links (/api/fd/{token}, migration 0495): the id
+	// is a LIBRARY FOLDER id (library_folder.id) at the library_folder_public_access epoch.
+	// Same contract as ScopeFile: the epoch says "still the current link", publicity lives in
+	// library_folder.access_level, and the handler reads both.
+	ScopeFolder Scope = 'd'
 )
 
 // valid reports whether s is one of the known scopes. Parse refuses everything else, so an
@@ -80,7 +85,7 @@ const (
 // reject legitimate tokens of a scope that mints fine.
 func (s Scope) valid() bool {
 	switch s {
-	case ScopeInternal, ScopePrint, ScopeCard, ScopeRunPack, ScopeFile:
+	case ScopeInternal, ScopePrint, ScopeCard, ScopeRunPack, ScopeFile, ScopeFolder:
 		return true
 	default:
 		return false

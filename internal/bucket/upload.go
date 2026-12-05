@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	pb_common "github.com/jekabolt/grbpwr-manager/proto/gen/common"
 )
 
@@ -40,6 +41,37 @@ func (b *Bucket) UploadContentImage(ctx context.Context, rawB64Image, folder, im
 		return nil, fmt.Errorf("failed to decode base64 image: %v", err)
 	}
 	return b.uploadContentImageRaw(ctx, raw, declaredCT, folder, imageName)
+}
+
+// replaceTargetKey carries the media row a ReplaceContentImage call writes into, from the public
+// entry point down to recordMedia. A context value rather than a parameter: the pipeline forks into
+// three paths (WebP re-encode, animated GIF, verbatim) and every one of them ends in recordMedia, so
+// the target rides along instead of being threaded through each signature. Only ReplaceContentImage
+// sets it; the key is unexported.
+type replaceTargetKey struct{}
+
+// ReplaceContentImage is UploadContentImage into an EXISTING media row (a rotated photo): the same
+// decode, ceilings and variants under fresh object keys — never the old keys, the CDN keeps serving
+// what it cached for them — and then the row's picture columns are rewritten in place. The old
+// objects stay where they are. A missing row wraps entity.ErrMediaNotFound and the objects just
+// uploaded are removed (the same cleanup a failed insert gets).
+func (b *Bucket) ReplaceContentImage(ctx context.Context, mediaID int, rawB64Image, folder, imageName string) (*pb_common.MediaFull, error) {
+	if mediaID <= 0 {
+		return nil, fmt.Errorf("media id must be positive, got %d", mediaID)
+	}
+	return b.UploadContentImage(context.WithValue(ctx, replaceTargetKey{}, mediaID), rawB64Image, folder, imageName)
+}
+
+// recordMedia is the last step of every raster path: a new row, or — under ReplaceContentImage —
+// the target row rewritten. It answers the row's id either way.
+func (b *Bucket) recordMedia(ctx context.Context, m *entity.MediaItem) (int, error) {
+	if id, ok := ctx.Value(replaceTargetKey{}).(int); ok && id > 0 {
+		if err := b.ms.ReplaceMediaPicture(ctx, id, m); err != nil {
+			return 0, err
+		}
+		return id, nil
+	}
+	return b.ms.AddMedia(ctx, m)
 }
 
 // UploadContentImageBytes is UploadContentImage for bytes that never had a base64 envelope (a direct

@@ -229,5 +229,16 @@ func (s *Server) ListSharedLibraryFiles(ctx context.Context, req *pb_admin.ListS
 		out = append(out, dto.ConvertEntitySharedLibraryFileToPb(rows[i], pbFile,
 			s.linkURL(ctx, rows[i].File.AccessLevel, rows[i].Link)))
 	}
-	return &pb_admin.ListSharedLibraryFilesResponse{Files: out, Total: int32(total)}, nil
+	resp := &pb_admin.ListSharedLibraryFilesResponse{Files: out, Total: int32(total)}
+	// Shared folders ride the first page (level "" or link; a folder is never `people`). They are
+	// not in total: total pages the files.
+	if filter.Offset == 0 && (filter.Level == "" || filter.Level == entity.LibraryFileAccessLink) {
+		folders, err := s.sharedLibraryFoldersPb(ctx)
+		if err != nil {
+			slog.Default().ErrorContext(ctx, "can't list shared library folders", slog.String("err", err.Error()))
+			return nil, status.Error(codes.Internal, "can't list shared files")
+		}
+		resp.Folders = folders
+	}
+	return resp, nil
 }

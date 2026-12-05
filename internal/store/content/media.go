@@ -129,6 +129,51 @@ func (s *Store) SetMediaPixelPreview(ctx context.Context, id int, preview string
 	return n > 0, nil
 }
 
+// replaceMediaPictureQuery puts a new picture into an existing row (ReplaceMediaPicture: a rotated
+// photo). Everything that says WHERE the row lives and WHAT it is called — id, created_at, folder,
+// file name, uploader, colour, topics — stays. Only the picture columns move.
+//
+// lib_source_sha256 is assigned FIRST, on purpose: MySQL evaluates single-table SET assignments left
+// to right, so here content_hash is still the OLD hash. A library file that is this photo's twin by
+// content hash (fileHasMediaTwinSQL) would otherwise stop matching the moment the hash changes and
+// come back into the grid as a second tile with the old picture; pinning the old hash as the
+// source sha keeps it the one item it was. A row that already has a source sha keeps it.
+const replaceMediaPictureQuery = `UPDATE media SET
+		lib_source_sha256 = COALESCE(lib_source_sha256, content_hash),
+		full_size = :fullSize, full_size_width = :fullSizeWidth, full_size_height = :fullSizeHeight,
+		compressed = :compressed, compressed_width = :compressedWidth, compressed_height = :compressedHeight,
+		thumbnail = :thumbnail, thumbnail_width = :thumbnailWidth, thumbnail_height = :thumbnailHeight,
+		blur_hash = :blurHash, content_hash = :contentHash, pixel_preview = :pixelPreview
+	WHERE id = :id`
+
+// ReplaceMediaPicture rewrites the picture columns of row id with media. A missing row is
+// entity.ErrMediaNotFound (in teams mode another team's id is missing too: each team has its own
+// database).
+func (s *Store) ReplaceMediaPicture(ctx context.Context, id int, media *entity.MediaItem) error {
+	n, err := storeutil.ExecNamedRows(ctx, s.DB, replaceMediaPictureQuery, map[string]any{
+		"id":               id,
+		"fullSize":         media.FullSizeMediaURL,
+		"fullSizeWidth":    media.FullSizeWidth,
+		"fullSizeHeight":   media.FullSizeHeight,
+		"compressed":       media.CompressedMediaURL,
+		"compressedWidth":  media.CompressedWidth,
+		"compressedHeight": media.CompressedHeight,
+		"thumbnail":        media.ThumbnailMediaURL,
+		"thumbnailWidth":   media.ThumbnailWidth,
+		"thumbnailHeight":  media.ThumbnailHeight,
+		"blurHash":         media.BlurHash,
+		"contentHash":      normalizedContentHash(media.ContentHash),
+		"pixelPreview":     nullIfBlank(media.PixelPreview),
+	})
+	if err != nil {
+		return fmt.Errorf("failed to replace media picture: %w", err)
+	}
+	if n == 0 {
+		return entity.ErrMediaNotFound
+	}
+	return nil
+}
+
 const findMediaByContentHashQuery = `SELECT * FROM media WHERE content_hash = :hash LIMIT 1`
 
 // AddMedia adds a new media item to the database.

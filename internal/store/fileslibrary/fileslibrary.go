@@ -554,8 +554,8 @@ func (s *Store) ListTopics(ctx context.Context, includeArchived bool) ([]entity.
 	if includeArchived {
 		archived = "1 = 1"
 	}
-	// Ordering by usage, not alphabetically: dead topics sink on their own, and a
-	// list of sixty becomes the eight that are actually in use.
+	// Ordering by the latest interaction with the tag by anyone in the team (file_topic.last_used_at,
+	// 0494): the tag someone just used is first; never used, by name.
 	topicParams := map[string]any{}
 	topics, err := storeutil.QueryListNamed[entity.FileTopicWithCount](ctx, s.DB, `
 		SELECT ft.*, COUNT(lf.id) AS files_count
@@ -564,7 +564,7 @@ func (s *Store) ListTopics(ctx context.Context, includeArchived bool) ([]entity.
 		LEFT JOIN library_file lf ON lf.id = lft.file_id AND `+v.Where("lf", topicParams)+`
 		WHERE `+archived+`
 		GROUP BY ft.id
-		ORDER BY files_count DESC, ft.name ASC`, topicParams)
+		ORDER BY ft.last_used_at IS NULL, ft.last_used_at DESC, ft.name ASC`, topicParams)
 	if err != nil {
 		return nil, 0, 0, fmt.Errorf("failed to list file topics: %w", err)
 	}
@@ -616,7 +616,7 @@ func (s *Store) RenameTopic(ctx context.Context, id int, name, description strin
 		return sql.ErrNoRows
 	}
 	if err := storeutil.ExecNamed(ctx, s.DB,
-		`UPDATE file_topic SET name = :name, description = :description WHERE id = :id`,
+		`UPDATE file_topic SET name = :name, description = :description, last_used_at = CURRENT_TIMESTAMP(3) WHERE id = :id`,
 		map[string]any{"id": id, "name": name, "description": nullString(description)}); err != nil {
 		return fmt.Errorf("can't rename file topic: %w", err)
 	}
@@ -862,6 +862,19 @@ func (s *Store) MergeTopics(ctx context.Context, sourceID, targetID int) (int, e
 			map[string]any{"source": sourceID, "target": targetID}); err != nil {
 			return fmt.Errorf("failed to move project task links: %w", err)
 		}
+		// Photo labels (0493) move too: library_media_topic.topic_id cascades, so the DELETE of
+		// the source below would silently strip the merged label from every photo. A photo that
+		// already carries the target keeps one link (INSERT IGNORE). Not counted in moved: that
+		// number is files, as the rail.
+		if err := storeutil.ExecNamed(ctx, rep.DB(), `
+			INSERT IGNORE INTO library_media_topic (media_id, topic_id)
+			SELECT lmt.media_id, :target FROM library_media_topic lmt WHERE lmt.topic_id = :source`,
+			map[string]any{"source": sourceID, "target": targetID}); err != nil {
+			return fmt.Errorf("failed to move photo topic links: %w", err)
+		}
+		if err := TouchTopics(ctx, rep.DB(), []int{targetID}); err != nil {
+			return err
+		}
 		// Связи источника снимаем ДО удаления самой темы: внешний ключ на тему
 		// стоит без каскада (RESTRICT), иначе DELETE упал бы о собственные связи.
 		if err := storeutil.ExecNamed(ctx, rep.DB(),
@@ -960,6 +973,9 @@ func (s *Store) AssignTopics(ctx context.Context, fileIDs, topicIDs []int, newTo
 		for id := range ids {
 			list = append(list, id)
 		}
+		if err := TouchTopics(ctx, rep.DB(), list); err != nil {
+			return err
+		}
 		// Кросс-джойн двух наборов id вместо перечисления пар в VALUES: файл,
 		// удалённый между загрузкой сетки и нажатием кнопки, просто не даёт строк,
 		// и вся пачка не падает из-за одного исчезнувшего файла.
@@ -1057,6 +1073,9 @@ func insertTopicLinks(ctx context.Context, db dependency.DB, fileID int, ids []i
 	if len(ids) == 0 {
 		return nil
 	}
+	if err := TouchTopics(ctx, db, ids); err != nil {
+		return err
+	}
 	rows := make([]map[string]any, 0, len(ids))
 	for _, id := range ids {
 		rows = append(rows, map[string]any{"file_id": fileID, "topic_id": id})
@@ -1117,6 +1136,9 @@ func syncTopics(ctx context.Context, db dependency.DB, fileID int, topicIDs []in
 		}
 	}
 	if len(remove) > 0 {
+		if err := TouchTopics(ctx, db, remove); err != nil {
+			return err
+		}
 		if err := storeutil.ExecNamed(ctx, db,
 			`DELETE FROM library_file_topic WHERE file_id = :id AND topic_id IN (:removed)`,
 			map[string]any{"id": fileID, "removed": remove}); err != nil {
@@ -1133,8 +1155,8 @@ func syncTopics(ctx context.Context, db dependency.DB, fileID int, topicIDs []in
 // dying on 1062.
 func upsertTopic(ctx context.Context, db dependency.DB, name, description string) (int, error) {
 	return storeutil.ExecNamedLastId(ctx, db, `
-		INSERT INTO file_topic (name, description) VALUES (:name, :description)
-		ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)`,
+		INSERT INTO file_topic (name, description, last_used_at) VALUES (:name, :description, CURRENT_TIMESTAMP(3))
+		ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id), last_used_at = CURRENT_TIMESTAMP(3)`,
 		map[string]any{"name": name, "description": nullString(description)})
 }
 
@@ -1142,6 +1164,21 @@ func upsertTopic(ctx context.Context, db dependency.DB, name, description string
 // typed on the fly exactly as the file writes here do. Call it inside the caller's transaction.
 func UpsertTopic(ctx context.Context, db dependency.DB, name string) (int, error) {
 	return upsertTopic(ctx, db, name, "")
+}
+
+// TouchTopics marks the tags as just used (file_topic.last_used_at), so the tag lists put them
+// first. Writers call it inside their transaction BEFORE inserting link rows: the X lock comes first,
+// and the foreign-key S lock of the link insert then never needs an upgrade. Unknown ids are a no-op.
+func TouchTopics(ctx context.Context, db dependency.DB, ids []int) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := storeutil.ExecNamed(ctx, db,
+		`UPDATE file_topic SET last_used_at = CURRENT_TIMESTAMP(3) WHERE id IN (:ids)`,
+		map[string]any{"ids": ids}); err != nil {
+		return fmt.Errorf("failed to touch file topics: %w", err)
+	}
+	return nil
 }
 
 // attachTopics resolves the label set of the given files in one query — AND their

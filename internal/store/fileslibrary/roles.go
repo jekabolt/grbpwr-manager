@@ -341,6 +341,9 @@ func (s *Store) SetFileRoles(ctx context.Context, fileIDs []int, projectTopicID,
 		//
 		// Кросс-джойн по library_file, а не перечисление пар в VALUES: файл, удалённый между
 		// загрузкой сетки и нажатием кнопки, просто не даёт строки, и пачка не падает целиком.
+		if err := TouchTopics(ctx, rep.DB(), []int{projectTopicID}); err != nil {
+			return err
+		}
 		if err := storeutil.ExecNamed(ctx, rep.DB(), `
 			INSERT IGNORE INTO library_file_topic (file_id, topic_id)
 			SELECT lf.id, :topicId FROM library_file lf WHERE lf.id IN (:fileIds)`,

@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jekabolt/grbpwr-manager/internal/bucket"
 	"github.com/jekabolt/grbpwr-manager/internal/dto"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/middleware"
@@ -133,7 +134,16 @@ type Service struct {
 	// пачку со своей командой в ctx, а не прибивает всё к команде №1.
 	statsMu sync.Mutex
 	stats   teamStats
-	stopCh  chan struct{}
+	// folderStats — the same debounced counters for folder links (folder.go), flushed into
+	// library_folder_public_access.
+	folderStats teamStats
+
+	// folders / media serve /api/fd/{token} (folder.go); nil until SetFolders.
+	folders Folders
+	media   bucket.ManagedObjectGetter
+	// zipper streams a folder link's «download all» (?zip=1); nil until SetFolderZip.
+	zipper FolderZipWriter
+	stopCh chan struct{}
 	// flushDone закрывается тикером при выходе; Stop ЖДЁТ его прежде чем досбросить остаток,
 	// иначе сброс по тику продолжал бы писать в базу, которую App.Stop закрывает следом.
 	flushDone chan struct{}
@@ -159,6 +169,7 @@ func New(files Files, presign Presigner, reader Reader, pepper, baseURL string) 
 		tokenLimiter: ratelimit.NewLimiter(perTokenWindow, perTokenMax),
 		ipLimiter:    ratelimit.NewLimiter(perIPWindow, perIPMax),
 		stats:        teamStats{},
+		folderStats:  teamStats{},
 		stopCh:       make(chan struct{}),
 		flushDone:    make(chan struct{}),
 	}
@@ -224,9 +235,14 @@ func (s *Service) flushStats() {
 	s.statsMu.Lock()
 	batches := s.stats
 	s.stats = teamStats{}
+	folderBatches := s.folderStats
+	s.folderStats = teamStats{}
 	s.statsMu.Unlock()
 	for _, b := range batches {
 		s.flushBatch(b)
+	}
+	for _, b := range folderBatches {
+		s.flushFolderBatch(b)
 	}
 }
 
@@ -350,6 +366,16 @@ func (s *Service) ServeFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.serveFileTarget(w, r, row, ip, notFound, func(ctx context.Context) { s.noteAccess(ctx, fileID) })
+}
+
+// serveFileTarget is the part of ServeFile after every check passed: presign and answer (302, or
+// metadata at ?mode=json). The folder link (folder.go) serves its files through the same code, so a
+// file opened from a folder page behaves exactly like the file's own link.
+func (s *Service) serveFileTarget(w http.ResponseWriter, r *http.Request, row *entity.LibraryFileLinkTarget,
+	ip string, notFound func(string), note func(ctx context.Context)) {
+	ctx := r.Context()
+	fileID := row.FileId
 	// INLINE ТОЛЬКО БЕЗОПАСНЫМ ТИПАМ. Всё остальное — включая svg и html — уходит вложением,
 	// сколько бы раз ни просили обратное: presigned url смотрит в origin бакета, и
 	// отрисованный на месте документ исполнил бы скрипты в его контексте. `?dl=1` может
@@ -371,7 +397,7 @@ func (s *Service) ServeFile(w http.ResponseWriter, r *http.Request) {
 	slog.Default().InfoContext(ctx, "library file link access",
 		slog.Int("file_id", fileID), slog.String("ip", ip),
 		slog.String("ua", r.UserAgent()), slog.Bool("dl", download))
-	s.noteAccess(ctx, fileID)
+	note(ctx)
 
 	// Адрес токена стабилен, а то, что за ним, — нет: файл отзывают, переключают уровень и
 	// пересоздают ссылку. Общим кэшам его хранить нельзя.

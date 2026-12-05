@@ -417,12 +417,41 @@ func TestLibraryItems(t *testing.T) {
 		check(t, "uploader", f, func(x libFixture) bool { return x.src == 2 })
 	})
 
-	t.Run("topic drops media", func(t *testing.T) {
+	t.Run("topics: files and photos by their own links, an intersection; projects drop photos", func(t *testing.T) {
 		topic := insertFileTopicFixture(ctx, t, "test-lib-topic")
+		second := insertFileTopicFixture(ctx, t, "test-lib-topic2")
 		linkFileTopicFixture(ctx, t, files[0].id, topic)
+		_, err := lib.LabelItems(ctx, entity.LibraryLabelChange{MediaIds: []int{media[1].id, media[4].id}, AddTopicIds: []int{topic}})
+		require.NoError(t, err)
+		_, err = lib.LabelItems(ctx, entity.LibraryLabelChange{MediaIds: []int{media[4].id}, AddTopicIds: []int{second}})
+		require.NoError(t, err)
+		t.Cleanup(func() { _, _ = testDB.Exec(`DELETE FROM library_media_topic WHERE topic_id IN (?, ?)`, topic, second) })
+
 		f := scope
 		f.TopicIds = []int{topic}
-		check(t, "topic", f, func(x libFixture) bool { return x.src == 2 && x.id == files[0].id })
+		check(t, "topic", f, func(x libFixture) bool {
+			return x.key() == files[0].key() || x.key() == media[1].key() || x.key() == media[4].key()
+		})
+		f.TopicIds = []int{topic, second}
+		check(t, "two topics", f, func(x libFixture) bool { return x.key() == media[4].key() })
+		f = scope
+		f.TopicIds = []int{topic}
+		f.Sources = []entity.LibrarySource{entity.LibrarySourceFile}
+		check(t, "topic, files only", f, func(x libFixture) bool { return x.key() == files[0].key() })
+
+		// The search matches a photo's topic name, as it matches a file's.
+		var name string
+		require.NoError(t, testDB.QueryRowContext(ctx, `SELECT name FROM file_topic WHERE id = ?`, second).Scan(&name))
+		f = scope
+		f.Search = name
+		check(t, "search by topic name", f, func(x libFixture) bool { return x.key() == media[4].key() })
+
+		f = scope
+		f.ProjectTopicId = topic
+		got, _ := list(t, both, f, entity.LibrarySortNew, 50)
+		for _, k := range got {
+			assert.False(t, strings.HasPrefix(k, "1/"), "a project filter keeps photos out: %s", k)
+		}
 	})
 
 	t.Run("used and free agree with GetMediaUsage and the file usage tables", func(t *testing.T) {

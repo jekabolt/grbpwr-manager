@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"testing"
+	"time"
 
 	authsrv "github.com/jekabolt/grbpwr-manager/internal/apisrv/auth"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
@@ -198,4 +199,139 @@ func TestLabelItemsInvisibleFileIsNotFound(t *testing.T) {
 	_, err = lib.LabelItems(ownerCtx, entity.LibraryLabelChange{FileIds: []int{hidden}, SetColor: true, Color: "green"})
 	require.NoError(t, err)
 	require.Equal(t, "green", fileColor(t, raw, hidden).String)
+}
+
+func mediaColor(t *testing.T, raw *sql.DB, id int) sql.NullString {
+	t.Helper()
+	var c sql.NullString
+	require.NoError(t, raw.QueryRow(`SELECT lib_color FROM media WHERE id = ?`, id).Scan(&c))
+	return c
+}
+
+func mediaTopics(t *testing.T, raw *sql.DB, id int) []int {
+	return linkSet(t, raw, "library_media_topic", "media_id", id)
+}
+
+// Photos take the same deltas as files and folders, on their own row, mixed in one call.
+func TestLabelItemsDeltasOnPhotos(t *testing.T) {
+	rep, raw := libraryDB(t)
+	lib, j, ctx := rep.Library(), newJanitor(t, raw), superCtx()
+	a, b := insertTopic(t, raw, false), insertTopic(t, raw, false)
+	m1, m2 := insertMedia(t, raw), insertMedia(t, raw)
+	f, _ := insertFile(t, raw, "image/png", "team", "", 0)
+	d := mustCreate(t, lib, j, 0, "lbl "+tag())
+
+	_, err := lib.LabelItems(ctx, entity.LibraryLabelChange{
+		MediaIds: []int{m1, m2, m1}, FileIds: []int{f}, FolderIds: []int{d.Id},
+		SetColor: true, Color: "red", AddTopicIds: []int{a, b},
+	})
+	require.NoError(t, err)
+	for _, m := range []int{m1, m2} {
+		require.Equal(t, "red", mediaColor(t, raw, m).String)
+		require.Equal(t, []int{a, b}, mediaTopics(t, raw, m))
+	}
+	require.Equal(t, "red", fileColor(t, raw, f).String)
+	require.Equal(t, []int{a, b}, fileTopics(t, raw, f))
+	require.Equal(t, "red", folderColor(t, raw, d.Id).String)
+
+	// Remove touches only the named topic; set_color=false keeps the colour; "" clears it.
+	_, err = lib.LabelItems(ctx, entity.LibraryLabelChange{MediaIds: []int{m1}, RemoveTopicIds: []int{a}})
+	require.NoError(t, err)
+	require.Equal(t, []int{b}, mediaTopics(t, raw, m1))
+	require.Equal(t, []int{a, b}, mediaTopics(t, raw, m2))
+	require.Equal(t, "red", mediaColor(t, raw, m1).String)
+	_, err = lib.LabelItems(ctx, entity.LibraryLabelChange{MediaIds: []int{m2}, SetColor: true})
+	require.NoError(t, err)
+	require.False(t, mediaColor(t, raw, m2).Valid)
+
+	// The read path: colour on the media row (SELECT *), topics by name.
+	got, err := rep.Media().GetMediaByIds(ctx, []int{m1, m2})
+	require.NoError(t, err)
+	require.Equal(t, "red", got[m1].Color.String)
+	require.False(t, got[m2].Color.Valid)
+	topics, err := lib.MediaTopics(ctx, []int{m1, m2, 987654321})
+	require.NoError(t, err)
+	require.Len(t, topics[m1], 1)
+	require.Equal(t, b, topics[m1][0].Id)
+	require.NotEmpty(t, topics[m1][0].Name)
+	require.Len(t, topics[m2], 2)
+	require.NotContains(t, topics, 987654321)
+
+	// A photo that is not in this team's database refuses the whole call.
+	_, err = lib.LabelItems(ctx, entity.LibraryLabelChange{
+		MediaIds: []int{m1, 987654321}, FileIds: []int{f}, SetColor: true, Color: "blue", AddTopicIds: []int{a},
+	})
+	require.ErrorIs(t, err, entity.ErrLibraryLabelMediaNotFound)
+	require.Equal(t, "red", mediaColor(t, raw, m1).String)
+	require.Equal(t, []int{b}, mediaTopics(t, raw, m1))
+	require.Equal(t, "red", fileColor(t, raw, f).String)
+	_, err = lib.LabelItems(ctx, entity.LibraryLabelChange{MediaIds: []int{-1}, SetColor: true})
+	require.ErrorIs(t, err, entity.ErrLibraryLabelMediaNotFound)
+}
+
+// A topic merge moves photo links; deleting the topic or the photo drops them (labels, not usage).
+func TestPhotoTopicLinksFollowMergeAndDeletes(t *testing.T) {
+	rep, raw := libraryDB(t)
+	lib, ctx := rep.Library(), superCtx()
+	src, dst, gone := insertTopic(t, raw, false), insertTopic(t, raw, false), insertTopic(t, raw, false)
+	m1, m2 := insertMedia(t, raw), insertMedia(t, raw)
+	_, err := lib.LabelItems(ctx, entity.LibraryLabelChange{MediaIds: []int{m1, m2}, AddTopicIds: []int{src, gone}})
+	require.NoError(t, err)
+	_, err = lib.LabelItems(ctx, entity.LibraryLabelChange{MediaIds: []int{m2}, AddTopicIds: []int{dst}})
+	require.NoError(t, err)
+
+	_, err = rep.Files().MergeTopics(ctx, src, dst)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []int{dst, gone}, mediaTopics(t, raw, m1))
+	require.ElementsMatch(t, []int{dst, gone}, mediaTopics(t, raw, m2))
+
+	_, err = rep.Files().DeleteTopic(ctx, gone)
+	require.NoError(t, err, "a topic only photos carry is not «in use»")
+	require.Equal(t, []int{dst}, mediaTopics(t, raw, m1))
+
+	_, err = raw.Exec(`DELETE FROM media WHERE id = ?`, m1)
+	require.NoError(t, err)
+	require.Empty(t, mediaTopics(t, raw, m1))
+	require.Equal(t, []int{dst}, mediaTopics(t, raw, m2))
+}
+
+// Tags list newest interaction first: a label write, a filter pick, a folder relabel and a rename
+// each move the tag to the top; never-used tags follow.
+func TestTopicsListMostRecentlyUsedFirst(t *testing.T) {
+	rep, raw := libraryDB(t)
+	lib, j, ctx := rep.Library(), newJanitor(t, raw), superCtx()
+	a, b, c := insertTopic(t, raw, false), insertTopic(t, raw, false), insertTopic(t, raw, false)
+	m := insertMedia(t, raw)
+	d := mustCreate(t, lib, j, 0, "recent "+tag())
+	first := func() int {
+		t.Helper()
+		topics, _, _, err := rep.Files().ListTopics(ctx, false)
+		require.NoError(t, err)
+		for _, tp := range topics {
+			if tp.Id == a || tp.Id == b || tp.Id == c {
+				return tp.Id
+			}
+		}
+		t.Fatal("test topics not listed")
+		return 0
+	}
+	step := func() { time.Sleep(5 * time.Millisecond) }
+
+	_, err := lib.LabelItems(ctx, entity.LibraryLabelChange{MediaIds: []int{m}, AddTopicIds: []int{b}})
+	require.NoError(t, err)
+	require.Equal(t, b, first(), "added to a photo")
+	step()
+	require.NoError(t, lib.TouchTopics(ctx, []int{a}))
+	require.Equal(t, a, first(), "picked as a filter")
+	step()
+	_, err = lib.SetFolderLabels(ctx, d.Id, "", []int{c})
+	require.NoError(t, err)
+	require.Equal(t, c, first(), "set on a folder")
+	step()
+	_, err = lib.LabelItems(ctx, entity.LibraryLabelChange{MediaIds: []int{m}, RemoveTopicIds: []int{b}})
+	require.NoError(t, err)
+	require.Equal(t, b, first(), "removed from a photo")
+	step()
+	require.NoError(t, rep.Files().RenameTopic(ctx, a, "renamed-"+tag(), ""))
+	require.Equal(t, a, first(), "renamed")
 }

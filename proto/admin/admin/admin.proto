@@ -171,6 +171,20 @@ service AdminService {
     };
   }
 
+  // ReplaceMediaPicture puts a new picture into an EXISTING media row (a rotated photo): the same
+  // data URL UploadContentImage takes, the same re-encode into full-size / compressed / thumbnail,
+  // blurhash, pixel preview and content hash — written into the row in place. The id, created_at,
+  // folder, file name, colour and topics stay, so every tech card, fitting, model and product that
+  // points at the id shows the new picture. The objects are new keys (the CDN caches the old ones);
+  // the old objects are left in the bucket. Only a raster image row can be replaced: a video, an
+  // SVG or a model is FailedPrecondition. Unknown id (another team's included) is NotFound.
+  rpc ReplaceMediaPicture(ReplaceMediaPictureRequest) returns (ReplaceMediaPictureResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/content/image/replace"
+      body: "*"
+    };
+  }
+
   // DeleteFromBucket deletes objects specified by their keys.
   rpc DeleteFromBucket(DeleteFromBucketRequest) returns (DeleteFromBucketResponse) {
     option (google.api.http) = {delete: "/api/admin/content"};
@@ -4919,13 +4933,41 @@ service AdminService {
     };
   }
 
-  // LabelLibraryItems puts the same labels on a set of library files and folders in one
-  // transaction, all or nothing: the «⋯» menu of one tile and the select bar's colour / topic for
-  // many. It carries DELTAS, never sets — a bulk action has not seen every item's labels (see
-  // AssignLibraryFileTopics), so add_topic_ids / remove_topic_ids touch only the named topics and
-  // set_color = false leaves every colour alone. Unknown file, folder or topic ids refuse with
-  // InvalidArgument (`file_not_found`, `folder_not_found`, `topic_not_found`); an unknown colour
-  // word with `bad_color`. Media items carry no labels and are not accepted.
+  // FOLDER LINK — a folder shared like a file (folder-share lane). Levels are team | link only:
+  // `people` would hide the folder inside the team, a visibility rule folders do not have. `link`
+  // opens /api/fd/{token}: a public listing of every library file and photo in the folder and its
+  // subfolders, read live (files added later appear, files moved out disappear). Files at level
+  // `people` and tech card pattern mirrors are never listed: sharing a folder does not change a
+  // file's own access. Same epoch model as RotateLibraryFileLink. A folder of another team does not
+  // exist for the caller (NotFound).
+  //
+  // Get needs files:read; Set / Rotate need files:write AND the folder's creator or a super admin.
+  rpc GetLibraryFolderAccess(GetLibraryFolderAccessRequest) returns (GetLibraryFolderAccessResponse) {
+    option (google.api.http) = {get: "/api/admin/library/folders/{id}/access"};
+  }
+
+  rpc SetLibraryFolderAccess(SetLibraryFolderAccessRequest) returns (SetLibraryFolderAccessResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/library/folders/access/set"
+      body: "*"
+    };
+  }
+
+  rpc RotateLibraryFolderLink(RotateLibraryFolderLinkRequest) returns (RotateLibraryFolderLinkResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/library/folders/access/rotate"
+      body: "*"
+    };
+  }
+
+  // LabelLibraryItems puts the same labels on a set of library files, photos (media) and folders
+  // in one transaction, all or nothing: the «⋯» menu of one tile and the select bar's colour /
+  // topic for many. It carries DELTAS, never sets — a bulk action has not seen every item's labels
+  // (see AssignLibraryFileTopics), so add_topic_ids / remove_topic_ids touch only the named topics
+  // and set_color = false leaves every colour alone. Unknown file, media, folder or topic ids
+  // refuse with InvalidArgument (`file_not_found`, `media_not_found`, `folder_not_found`,
+  // `topic_not_found`); an unknown colour word with `bad_color`. media_ids need media write
+  // access, file_ids and new_topics need files write access.
   rpc LabelLibraryItems(LabelLibraryItemsRequest) returns (LabelLibraryItemsResponse) {
     option (google.api.http) = {
       post: "/api/admin/library/items/labels"
@@ -5062,6 +5104,17 @@ message ListObjectsPagedRequest {
 
 message ListObjectsPagedResponse {
   repeated common.MediaFull list = 1;
+}
+
+message ReplaceMediaPictureRequest {
+  int32 media_id = 1;
+  // data:[mediatype];base64,[data] — exactly UploadContentImageRequest.raw_b64_image.
+  string raw_b64_image = 2;
+}
+
+message ReplaceMediaPictureResponse {
+  // The same id with its new urls, sizes, blurhash and content hash.
+  common.MediaFull media = 1;
 }
 
 message DeleteFromBucketRequest {
@@ -8221,6 +8274,9 @@ message ListSharedLibraryFilesRequest {
 message ListSharedLibraryFilesResponse {
   repeated SharedLibraryFile files = 1;
   int32 total = 2;
+  // folders open by link — only on the first page (offset 0) and for level "" or "link"; not in
+  // total. A folder has no `people` level.
+  repeated SharedLibraryFolder folders = 3;
 }
 
 message CreateLibraryNoteRequest {
@@ -16400,9 +16456,9 @@ message LibraryItemFilter {
   int32 folder_id = 4; // 0 = any folder (unless no_folder)
   bool no_folder = 5; // folder IS NULL; with folder_id>0 = InvalidArgument
   bool include_subfolders = 6; // with folder_id: the whole subtree
-  string search = 7; // trimmed; media: name LIKE or exact id; files: existing ListFiles search
+  string search = 7; // trimmed; media: name or topic LIKE, or exact id; files: existing ListFiles search
   int32 project_topic_id = 8; // files only => media branch dropped
-  repeated int32 topic_ids = 9; // files only (intersection, as ListLibraryFiles) => media dropped
+  repeated int32 topic_ids = 9; // intersection, as ListLibraryFiles; media match their own topics
   int32 uploaded_by_id = 10; // admins.id; media rows without uploader never match
   google.protobuf.Timestamp created_from = 11; // [from, to), UTC
   google.protobuf.Timestamp created_to = 12;
@@ -16428,6 +16484,10 @@ message LibraryItem {
   int32 width = 13; // media thumbnail dims; file 0
   int32 height = 14;
   LibraryFileType type = 15;
+  // color and topics are a photo's labels (LabelLibraryItems media_ids), set iff source = MEDIA;
+  // a file carries its own in file.color / file.topics. color uses the LibraryFolder.color words.
+  string color = 16;
+  repeated FileTopic topics = 17;
 }
 
 message ListLibraryItemsRequest {
@@ -16507,6 +16567,8 @@ message LibraryFolder {
   string system_role = 10;
   // tech_card_id is the card a system folder belongs to; 0 = none (user folders, collection folders).
   int32 tech_card_id = 11;
+  // access_level is team | link (see SetLibraryFolderAccess).
+  string access_level = 12;
 }
 
 message ListLibraryFoldersRequest {
@@ -16571,6 +16633,44 @@ message CreateLibraryFolderZipLinkResponse {
   int32 file_count = 4;
 }
 
+message GetLibraryFolderAccessRequest {
+  int32 id = 1; // folder id (path param)
+}
+
+message GetLibraryFolderAccessResponse {
+  // The file's access shape: level team | link, people always empty, link as for a file (url empty
+  // unless the folder is at level `link`).
+  LibraryFileAccess access = 1;
+}
+
+message SetLibraryFolderAccessRequest {
+  int32 folder_id = 1;
+  string level = 2; // team | link; anything else is refused
+  // link_ttl: life of the public link in hours, 24 / 168 / 720, 0 = no expiry. Read only at `link`.
+  int32 link_ttl = 3;
+}
+
+message SetLibraryFolderAccessResponse {
+  LibraryFileAccess access = 1;
+}
+
+message RotateLibraryFolderLinkRequest {
+  int32 folder_id = 1;
+}
+
+message RotateLibraryFolderLinkResponse {
+  LibraryFilePublicLink link = 1; // the NEW link; the old one is already dead
+}
+
+// SharedLibraryFolder is a folder open by link on the shared screen.
+message SharedLibraryFolder {
+  LibraryFolder folder = 1;
+  LibraryFilePublicLink link = 2;
+  string shared_by = 3; // who put the folder on `link` last
+  google.protobuf.Timestamp shared_at = 4;
+  int32 file_count = 5; // what the public page lists right now (subfolders included)
+}
+
 message LabelLibraryItemsRequest {
   repeated int32 file_ids = 1; // library files (LIBRARY_SOURCE_FILE ids)
   repeated int32 folder_ids = 2;
@@ -16581,6 +16681,7 @@ message LabelLibraryItemsRequest {
   // to the existing topic instead of failing.
   repeated string new_topics = 6;
   repeated int32 remove_topic_ids = 7;
+  repeated int32 media_ids = 8; // photos (LIBRARY_SOURCE_MEDIA ids)
 }
 
 message LabelLibraryItemsResponse {

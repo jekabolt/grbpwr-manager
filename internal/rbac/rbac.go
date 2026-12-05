@@ -301,10 +301,13 @@ var methodRequirements = map[string]Requirement{
 	// bucket.UploadContentNonRaster (checkGLB), а не право.
 	"UploadContentModel": wr(SectionContent),
 	"DeleteFromBucket":   wr(SectionContent),
-	"ListObjectsPaged":   rd(SectionContent),
-	"ListMediaMonths":    rd(SectionContent),
-	"ListMediaFacets":    rd(SectionContent),
-	"GetMediaUsage":      rd(SectionContent),
+	// ReplaceMediaPicture rewrites a media row's picture in place (a rotated photo): the same
+	// content:write as the upload it repeats and the delete it stands beside.
+	"ReplaceMediaPicture": wr(SectionContent),
+	"ListObjectsPaged":    rd(SectionContent),
+	"ListMediaMonths":     rd(SectionContent),
+	"ListMediaFacets":     rd(SectionContent),
+	"GetMediaUsage":       rd(SectionContent),
 	// hero
 	"AddHero":                wr(SectionHero),
 	"GetBackgroundHeroColor": rd(SectionHero),
@@ -1123,6 +1126,11 @@ var allowlist = map[string]entity.AccessLevel{
 	"LabelLibraryItems":          entity.AccessWrite,
 	"CreateLibraryFolderZipLink": entity.AccessRead,
 	"MoveLibraryItems":           entity.AccessWrite,
+	// Folder share link (0495): read the level / link with library read, change it with folder write
+	// (the handler gates: requireFolderWrite plus the folder's creator or full access).
+	"GetLibraryFolderAccess":  entity.AccessRead,
+	"SetLibraryFolderAccess":  entity.AccessWrite,
+	"RotateLibraryFolderLink": entity.AccessWrite,
 }
 
 // EncodePermissions formats a permission set as the "section:access" strings

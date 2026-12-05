@@ -168,22 +168,25 @@ type LibraryFolder struct {
 	Color    string        `db:"color"`
 	// SystemRole marks a folder the server keeps for tech card files ("" = an ordinary folder);
 	// TechCardId is its card (0 for user folders and collection folders).
-	SystemRole  string        `db:"system_role"`
-	TechCardId  int           `db:"tech_card_id"`
-	CreatedById sql.NullInt64 `db:"created_by_id"`
-	CreatedAt   time.Time     `db:"created_at"`
-	UpdatedAt   time.Time     `db:"updated_at"`
-	ItemCount   int           `db:"item_count"`
-	ChildCount  int           `db:"child_count"`
-	TopicIds    []int         `db:"-"`
-	Matches     bool          `db:"-"`
+	SystemRole string `db:"system_role"`
+	TechCardId int    `db:"tech_card_id"`
+	// AccessLevel is team | link (0495): `link` opens the folder outside the panel (/api/fd).
+	AccessLevel LibraryFolderAccessLevel `db:"access_level"`
+	CreatedById sql.NullInt64            `db:"created_by_id"`
+	CreatedAt   time.Time                `db:"created_at"`
+	UpdatedAt   time.Time                `db:"updated_at"`
+	ItemCount   int                      `db:"item_count"`
+	ChildCount  int                      `db:"child_count"`
+	TopicIds    []int                    `db:"-"`
+	Matches     bool                     `db:"-"`
 }
 
-// LibraryLabelChange is one LabelLibraryItems call: deltas over a set of files and folders, applied in
-// one transaction. AddTopicIds / NewTopics / RemoveTopicIds touch only the named topics; SetColor=false
-// leaves every colour as it is, SetColor with Color "" clears the mark.
+// LibraryLabelChange is one LabelLibraryItems call: deltas over a set of files, photos (media) and
+// folders, applied in one transaction. AddTopicIds / NewTopics / RemoveTopicIds touch only the named
+// topics; SetColor=false leaves every colour as it is, SetColor with Color "" clears the mark.
 type LibraryLabelChange struct {
 	FileIds        []int
+	MediaIds       []int
 	FolderIds      []int
 	SetColor       bool
 	Color          string
@@ -231,6 +234,9 @@ type MediaLibraryMeta struct {
 	UploadedById sql.NullInt64  `db:"lib_uploaded_by_id"`
 	FolderId     sql.NullInt64  `db:"lib_folder_id"`
 	SourceSha256 sql.NullString `db:"lib_source_sha256"`
+	// Color is the photo's library mark (0493), the LibraryFolder.color words; written only by
+	// LabelLibraryItems, never by SetMediaLibraryMeta.
+	Color sql.NullString `db:"lib_color"`
 }
 
 // LibraryKindCount is one kind and its row count.
@@ -305,6 +311,9 @@ var (
 	// ErrLibraryLabelFileNotFound: a LabelLibraryItems file id that is missing or hidden from the
 	// caller (the two are indistinguishable on purpose).
 	ErrLibraryLabelFileNotFound = errors.New("file_not_found")
+	// ErrLibraryLabelMediaNotFound: a LabelLibraryItems media id that is missing. Media rows are per
+	// team database, so another team's photo is missing here too.
+	ErrLibraryLabelMediaNotFound = errors.New("media_not_found")
 	// ErrLibraryLabelTopicConflict: one topic both added and removed in the same LabelLibraryItems call.
 	ErrLibraryLabelTopicConflict = errors.New("topic_conflict")
 	ErrNotCopyable               = errors.New("not_copyable")

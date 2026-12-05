@@ -787,7 +787,7 @@ type (
 		// entity.ErrLibraryFileInUse naming the holders) and otherwise returns the
 		// S3 keys behind it for best-effort bucket cleanup by the caller.
 		DeleteFile(ctx context.Context, id int) (objectKeys []string, err error)
-		// ListTopics returns topics ordered by usage, plus the two rail badges:
+		// ListTopics returns topics newest interaction first (last_used_at), plus the two rail badges:
 		// files carrying no topic, and the total file count. includeArchived brings
 		// the archived topics back — the topics SCREEN sets it, the canvas rail and
 		// the pickers do not (an archive visible in the pickers is not an archive).
@@ -2034,6 +2034,11 @@ type (
 		GetMediaById(ctx context.Context, id int) (*entity.MediaFull, error)
 		GetMediaByIds(ctx context.Context, ids []int) (map[int]entity.MediaFull, error)
 		DeleteMediaById(ctx context.Context, id int) error
+		// ReplaceMediaPicture writes a new picture (urls, sizes, blurhash, pixel preview, content
+		// hash) into row id in place; id, created_at and every lib_* column stay. A row twinned to
+		// a library file by its old content hash keeps that twin (lib_source_sha256 pins it). No
+		// row = entity.ErrMediaNotFound.
+		ReplaceMediaPicture(ctx context.Context, id int, media *entity.MediaItem) error
 		ListMediaPaged(ctx context.Context, limit, offset int, orderFactor entity.OrderFactor) ([]entity.MediaFull, error)
 		ListMediaMonths(ctx context.Context) ([]entity.MonthCount, error)
 		// ListMediaFacets counts the entire media library by client-visible content type,
@@ -2094,11 +2099,18 @@ type (
 		RenameFolder(ctx context.Context, id int, name string) (*entity.LibraryFolder, error)
 		MoveFolder(ctx context.Context, id, newParentID int) (*entity.LibraryFolder, error)
 		SetFolderLabels(ctx context.Context, id int, color string, topicIDs []int) (*entity.LibraryFolder, error)
-		// LabelItems applies colour and topic deltas to files and folders in one transaction, all or
-		// nothing, and answers the ids NewTopics resolved to (same order). A missing or hidden file is
-		// entity.ErrLibraryLabelFileNotFound, a missing folder entity.ErrFolderNotFound, a missing topic
-		// entity.ErrFolderTopicNotFound, a bad colour word entity.ErrFolderColorInvalid.
+		// LabelItems applies colour and topic deltas to files, photos (media) and folders in one
+		// transaction, all or nothing, and answers the ids NewTopics resolved to (same order). A
+		// missing or hidden file is entity.ErrLibraryLabelFileNotFound, a missing photo
+		// entity.ErrLibraryLabelMediaNotFound, a missing folder entity.ErrFolderNotFound, a missing
+		// topic entity.ErrFolderTopicNotFound, a bad colour word entity.ErrFolderColorInvalid.
 		LabelItems(ctx context.Context, c entity.LibraryLabelChange) ([]int, error)
+		// MediaTopics returns the topics on each photo (library_media_topic), ordered by name; a
+		// photo without topics is absent.
+		MediaTopics(ctx context.Context, ids []int) (map[int][]entity.FileTopic, error)
+		// TouchTopics marks tags as just used (picked as a filter): they move to the top of the tag
+		// lists. Unknown ids are a no-op.
+		TouchTopics(ctx context.Context, ids []int) error
 		// DeleteFolder deletes the folder and releases its contents: items go unfiled, subfolders
 		// move up to its parent (entity.ErrFolderNameTaken on a sibling name clash).
 		DeleteFolder(ctx context.Context, id int) error
@@ -2115,6 +2127,20 @@ type (
 		FileUsedIDs(ctx context.Context, ids []int) (map[int]bool, error)
 		ListFolders(ctx context.Context, b entity.LibraryBranches, f entity.LibraryItemFilter) ([]entity.LibraryFolder, error)
 		GetFolderZip(ctx context.Context, id int, access entity.LibraryFolderZipAccess) (*entity.LibraryFolderZip, error)
+		// Folder share link (0495): level team | link, epoch model of the file link.
+		// GetFolder reads one folder (entity.ErrFolderNotFound when missing).
+		GetFolder(ctx context.Context, id int) (*entity.LibraryFolder, error)
+		GetFolderAccess(ctx context.Context, folderID int) (*entity.LibraryFolderAccess, error)
+		SetFolderAccess(ctx context.Context, folderID int, level entity.LibraryFolderAccessLevel, ttlHours int, actor string) (*entity.LibraryFolderAccess, error)
+		RotateFolderLink(ctx context.Context, folderID int) (*entity.LibraryFolderPublicAccess, error)
+		ListSharedFolders(ctx context.Context) ([]entity.SharedLibraryFolder, error)
+		// The public route's reads: sql.ErrNoRows when the folder / item is not reachable by the link.
+		GetFolderByPublicLink(ctx context.Context, folderID int) (*entity.LibraryFolderLinkTarget, error)
+		ListFolderPublicItems(ctx context.Context, folderID int) ([]entity.LibraryFolderPublicItem, error)
+		GetFolderPublicZip(ctx context.Context, folderID int) (*entity.LibraryFolderZip, error)
+		GetFolderPublicFile(ctx context.Context, folderID, fileID int) (*entity.LibraryFileLinkTarget, error)
+		GetFolderPublicMedia(ctx context.Context, folderID, mediaID int) (*entity.LibraryFolderPublicMedia, error)
+		RecordFolderPublicAccess(ctx context.Context, counts map[int]int64, last map[int]time.Time) error
 	}
 
 	Admin interface {
@@ -2623,6 +2649,11 @@ type (
 
 	FileStore interface {
 		UploadContentImage(ctx context.Context, rawB64Image, folder, imageName string) (*pb_common.MediaFull, error)
+		// ReplaceContentImage runs UploadContentImage's pipeline (new object keys) but writes the
+		// result into media row mediaID instead of a new row (Media.ReplaceMediaPicture). The old
+		// objects stay in the bucket. A missing row wraps entity.ErrMediaNotFound and the new
+		// objects are removed.
+		ReplaceContentImage(ctx context.Context, mediaID int, rawB64Image, folder, imageName string) (*pb_common.MediaFull, error)
 		// UploadContentImageBytes is UploadContentImage for raw bytes (a direct upload's staged
 		// object): same re-encoding pipeline, same ceilings expressed for a decoded payload.
 		UploadContentImageBytes(ctx context.Context, raw []byte, declaredContentType, folder, imageName string) (*pb_common.MediaFull, error)

@@ -62,10 +62,18 @@ func (s *Server) ListLibraryItems(ctx context.Context, req *pb_admin.ListLibrary
 	if err != nil {
 		return nil, err
 	}
-	rows, total, err := s.repo.Library().ListItems(ctx, acc.Branches(), libraryFilterFromPb(req.GetFilter()),
+	filter := libraryFilterFromPb(req.GetFilter())
+	rows, total, err := s.repo.Library().ListItems(ctx, acc.Branches(), filter,
 		librarySortFromPb(req.GetSort()), int(req.GetLimit()), int(req.GetOffset()))
 	if err != nil {
 		return nil, libraryReadError(ctx, "list library items", err)
+	}
+	// A tag picked as a filter is a use of it: it moves to the top of the tag lists. Only the first
+	// page counts, so scrolling does not write. Best effort: the list answers even if this fails.
+	if req.GetOffset() == 0 && len(filter.TopicIds) > 0 {
+		if err := s.repo.Library().TouchTopics(ctx, filter.TopicIds); err != nil {
+			slog.Default().WarnContext(ctx, "can't mark filter tags used", slog.String("err", err.Error()))
+		}
 	}
 	items, err := s.hydrateLibraryItems(ctx, rows)
 	if err != nil {
@@ -125,6 +133,7 @@ func (s *Server) hydrateLibraryItems(ctx context.Context, rows []entity.LibraryI
 
 	media := map[int]entity.MediaFull{}
 	mediaUsage := map[int][]entity.MediaUsageRef{}
+	mediaTopics := map[int][]entity.FileTopic{}
 	usernames := map[int]string{}
 	if len(mediaIDs) > 0 {
 		var err error
@@ -132,6 +141,9 @@ func (s *Server) hydrateLibraryItems(ctx context.Context, rows []entity.LibraryI
 			return nil, err
 		}
 		if mediaUsage, err = s.repo.Media().GetMediaUsage(ctx, mediaIDs); err != nil {
+			return nil, err
+		}
+		if mediaTopics, err = s.repo.Library().MediaTopics(ctx, mediaIDs); err != nil {
 			return nil, err
 		}
 		needNames := false
@@ -184,7 +196,11 @@ func (s *Server) hydrateLibraryItems(ctx context.Context, rows []entity.LibraryI
 			if !ok {
 				continue
 			}
-			out = append(out, libraryMediaItemToPb(&m, len(mediaUsage[r.Id]) > 0, usernames))
+			item := libraryMediaItemToPb(&m, len(mediaUsage[r.Id]) > 0, usernames)
+			for _, t := range mediaTopics[r.Id] {
+				item.Topics = append(item.Topics, dto.ConvertEntityFileTopicToPb(t))
+			}
+			out = append(out, item)
 		case entity.LibrarySourceFile:
 			f, ok := files[r.Id]
 			if !ok {
@@ -232,6 +248,7 @@ func libraryMediaItemToPb(m *entity.MediaFull, inUse bool, usernames map[int]str
 		Media:       dto.ConvertEntityToCommonMedia(m),
 		Width:       int32(m.ThumbnailWidth),
 		Height:      int32(m.ThumbnailHeight),
+		Color:       m.Color.String,
 	}
 	if !m.CreatedAt.IsZero() {
 		item.CreatedAt = timestamppb.New(m.CreatedAt)
