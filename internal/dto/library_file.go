@@ -269,6 +269,7 @@ func ConvertEntityLibraryFileToPb(f *entity.LibraryFile) *pb_admin.LibraryFile {
 		ContentUpdatedAt: nullTimeToPb(f.ContentUpdatedAt),
 		ContentExcerpt:   f.ContentExcerpt,
 		Roles:            roles,
+		Color:            f.Color.String,
 	}
 }
 

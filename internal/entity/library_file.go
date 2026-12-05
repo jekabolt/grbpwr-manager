@@ -138,6 +138,9 @@ type LibraryFile struct {
 	// .md that arrived as an upload, because reading text on the streaming upload
 	// path would complicate the single hot path for a rare case.
 	ContentExcerpt string `db:"content_excerpt"`
+	// Color is the file's optional mark (0491): the same words as LibraryFolder.Color, NULL = none.
+	// Written only through LabelLibraryItems.
+	Color sql.NullString `db:"color"`
 }
 
 // LibraryFileComment is one remark in a file's discussion (0316).
