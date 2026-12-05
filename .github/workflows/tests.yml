@@ -72,7 +72,7 @@ jobs:
       - name: Build and compile tests
         run: |
           go build ./...
-          go test -count=1 -run '^$' ./...
+          go test -count=1 -exec /bin/true ./...  # compile every test binary, run none (store tests need a DB)
 
   tests:
     # Full DB test gate (~13 min): only with the `full-ci` label, a manual run or the nightly run.

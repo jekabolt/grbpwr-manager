@@ -208,10 +208,22 @@ func ManagedObjectKeyFromURL(c *Config, rawURL string) (string, error) {
 	if c.isReadOnlyHost(requestHost) {
 		return "", fmt.Errorf("%w: %q", ErrReadOnlyHost, u.Host)
 	}
-	if requestHost != cdnHost && requestHost != originHost {
-		return "", fmt.Errorf("media url host %q is not a configured bucket host", u.Host)
+	if requestHost == cdnHost || requestHost == originHost {
+		return objectKeyFromURL(rawURL)
 	}
-	return objectKeyFromURL(rawURL)
+	// Path-style origin: `https://<endpoint>/<bucket>/<key>` — what a presigned GET of a private
+	// object looks like (the library hands those out). Ours only when the first segment is our bucket.
+	if endpointHost != "" && requestHost == endpointHost && c.S3BucketName != "" {
+		bucketName, key, ok := strings.Cut(strings.TrimLeft(u.Path, "/"), "/")
+		if ok && strings.EqualFold(bucketName, c.S3BucketName) {
+			key = strings.Trim(key, "/")
+			if key == "" {
+				return "", fmt.Errorf("object url %q carries no key", rawURL)
+			}
+			return key, nil
+		}
+	}
+	return "", fmt.Errorf("media url host %q is not a configured bucket host", u.Host)
 }
 
 // ManagedHosts returns the hosts a stored media/pattern url may legitimately point at:
