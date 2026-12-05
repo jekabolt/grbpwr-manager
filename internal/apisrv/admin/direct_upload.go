@@ -137,25 +137,34 @@ func rpcAllowed(name string) func(authsrv.AdminAuthz) bool {
 	}
 }
 
-var directKinds = map[string]directKind{
-	bucket.DirectUploadLibrary: {
-		feature:   feature.Files,
-		maxBytes:  maxDirectLibraryBytes,
-		forbidden: "files:write is required to upload",
-		allowed:   sectionWriter(rbac.SectionFiles),
-	},
-	bucket.DirectUploadContent: {
-		feature:   feature.Media,
-		maxBytes:  bucket.MaxVerbatimImageBytes,
-		forbidden: "content:write is required to upload an image",
-		allowed:   rpcAllowed("UploadContentImage"),
-	},
-	bucket.DirectUploadArchive: {
-		feature:   feature.TechCards,
-		maxBytes:  techcardarchive.MaxUploadedArchiveBytes,
-		forbidden: "tech_cards:write is required to import a tech card archive",
-		allowed:   sectionWriter(rbac.SectionTechCards),
-	},
+// directKindFor is the policy of one direct-upload kind (a func, not a package map: tools/tenantgate
+// keeps package-level state out of the server).
+func directKindFor(kind string) (directKind, bool) {
+	switch kind {
+	case bucket.DirectUploadLibrary:
+		return directKind{
+			feature:   feature.Files,
+			maxBytes:  maxDirectLibraryBytes,
+			forbidden: "files:write is required to upload",
+			allowed:   sectionWriter(rbac.SectionFiles),
+		}, true
+	case bucket.DirectUploadContent:
+		return directKind{
+			feature:   feature.Media,
+			maxBytes:  bucket.MaxVerbatimImageBytes,
+			forbidden: "content:write is required to upload an image",
+			allowed:   rpcAllowed("UploadContentImage"),
+		}, true
+	case bucket.DirectUploadArchive:
+		return directKind{
+			feature:   feature.TechCards,
+			maxBytes:  techcardarchive.MaxUploadedArchiveBytes,
+			forbidden: "tech_cards:write is required to import a tech card archive",
+			allowed:   sectionWriter(rbac.SectionTechCards),
+		}, true
+	default:
+		return directKind{}, false
+	}
 }
 
 // checkDirectKind is the section check (fail closed) plus the kind's feature: the presign route is
@@ -288,7 +297,7 @@ func (s *Server) DirectUploadPresignHandler() http.Handler {
 		if !decodeDirectJSON(w, r, &req) {
 			return
 		}
-		k, ok := directKinds[req.Kind]
+		k, ok := directKindFor(req.Kind)
 		if !ok {
 			writeUploadError(w, http.StatusBadRequest, `kind must be one of "library", "content", "archive"`)
 			return
@@ -377,7 +386,7 @@ func (s *Server) FileUploadCompleteHandler() http.Handler {
 		ctx := r.Context()
 		started := time.Now()
 		defer r.Body.Close()
-		k := directKinds[bucket.DirectUploadLibrary]
+		k, _ := directKindFor(bucket.DirectUploadLibrary)
 		authz, ok := authsrv.GetAdminAuthz(ctx)
 		if !ok || !k.allowed(authz) {
 			writeUploadError(w, http.StatusForbidden, k.forbidden)
@@ -570,7 +579,7 @@ func (s *Server) ContentImageCompleteHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		defer r.Body.Close()
-		k := directKinds[bucket.DirectUploadContent]
+		k, _ := directKindFor(bucket.DirectUploadContent)
 		authz, ok := authsrv.GetAdminAuthz(ctx)
 		if !ok || !k.allowed(authz) {
 			writeUploadError(w, http.StatusForbidden, k.forbidden)
@@ -675,7 +684,7 @@ func (s *Server) TechCardArchiveUploadCompleteHandler() http.Handler {
 		ctx := r.Context()
 		started := time.Now()
 		defer r.Body.Close()
-		k := directKinds[bucket.DirectUploadArchive]
+		k, _ := directKindFor(bucket.DirectUploadArchive)
 		authz, ok := authsrv.GetAdminAuthz(ctx)
 		if !ok || !k.allowed(authz) {
 			writeUploadError(w, http.StatusForbidden, k.forbidden)
