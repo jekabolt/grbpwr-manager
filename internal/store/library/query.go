@@ -292,7 +292,7 @@ func planBranches(b entity.LibraryBranches, f itemFilter) entity.LibraryBranches
 // skipAxes says which axes of the filter a count ignores (facets: "filter minus its own axis";
 // folder rail: the folder fields).
 type skipAxes struct {
-	kinds, types, usage, ratios, folder bool
+	kinds, types, usage, ratios, folder, uploader bool
 }
 
 func (f itemFilter) without(skip skipAxes) itemFilter {
@@ -310,6 +310,9 @@ func (f itemFilter) without(skip skipAxes) itemFilter {
 	}
 	if skip.folder {
 		f.FolderId, f.NoFolder, f.IncludeSubfolders = 0, false, false
+	}
+	if skip.uploader {
+		f.UploadedById = 0
 	}
 	return f
 }

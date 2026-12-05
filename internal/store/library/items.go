@@ -148,6 +148,16 @@ type kindCountRow struct {
 	Count int    `db:"c"`
 }
 
+type uploaderCountRow struct {
+	ID    int `db:"u"`
+	Count int `db:"c"`
+}
+
+type uploaderNameRow struct {
+	ID       int    `db:"id"`
+	Username string `db:"username"`
+}
+
 type usedCountRow struct {
 	N    int `db:"n"`
 	Used int `db:"used"`
@@ -170,7 +180,7 @@ func (s *Store) Facets(ctx context.Context, b entity.LibraryBranches, f entity.L
 	}
 	cache := &buildCache{}
 	out := &entity.LibraryFacets{Months: []entity.MonthCount{}, Kinds: []entity.LibraryKindCount{}, Ratios: []entity.LibraryRatioCount{},
-		Types: []entity.LibraryFileTypeCount{}}
+		Types: []entity.LibraryFileTypeCount{}, Uploaders: []entity.LibraryUploaderCount{}}
 
 	// Months; the total is their sum (every row has exactly one month).
 	q, err := s.buildQuery(ctx, b, vf, skipAxes{}, false, cache)
@@ -299,6 +309,15 @@ func (s *Store) Facets(ctx context.Context, b entity.LibraryBranches, f entity.L
 		}
 	}
 
+	// Uploaders, under the filter minus uploaded_by_id.
+	q, err = s.buildQuery(ctx, b, vf, skipAxes{uploader: true}, false, cache)
+	if err != nil {
+		return nil, err
+	}
+	if out.Uploaders, err = s.uploaders(ctx, q); err != nil {
+		return nil, err
+	}
+
 	// Access: the filter with its access axis replaced by each value in turn, so private + public is
 	// the total without access whenever the media branch runs (the files-only total keeps twins).
 	for _, a := range []entity.LibraryItemAccess{entity.LibraryItemAccessPrivate, entity.LibraryItemAccessPublic} {
@@ -318,6 +337,60 @@ func (s *Store) Facets(ctx context.Context, b entity.LibraryBranches, f entity.L
 			out.AccessPublic = n
 		}
 	}
+	return out, nil
+}
+
+// uploaders counts the rows of q per resolved uploader and names each by its account handle. The
+// handle comes from admins whatever its disabled flag: a person who left still uploaded those rows.
+func (s *Store) uploaders(ctx context.Context, q *itemQuery) ([]entity.LibraryUploaderCount, error) {
+	out := []entity.LibraryUploaderCount{}
+	if q.empty() {
+		return out, nil
+	}
+	counts := map[int]int{}
+	add := func(query string) error {
+		rows, err := storeutil.QueryListNamed[uploaderCountRow](ctx, s.DB, query, q.params)
+		if err != nil {
+			return fmt.Errorf("failed to count library uploaders: %w", err)
+		}
+		for _, r := range rows {
+			counts[r.ID] += r.Count
+		}
+		return nil
+	}
+	if q.media {
+		if err := add("SELECT m.lib_uploaded_by_id AS u, COUNT(*) AS c FROM " + q.mediaFrom + " WHERE " + q.mediaWhere +
+			" AND m.lib_uploaded_by_id > 0 GROUP BY m.lib_uploaded_by_id"); err != nil {
+			return nil, err
+		}
+	}
+	if q.files {
+		if err := add("SELECT lf.uploaded_by_id AS u, COUNT(*) AS c FROM library_file lf WHERE " + q.fileWhere +
+			" AND lf.uploaded_by_id > 0 GROUP BY lf.uploaded_by_id"); err != nil {
+			return nil, err
+		}
+	}
+	if len(counts) == 0 {
+		return out, nil
+	}
+	ids := make([]int, 0, len(counts))
+	for id := range counts {
+		ids = append(ids, id)
+	}
+	names, err := storeutil.QueryListNamed[uploaderNameRow](ctx, s.DB,
+		"SELECT id, username FROM admins WHERE id IN (:ids)", map[string]any{"ids": ids})
+	if err != nil {
+		return nil, fmt.Errorf("failed to name library uploaders: %w", err)
+	}
+	for _, n := range names {
+		out = append(out, entity.LibraryUploaderCount{AdminId: n.ID, Username: n.Username, Count: counts[n.ID]})
+	}
+	slices.SortFunc(out, func(a, b entity.LibraryUploaderCount) int {
+		if a.Count != b.Count {
+			return b.Count - a.Count
+		}
+		return strings.Compare(a.Username, b.Username)
+	})
 	return out, nil
 }
 

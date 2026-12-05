@@ -235,5 +235,8 @@ func libraryFacetsToPb(f *entity.LibraryFacets) *pb_admin.GetLibraryFacetsRespon
 	for _, r := range f.Ratios {
 		out.Ratios = append(out.Ratios, &pb_admin.LibraryRatioCount{Ratio: r.Ratio, Count: int32(r.Count)})
 	}
+	for _, u := range f.Uploaders {
+		out.Uploaders = append(out.Uploaders, &pb_admin.LibraryUploaderCount{AdminId: int32(u.AdminId), Username: u.Username, Count: int32(u.Count)})
+	}
 	return out
 }
