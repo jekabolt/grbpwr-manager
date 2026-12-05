@@ -1272,6 +1272,8 @@ func (a *App) Start(ctx context.Context) error {
 	// The folder link (/api/fd/{token}, 0495) rides the same service: same minter, limiters and
 	// stats loop; photos stream from the bucket through the route.
 	fileLinkSvc.SetFolders(a.db.Library(), a.b)
+	// «download all» on the folder page streams through the folder-ZIP service's writer.
+	fileLinkSvc.SetFolderZip(folderZipSvc)
 	a.hs.SetFolderLinkHandler(fileLinkSvc.FolderHandler())
 	a.adminS.SetFileLinkService(fileLinkSvc)
 

@@ -2137,6 +2137,7 @@ type (
 		// The public route's reads: sql.ErrNoRows when the folder / item is not reachable by the link.
 		GetFolderByPublicLink(ctx context.Context, folderID int) (*entity.LibraryFolderLinkTarget, error)
 		ListFolderPublicItems(ctx context.Context, folderID int) ([]entity.LibraryFolderPublicItem, error)
+		GetFolderPublicZip(ctx context.Context, folderID int) (*entity.LibraryFolderZip, error)
 		GetFolderPublicFile(ctx context.Context, folderID, fileID int) (*entity.LibraryFileLinkTarget, error)
 		GetFolderPublicMedia(ctx context.Context, folderID, mediaID int) (*entity.LibraryFolderPublicMedia, error)
 		RecordFolderPublicAccess(ctx context.Context, counts map[int]int64, last map[int]time.Time) error

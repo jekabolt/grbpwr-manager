@@ -24,6 +24,7 @@ type fakeFolders struct {
 	files    map[[2]int]*entity.LibraryFileLinkTarget
 	media    map[[2]int]*entity.LibraryFolderPublicMedia
 	recorded map[int]int64
+	zipped   []int
 }
 
 func (f *fakeFolders) GetFolderByPublicLink(_ context.Context, id int) (*entity.LibraryFolderLinkTarget, error) {
@@ -35,6 +36,19 @@ func (f *fakeFolders) GetFolderByPublicLink(_ context.Context, id int) (*entity.
 
 func (f *fakeFolders) ListFolderPublicItems(_ context.Context, id int) ([]entity.LibraryFolderPublicItem, error) {
 	return f.items[id], nil
+}
+
+func (f *fakeFolders) GetFolderPublicZip(_ context.Context, id int) (*entity.LibraryFolderZip, error) {
+	f.zipped = append(f.zipped, id)
+	return &entity.LibraryFolderZip{Root: entity.LibraryFolder{Id: id, Name: "stored name"}}, nil
+}
+
+type fakeZipper struct{ snapshots []*entity.LibraryFolderZip }
+
+func (z *fakeZipper) WriteSnapshot(w http.ResponseWriter, _ *http.Request, snapshot *entity.LibraryFolderZip) {
+	z.snapshots = append(z.snapshots, snapshot)
+	w.Header().Set("Content-Type", "application/zip")
+	_, _ = w.Write([]byte("ZIP"))
 }
 
 func (f *fakeFolders) GetFolderPublicFile(_ context.Context, folderID, fileID int) (*entity.LibraryFileLinkTarget, error) {
@@ -98,10 +112,14 @@ func folderFixture(t *testing.T) (*Service, *fakeFolders, *fakePresign, *fakeObj
 		},
 		files: map[[2]int]*entity.LibraryFileLinkTarget{
 			{10, 5}: {FileId: 5, FileName: "brief.pdf", ContentType: "application/pdf", SizeBytes: 100,
-				ObjectKey: "files-library/brief.pdf", AccessLevel: entity.LibraryFileAccessTeam},
+				ObjectKey: "files-library/brief.pdf", AccessLevel: entity.LibraryFileAccessTeam,
+				PreviewObjectKey: sql.NullString{String: "files-library/brief.preview.webp", Valid: true}},
+			{10, 6}: {FileId: 6, FileName: "notes.txt", ContentType: "text/plain", SizeBytes: 3,
+				ObjectKey: "files-library/notes.txt", AccessLevel: entity.LibraryFileAccessTeam},
 		},
 		media: map[[2]int]*entity.LibraryFolderPublicMedia{
-			{10, 7}: {Id: 7, FileName: "look.webp", StoredURL: "https://cdn.example/2026/look.webp", SizeBytes: 5},
+			{10, 7}: {Id: 7, FileName: "look.webp", StoredURL: "https://cdn.example/2026/look.webp", SizeBytes: 5,
+				ThumbURL: "https://cdn.example/2026/look-thumb.webp"},
 			{10, 8}: {Id: 8, FileName: "logo.svg", StoredURL: "https://cdn.example/2026/logo.svg", SizeBytes: 5},
 		},
 	}
@@ -157,7 +175,11 @@ func TestFolderLinkRefusals(t *testing.T) {
 		{"expired", path(patterntoken.TeamOne, patterntoken.ScopeFolder, 13, 1)},
 		{"no folder", path(patterntoken.TeamOne, patterntoken.ScopeFolder, 99, 1)},
 		{"other team", path(7, patterntoken.ScopeFolder, 10, 2)},
-		{"file outside folder", path(patterntoken.TeamOne, patterntoken.ScopeFolder, 10, 2) + "?file=6"},
+		{"file outside folder", path(patterntoken.TeamOne, patterntoken.ScopeFolder, 10, 2) + "?file=16"},
+		{"zip with an item", path(patterntoken.TeamOne, patterntoken.ScopeFolder, 10, 2) + "?zip=1&file=5"},
+		{"zip of a closed folder", path(patterntoken.TeamOne, patterntoken.ScopeFolder, 11, 1) + "?zip=1"},
+		{"preview of a file without one", path(patterntoken.TeamOne, patterntoken.ScopeFolder, 10, 2) + "?file=6&preview=1"},
+		{"preview outside folder", path(patterntoken.TeamOne, patterntoken.ScopeFolder, 10, 2) + "?file=16&preview=1"},
 		{"photo outside folder", path(patterntoken.TeamOne, patterntoken.ScopeFolder, 10, 2) + "?media=9"},
 		{"bad file id", path(patterntoken.TeamOne, patterntoken.ScopeFolder, 10, 2) + "?file=x"},
 		{"two items", path(patterntoken.TeamOne, patterntoken.ScopeFolder, 10, 2) + "?file=5&media=7"},
@@ -189,8 +211,9 @@ func TestFolderLinkServesFileLikeFileLink(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body["file_name"] != "brief.pdf" || body["download"] != true {
 		t.Fatalf("json = %s err = %v", w.Body.String(), err)
 	}
-	if !presign.download {
-		t.Fatal("dl=1 must presign as attachment")
+	// The json answer signs the file, then its preview (always inline): the file's signature decides.
+	if n := len(presign.downloads); n < 2 || !presign.downloads[n-2] {
+		t.Fatalf("dl=1 must presign the file as attachment: %v", presign.downloads)
 	}
 }
 
@@ -221,5 +244,43 @@ func TestFolderLinkStreamsPhotos(t *testing.T) {
 	}
 	if u, _ := body["url"].(string); !strings.HasPrefix(u, "https://backend.example/api/fd/") || !strings.Contains(u, "media=7") {
 		t.Fatalf("json url = %v", body["url"])
+	}
+}
+
+func TestFolderLinkZipAll(t *testing.T) {
+	svc, folders, _, _ := folderFixture(t)
+	base := strings.TrimPrefix(svc.FolderLinkURLContext(context.Background(), 10, 2), "https://backend.example")
+	// Without a writer the zip is off: the same bare 404.
+	if w := serveFolder(svc, context.Background(), http.MethodGet, base+"?zip=1"); w.Code != http.StatusNotFound {
+		t.Fatalf("zip off: code = %d", w.Code)
+	}
+	z := &fakeZipper{}
+	svc.SetFolderZip(z)
+	w := serveFolder(svc, context.Background(), http.MethodGet, base+"?zip=1")
+	if w.Code != http.StatusOK || w.Body.String() != "ZIP" {
+		t.Fatalf("code = %d body = %q", w.Code, w.Body.String())
+	}
+	if len(folders.zipped) != 1 || folders.zipped[0] != 10 || len(z.snapshots) != 1 ||
+		z.snapshots[0].Root.Name != "lookbook" {
+		t.Fatalf("zipped = %v snapshots = %+v", folders.zipped, z.snapshots)
+	}
+}
+
+func TestFolderLinkTilePictures(t *testing.T) {
+	svc, _, presign, objects := folderFixture(t)
+	base := strings.TrimPrefix(svc.FolderLinkURLContext(context.Background(), 10, 2), "https://backend.example")
+	w := serveFolder(svc, context.Background(), http.MethodGet, base+"?file=5&preview=1")
+	if w.Code != http.StatusFound || !strings.Contains(w.Header().Get("Location"), "brief.preview.webp") || presign.download {
+		t.Fatalf("preview: code = %d location = %q download = %v", w.Code, w.Header().Get("Location"), presign.download)
+	}
+	w = serveFolder(svc, context.Background(), http.MethodGet, base+"?media=7&thumb=1")
+	if w.Code != http.StatusOK || len(objects.keys) != 1 || objects.keys[0] != "2026/look-thumb.webp" ||
+		!strings.HasPrefix(w.Header().Get("Content-Disposition"), "inline") {
+		t.Fatalf("thumb: code = %d keys = %v headers = %v", w.Code, objects.keys, w.Header())
+	}
+	// A photo without a thumbnail falls back to the full size.
+	_ = serveFolder(svc, context.Background(), http.MethodGet, base+"?media=8&thumb=1")
+	if objects.keys[len(objects.keys)-1] != "2026/logo.svg" {
+		t.Fatalf("thumb fallback keys = %v", objects.keys)
 	}
 }

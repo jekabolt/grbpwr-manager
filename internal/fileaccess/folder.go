@@ -29,6 +29,9 @@ import (
 //	                                (302 to a short-lived presigned url; ?mode=json metadata; ?dl=1 download)
 //	/api/fd/{token}?media=ID        a photo of the folder, streamed through this route (?dl=1 download,
 //	                                ?mode=json metadata whose url points back here)
+//	/api/fd/{token}?file=ID&preview=1  the file's rendered preview image (302, inline); 404 without one
+//	/api/fd/{token}?media=ID&thumb=1   the photo's thumbnail, streamed (falls back to the full size)
+//	/api/fd/{token}?zip=1           «download all»: one ZIP of exactly what the listing shows
 //
 // Items are addressed by QUERY PARAMS, not path segments: the tenant edge (tenantbind) reads the token
 // from the single segment after /api/fd/, and an extra segment would bind the request to team one.
@@ -41,6 +44,7 @@ import (
 type Folders interface {
 	GetFolderByPublicLink(ctx context.Context, folderID int) (*entity.LibraryFolderLinkTarget, error)
 	ListFolderPublicItems(ctx context.Context, folderID int) ([]entity.LibraryFolderPublicItem, error)
+	GetFolderPublicZip(ctx context.Context, folderID int) (*entity.LibraryFolderZip, error)
 	GetFolderPublicFile(ctx context.Context, folderID, fileID int) (*entity.LibraryFileLinkTarget, error)
 	GetFolderPublicMedia(ctx context.Context, folderID, mediaID int) (*entity.LibraryFolderPublicMedia, error)
 	RecordFolderPublicAccess(ctx context.Context, counts map[int]int64, last map[int]time.Time) error
@@ -53,6 +57,19 @@ func (s *Service) SetFolders(folders Folders, media bucket.ManagedObjectGetter) 
 	}
 	s.folders = folders
 	s.media = media
+}
+
+// FolderZipWriter streams a folder snapshot as a ZIP download (libraryzip.Service.WriteSnapshot).
+type FolderZipWriter interface {
+	WriteSnapshot(w http.ResponseWriter, r *http.Request, snapshot *entity.LibraryFolderZip)
+}
+
+// SetFolderZip turns on the folder link's «download all» (?zip=1).
+func (s *Service) SetFolderZip(z FolderZipWriter) {
+	if s == nil {
+		return
+	}
+	s.zipper = z
 }
 
 // FolderLinkURLContext is the public url of a folder of the team in ctx at generation epoch.
@@ -101,6 +118,9 @@ type folderItemJSON struct {
 	ContentType string `json:"content_type"`
 	SizeBytes   int64  `json:"size_bytes"`
 	Path        string `json:"path"`
+	// Preview: the tile has a picture (a file's rendered preview at ?file=ID&preview=1, a photo's
+	// thumbnail at ?media=ID&thumb=1).
+	Preview bool `json:"preview"`
 }
 
 func sourceName(src entity.LibrarySource) string {
@@ -151,13 +171,20 @@ func (s *Service) ServeFolder(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	fileParam, mediaParam := q.Get("file"), q.Get("media")
+	zipAll, preview, thumb := q.Get("zip") == "1", q.Get("preview") == "1", q.Get("thumb") == "1"
 	itemKey := "list"
 	switch {
-	case fileParam != "" && mediaParam != "":
+	case fileParam != "" && mediaParam != "", zipAll && (fileParam != "" || mediaParam != ""):
 		notFound("two items")
 		return
+	case zipAll:
+		itemKey = "zip"
+	case fileParam != "" && preview:
+		itemKey = "p" + fileParam
 	case fileParam != "":
 		itemKey = "f" + fileParam
+	case mediaParam != "" && thumb:
+		itemKey = "t" + mediaParam
 	case mediaParam != "":
 		itemKey = "m" + mediaParam
 	}
@@ -194,6 +221,23 @@ func (s *Service) ServeFolder(w http.ResponseWriter, r *http.Request) {
 	note := func(ctx context.Context) { s.noteFolderAccess(ctx, folderID) }
 
 	switch {
+	case zipAll:
+		if s.zipper == nil {
+			notFound("zip off")
+			return
+		}
+		snapshot, err := s.folders.GetFolderPublicZip(ctx, folderID)
+		if err != nil {
+			slog.Default().ErrorContext(ctx, "library folder zip snapshot failed", slog.String("err", err.Error()))
+			notFound("zip snapshot error")
+			return
+		}
+		// The ZIP is named after the folder as the page shows it, not the stored row of the moment.
+		snapshot.Root.Name = row.Name
+		slog.Default().InfoContext(ctx, "library folder link zip",
+			slog.Int("folder_id", folderID), slog.String("ip", ip), slog.Int("objects", len(snapshot.Objects)))
+		note(ctx)
+		s.zipper.WriteSnapshot(w, r, snapshot)
 	case fileParam != "":
 		fileID, perr := strconv.Atoi(fileParam)
 		if perr != nil || fileID <= 0 {
@@ -206,6 +250,10 @@ func (s *Service) ServeFolder(w http.ResponseWriter, r *http.Request) {
 				slog.Default().ErrorContext(ctx, "library folder file lookup failed", slog.String("err", err.Error()))
 			}
 			notFound("file not in folder")
+			return
+		}
+		if preview {
+			s.serveFilePreview(w, r, target, notFound)
 			return
 		}
 		s.serveFileTarget(w, r, target, ip, notFound, note)
@@ -223,6 +271,12 @@ func (s *Service) ServeFolder(w http.ResponseWriter, r *http.Request) {
 			notFound("photo not in folder")
 			return
 		}
+		if thumb && strings.TrimSpace(m.ThumbURL) != "" {
+			// The tile picture: the stored thumbnail under the photo's own name; size unknown here.
+			t := *m
+			t.StoredURL, t.SizeBytes = m.ThumbURL, 0
+			m = &t
+		}
 		s.serveFolderMedia(w, r, token, m, notFound, note)
 	default:
 		items, err := s.folders.ListFolderPublicItems(ctx, folderID)
@@ -236,6 +290,7 @@ func (s *Service) ServeFolder(w http.ResponseWriter, r *http.Request) {
 			out = append(out, folderItemJSON{
 				Source: sourceName(it.Source), Id: it.Id, FileName: it.FileName,
 				ContentType: it.ContentType, SizeBytes: it.SizeBytes, Path: it.Path,
+				Preview: it.Source == entity.LibrarySourceMedia || it.HasPreview,
 			})
 		}
 		slog.Default().InfoContext(ctx, "library folder link access",
@@ -315,4 +370,23 @@ func dispositionHeader(kind, name string) string {
 		out += "; filename*=UTF-8''" + url.PathEscape(name)
 	}
 	return out
+}
+
+// serveFilePreview answers a tile picture: 302 to a short-lived inline signature of the file's
+// rendered preview. Not counted as an opening of the link (the page draws one per tile).
+func (s *Service) serveFilePreview(w http.ResponseWriter, r *http.Request, row *entity.LibraryFileLinkTarget,
+	notFound func(string)) {
+	key := strings.TrimSpace(row.PreviewObjectKey.String)
+	if key == "" {
+		notFound("no preview")
+		return
+	}
+	signed, _, err := s.presign.PresignLibraryObjectShortLived(r.Context(), key, false, row.FileName)
+	if err != nil {
+		slog.Default().WarnContext(r.Context(), "library folder file preview presign failed", slog.String("err", err.Error()))
+		notFound("preview presign error")
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	http.Redirect(w, r, signed, http.StatusFound)
 }
