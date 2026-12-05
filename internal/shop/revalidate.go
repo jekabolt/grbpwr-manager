@@ -32,9 +32,13 @@ type Target func(ctx context.Context, teamID int64) (host string, ok bool, err e
 // storefront team (wireShops); <= 0 means the installation has none (TENANT_STOREFRONT_TEAM_ID=none),
 // and then Base is never called.
 type Revalidator struct {
-	Base         AllRevalidator
-	Shop         HostRevalidator
-	Target       Target
+	Base   AllRevalidator
+	Shop   HostRevalidator
+	Target Target
+	// Host answers a team shop's main address whether or not the shop is open. A closed shop still
+	// gets profile redraws there, so its storefront learns it closed (and later reopened) instead of
+	// serving a stale page; nil = closed shops get nothing.
+	Host         func(ctx context.Context, teamID int64) (string, error)
 	StorefrontID int64
 }
 
@@ -52,8 +56,18 @@ func (r *Revalidator) RevalidateAll(ctx context.Context, data *dto.RevalidationD
 		return nil // a team shop without the shop path wired: never the grbpwr storefront
 	}
 	host, open, err := r.Target(ctx, t.ID)
-	if err != nil || !open {
+	if err != nil {
 		return err
+	}
+	if !open {
+		// A closed shop redraws only its profile (open=false); catalogue tags wait for it to reopen.
+		if data == nil || !data.Profile || r.Host == nil {
+			return nil
+		}
+		if host, err = r.Host(ctx, t.ID); err != nil || host == "" {
+			return err
+		}
+		data = &dto.RevalidationData{Profile: true}
 	}
 	return r.Shop.RevalidateShop(ctx, host, Key(t.ID), data)
 }

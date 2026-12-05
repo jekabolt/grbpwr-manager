@@ -78,12 +78,32 @@ func (r *allRe) RevalidateAll(context.Context, *dto.RevalidationData) error { r.
 
 type hostRe struct {
 	host, key string
+	data      *dto.RevalidationData
 	err       error
 }
 
-func (r *hostRe) RevalidateShop(_ context.Context, host, key string, _ *dto.RevalidationData) error {
-	r.host, r.key = host, key
+func (r *hostRe) RevalidateShop(_ context.Context, host, key string, d *dto.RevalidationData) error {
+	r.host, r.key, r.data = host, key, d
 	return r.err
+}
+
+// A closed shop still gets profile redraws at its main address (so its storefront learns it closed
+// or reopened); nothing else, and never without a Host lookup.
+func TestRevalidatorClosedShopProfile(t *testing.T) {
+	sh := &hostRe{}
+	r := &Revalidator{Shop: sh, Target: func(context.Context, int64) (string, bool, error) { return "", false, nil }}
+	ctx := tenant.With(context.Background(), tenant.Team{ID: 30})
+	if _ = r.RevalidateAll(ctx, &dto.RevalidationData{Profile: true}); sh.host != "" {
+		t.Fatal("closed shop without Host revalidated")
+	}
+	r.Host = func(_ context.Context, id int64) (string, error) { return "shoptest.shop.example", nil }
+	if _ = r.RevalidateAll(ctx, &dto.RevalidationData{Hero: true}); sh.host != "" {
+		t.Fatal("closed shop got a catalogue redraw")
+	}
+	_ = r.RevalidateAll(ctx, &dto.RevalidationData{Profile: true, Hero: true})
+	if sh.host != "shoptest.shop.example" || sh.key != "t30" || sh.data == nil || !sh.data.Profile || sh.data.Hero {
+		t.Fatalf("closed shop profile: %q %q %+v", sh.host, sh.key, sh.data)
+	}
 }
 
 func TestRevalidatorRoutes(t *testing.T) {

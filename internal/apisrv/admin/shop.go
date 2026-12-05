@@ -113,6 +113,15 @@ func (s *Server) shopChanged(ctx context.Context, teamID int64) {
 	s.revalidateAsync(ctx, &dto.RevalidationData{Profile: true})
 }
 
+// ShopProfileChanged redraws a team shop's profile after a change made outside this server (the
+// platform console: operator close/reopen, team features), on the same bounded, shutdown-aware path.
+func (s *Server) ShopProfileChanged(teamID int64) {
+	if teamID <= 0 {
+		return
+	}
+	s.revalidateAsync(tenant.With(context.Background(), tenant.Team{ID: teamID}), &dto.RevalidationData{Profile: true})
+}
+
 // attachShopSubdomain puts the team's platform address on the storefront project (the domain
 // provider gives each host its own certificate) when it is not there yet. Best effort: a failure
 // leaves it pending and the shopdomains worker retries it.
