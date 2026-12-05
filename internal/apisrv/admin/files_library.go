@@ -28,6 +28,9 @@ func (s *Server) withLibraryURLs(ctx context.Context, f *entity.LibraryFile, pb 
 	if pb == nil || s.bucket == nil {
 		return pb
 	}
+	if f.IsPatternMirror() {
+		return s.withPatternMirrorURLs(ctx, f, s.signPatternMirrors(ctx, []*entity.LibraryFile{f})[f.Id], pb)
+	}
 	if dto.IsInlineSafeContentType(f.ContentType) {
 		url, expiresAt, err := s.bucket.PresignLibraryObject(ctx, f.ObjectKey, false, f.FileName)
 		if err != nil {
@@ -48,16 +51,22 @@ func (s *Server) withLibraryURLs(ctx context.Context, f *entity.LibraryFile, pb 
 			pb.UrlsExpireAt = timestamppb.New(expiresAt)
 		}
 	}
-	if f.PreviewObjectKey.Valid && f.PreviewObjectKey.String != "" {
-		prev, _, err := s.bucket.PresignLibraryObject(ctx, f.PreviewObjectKey.String, false, f.FileName)
-		if err != nil {
-			slog.Default().ErrorContext(ctx, "can't presign library preview",
-				slog.Int("id", f.Id), slog.String("err", err.Error()))
-		} else {
-			pb.PreviewUrl = prev
-		}
-	}
+	s.withLibraryPreviewURL(ctx, f, pb)
 	return pb
+}
+
+// withLibraryPreviewURL signs the file's preview image, when it has one.
+func (s *Server) withLibraryPreviewURL(ctx context.Context, f *entity.LibraryFile, pb *pb_admin.LibraryFile) {
+	if pb == nil || s.bucket == nil || !f.PreviewObjectKey.Valid || f.PreviewObjectKey.String == "" {
+		return
+	}
+	prev, _, err := s.bucket.PresignLibraryObject(ctx, f.PreviewObjectKey.String, false, f.FileName)
+	if err != nil {
+		slog.Default().ErrorContext(ctx, "can't presign library preview",
+			slog.Int("id", f.Id), slog.String("err", err.Error()))
+		return
+	}
+	pb.PreviewUrl = prev
 }
 
 // fillPublicMediaIDs sets public_media_id on converted files (pbs[i] is files[i]): the media made from
@@ -84,10 +93,25 @@ func (s *Server) fillPublicMediaIDs(ctx context.Context, files []entity.LibraryF
 }
 
 // libraryFilesToPb converts and signs a page of files.
+// Pattern mirrors are signed in one batch for the whole page.
 func (s *Server) libraryFilesToPb(ctx context.Context, files []entity.LibraryFile) []*pb_admin.LibraryFile {
 	out := make([]*pb_admin.LibraryFile, 0, len(files))
+	ptrs := make([]*entity.LibraryFile, 0, len(files))
 	for i := range files {
-		out = append(out, s.withLibraryURLs(ctx, &files[i], dto.ConvertEntityLibraryFileToPb(&files[i])))
+		ptrs = append(ptrs, &files[i])
+	}
+	var mirrors map[int]*pb_common.TechCardSizePattern
+	if s.bucket != nil {
+		mirrors = s.signPatternMirrors(ctx, ptrs)
+	}
+	for i := range files {
+		f := &files[i]
+		pb := dto.ConvertEntityLibraryFileToPb(f)
+		if f.IsPatternMirror() && s.bucket != nil {
+			out = append(out, s.withPatternMirrorURLs(ctx, f, mirrors[f.Id], pb))
+			continue
+		}
+		out = append(out, s.withLibraryURLs(ctx, f, pb))
 	}
 	return out
 }
@@ -133,7 +157,7 @@ func (s *Server) GetLibraryFileContent(ctx context.Context, req *pb_admin.GetLib
 	if f.SizeBytes > taskFileViewLimit {
 		return &pb_admin.GetLibraryFileContentResponse{TooLarge: true}, nil
 	}
-	content, err := s.bucket.GetLibraryObjectWithin(ctx, f.ObjectKey, taskFileViewLimit)
+	content, err := s.readLibraryFileWithin(ctx, f, taskFileViewLimit)
 	if err != nil {
 		// The row can understate the object, so the bucket read has the last word on the ceiling.
 		if errors.Is(err, bucket.ErrLibraryObjectTooLarge) {

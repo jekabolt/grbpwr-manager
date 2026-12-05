@@ -123,6 +123,7 @@ func (s *Server) AddTask(ctx context.Context, req *pb_admin.AddTaskRequest) (*pb
 		slog.Default().ErrorContext(ctx, "can't add task", slog.String("err", err.Error()))
 		return nil, status.Errorf(codes.Internal, "can't add task")
 	}
+	s.fileTechCards(ctx, entity.TechCardFilingRef{TaskId: id})
 	return &pb_admin.AddTaskResponse{Id: int32(id)}, nil
 }
 
@@ -189,7 +190,7 @@ func (s *Server) GetTaskFileContent(ctx context.Context, req *pb_admin.GetTaskFi
 		resp.TooLarge = true
 		return resp, nil
 	}
-	content, err := s.bucket.GetLibraryObjectWithin(ctx, f.ObjectKey, taskFileViewLimit)
+	content, err := s.readLibraryFileWithin(ctx, f, taskFileViewLimit)
 	if err != nil {
 		// The row can understate the object, so the bucket read has the last word on the ceiling.
 		if errors.Is(err, bucket.ErrLibraryObjectTooLarge) {
@@ -244,6 +245,10 @@ func (s *Server) SaveTaskFileContent(ctx context.Context, req *pb_admin.SaveTask
 	f, err := s.attachedTaskFile(ctx, req.GetTaskId(), req.GetFileId())
 	if err != nil {
 		return nil, err
+	}
+	if f.IsPatternMirror() {
+		// The bytes are the tech card's pattern version: never rewritten, never deleted from here.
+		return nil, status.Error(codes.FailedPrecondition, "pattern files can't be edited")
 	}
 	ext := strings.ToLower(filepath.Ext(f.FileName))
 	if ext != taskSheetXLSX && ext != taskSheetCSV {
@@ -377,6 +382,7 @@ func (s *Server) UpdateTask(ctx context.Context, req *pb_admin.UpdateTaskRequest
 		slog.Default().ErrorContext(ctx, "can't update task", slog.String("err", err.Error()))
 		return nil, status.Errorf(codes.Internal, "can't update task")
 	}
+	s.fileTechCards(ctx, entity.TechCardFilingRef{TaskId: int(req.Id)})
 	return &pb_admin.UpdateTaskResponse{}, nil
 }
 

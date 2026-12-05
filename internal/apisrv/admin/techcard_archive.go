@@ -1777,6 +1777,7 @@ func (s *Server) tcciCommitted(ctx context.Context, importID string, techCardID 
 	*pb_admin.CommitTechCardImportResponse, error) {
 
 	out := &pb_admin.CommitTechCardImportResponse{TechCardId: int32(techCardID)}
+	s.fileTechCard(ctx, techCardID)
 
 	row, err := s.repo.TechCards().GetTechCardImportByImportID(ctx, importID)
 	switch {

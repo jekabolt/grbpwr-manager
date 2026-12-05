@@ -35,7 +35,8 @@ const mysqlErrDupEntry = 1062
 
 // folderCols are the library_folder columns entity.LibraryFolder carries. Named, not *, so the
 // STORED parent_key never meets a struct that has no field for it.
-const folderCols = `id, parent_id, name, COALESCE(color, '') AS color, created_by_id, created_at, updated_at`
+const folderCols = `id, parent_id, name, COALESCE(color, '') AS color, COALESCE(system_role, '') AS system_role,
+	COALESCE(tech_card_id, 0) AS tech_card_id, created_by_id, created_at, updated_at`
 
 func isFolderColor(c string) bool {
 	switch c {
@@ -300,7 +301,8 @@ func (s *Store) CreateFolder(ctx context.Context, parentID int, name string, cre
 }
 
 // RenameFolder renames a folder; the name stays unique among its siblings. Only the name is checked:
-// the tree does not change, so the tree lock is not taken.
+// the tree does not change, so the tree lock is not taken. A held system folder (folders_system.go)
+// refuses with entity.ErrFolderSystem.
 func (s *Store) RenameFolder(ctx context.Context, id int, name string) (*entity.LibraryFolder, error) {
 	n, err := normalizeFolderName(name)
 	if err != nil {
@@ -310,6 +312,9 @@ func (s *Store) RenameFolder(ctx context.Context, id int, name string) (*entity.
 	err = s.txFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
 		// Existence first and under a row lock: rows-affected cannot tell "missing" from "same name".
 		if _, err := getFolder(ctx, rep.DB(), id, "FOR UPDATE"); err != nil {
+			return err
+		}
+		if err := guardSystemFolder(ctx, rep.DB(), id); err != nil {
 			return err
 		}
 		if err := storeutil.ExecNamed(ctx, rep.DB(),
@@ -394,7 +399,8 @@ func (s *Store) MoveFolder(ctx context.Context, id, newParentID int) (*entity.Li
 // the parent: the owner's word), subfolders move up to the deleted folder's parent with their whole
 // subtree. Every row is released, visible to the caller or not, so nothing is left pointing at a
 // deleted folder. A subfolder whose name is taken under the parent refuses the whole delete
-// (ErrFolderNameTaken), nothing changes.
+// (ErrFolderNameTaken), nothing changes. A held system folder (folders_system.go) refuses with
+// entity.ErrFolderSystem.
 //
 // The tree lock (as Create/Move) and the folder row FOR UPDATE serialise this against MoveItems,
 // which reads the folder FOR SHARE: a move that lands first is released here, one that comes after
@@ -406,6 +412,9 @@ func (s *Store) DeleteFolder(ctx context.Context, id int) error {
 			return err
 		}
 		if _, err := getFolder(ctx, rep.DB(), id, "FOR UPDATE"); err != nil {
+			return err
+		}
+		if err := guardSystemFolder(ctx, rep.DB(), id); err != nil {
 			return err
 		}
 		args := map[string]any{"id": id, "parentId": nullID(t[id])}

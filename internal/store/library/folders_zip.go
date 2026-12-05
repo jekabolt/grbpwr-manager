@@ -18,11 +18,12 @@ type folderZipMediaRow struct {
 }
 
 type folderZipFileRow struct {
-	Id       int    `db:"id"`
-	FolderId int    `db:"folder_id"`
-	Name     string `db:"name"`
-	Object   string `db:"object_ref"`
-	Size     int64  `db:"size_bytes"`
+	Id        int    `db:"id"`
+	FolderId  int    `db:"folder_id"`
+	Name      string `db:"name"`
+	Object    string `db:"object_ref"`
+	Size      int64  `db:"size_bytes"`
+	StoredURL string `db:"stored_url"`
 }
 
 // GetFolderZip walks one folder subtree and returns the visible objects needed by the streaming
@@ -68,7 +69,9 @@ func (s *Store) GetFolderZip(ctx context.Context, id int, access entity.LibraryF
 		params := map[string]any{"ids": ids}
 		rows, err := storeutil.QueryListNamed[folderZipFileRow](ctx, s.DB, `
 			SELECT lf.id, lf.folder_id, lf.file_name AS name, lf.object_key AS object_ref,
-				lf.size_bytes
+				lf.size_bytes,
+				CASE WHEN lf.source = '`+entity.LibraryFileSourceTechCardPattern+`'
+					THEN COALESCE(lf.source_url, '') ELSE '' END AS stored_url
 			FROM library_file lf
 			WHERE lf.folder_id IN (:ids) AND `+viewer.Where("lf", params)+`
 			ORDER BY lf.folder_id, name, lf.id`, params)
@@ -76,10 +79,15 @@ func (s *Store) GetFolderZip(ctx context.Context, id int, access entity.LibraryF
 			return nil, fmt.Errorf("failed to read library folder zip files: %w", err)
 		}
 		for _, row := range rows {
-			out.Objects = append(out.Objects, entity.LibraryFolderZipObject{
+			obj := entity.LibraryFolderZipObject{
 				Source: entity.LibrarySourceFile, Id: row.Id, FolderId: row.FolderId,
 				Name: row.Name, Object: row.Object, Size: row.Size,
-			})
+			}
+			if row.StoredURL != "" {
+				// A tech card pattern mirror shares the pattern's object: open it by its stored URL.
+				obj.Object, obj.StoredURL = row.StoredURL, true
+			}
+			out.Objects = append(out.Objects, obj)
 		}
 	}
 	return out, nil

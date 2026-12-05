@@ -2577,6 +2577,7 @@ func (s *Server) SetDesignPictureSelected(ctx context.Context, req *pb_admin.Set
 	if err != nil {
 		return nil, designError(ctx, "failed to set the design picture selection", err, nil)
 	}
+	s.fileTechCard(ctx, pic.TechCardId)
 	return &pb_admin.SetDesignPictureSelectedResponse{Picture: designPictureToPb(*pic)}, nil
 }
 
