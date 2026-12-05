@@ -1440,7 +1440,7 @@ func (s *Server) Start(ctx context.Context,
 	listenerAddr := fmt.Sprintf("%s:%s", s.c.Address, s.c.Port)
 	s.hs = &http.Server{
 		Addr:    listenerAddr,
-		Handler: h2c.NewHandler(handler, &http2.Server{}),
+		Handler: h2c.NewHandler(altSvcClear(handler), &http2.Server{}),
 		// Slow-loris hardening. ReadHeaderTimeout caps how long a client may take
 		// to send request headers; IdleTimeout reaps idle keep-alive connections;
 		// MaxHeaderBytes bounds header size.
