@@ -2094,11 +2094,15 @@ type (
 		RenameFolder(ctx context.Context, id int, name string) (*entity.LibraryFolder, error)
 		MoveFolder(ctx context.Context, id, newParentID int) (*entity.LibraryFolder, error)
 		SetFolderLabels(ctx context.Context, id int, color string, topicIDs []int) (*entity.LibraryFolder, error)
-		// LabelItems applies colour and topic deltas to files and folders in one transaction, all or
-		// nothing, and answers the ids NewTopics resolved to (same order). A missing or hidden file is
-		// entity.ErrLibraryLabelFileNotFound, a missing folder entity.ErrFolderNotFound, a missing topic
-		// entity.ErrFolderTopicNotFound, a bad colour word entity.ErrFolderColorInvalid.
+		// LabelItems applies colour and topic deltas to files, photos (media) and folders in one
+		// transaction, all or nothing, and answers the ids NewTopics resolved to (same order). A
+		// missing or hidden file is entity.ErrLibraryLabelFileNotFound, a missing photo
+		// entity.ErrLibraryLabelMediaNotFound, a missing folder entity.ErrFolderNotFound, a missing
+		// topic entity.ErrFolderTopicNotFound, a bad colour word entity.ErrFolderColorInvalid.
 		LabelItems(ctx context.Context, c entity.LibraryLabelChange) ([]int, error)
+		// MediaTopics returns the topics on each photo (library_media_topic), ordered by name; a
+		// photo without topics is absent.
+		MediaTopics(ctx context.Context, ids []int) (map[int][]entity.FileTopic, error)
 		// DeleteFolder deletes the folder and releases its contents: items go unfiled, subfolders
 		// move up to its parent (entity.ErrFolderNameTaken on a sibling name clash).
 		DeleteFolder(ctx context.Context, id int) error

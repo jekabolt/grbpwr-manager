@@ -862,6 +862,16 @@ func (s *Store) MergeTopics(ctx context.Context, sourceID, targetID int) (int, e
 			map[string]any{"source": sourceID, "target": targetID}); err != nil {
 			return fmt.Errorf("failed to move project task links: %w", err)
 		}
+		// Photo labels (0493) move too: library_media_topic.topic_id cascades, so the DELETE of
+		// the source below would silently strip the merged label from every photo. A photo that
+		// already carries the target keeps one link (INSERT IGNORE). Not counted in moved: that
+		// number is files, as the rail.
+		if err := storeutil.ExecNamed(ctx, rep.DB(), `
+			INSERT IGNORE INTO library_media_topic (media_id, topic_id)
+			SELECT lmt.media_id, :target FROM library_media_topic lmt WHERE lmt.topic_id = :source`,
+			map[string]any{"source": sourceID, "target": targetID}); err != nil {
+			return fmt.Errorf("failed to move photo topic links: %w", err)
+		}
 		// Связи источника снимаем ДО удаления самой темы: внешний ключ на тему
 		// стоит без каскада (RESTRICT), иначе DELETE упал бы о собственные связи.
 		if err := storeutil.ExecNamed(ctx, rep.DB(),

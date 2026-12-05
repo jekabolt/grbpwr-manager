@@ -4919,13 +4919,14 @@ service AdminService {
     };
   }
 
-  // LabelLibraryItems puts the same labels on a set of library files and folders in one
-  // transaction, all or nothing: the «⋯» menu of one tile and the select bar's colour / topic for
-  // many. It carries DELTAS, never sets — a bulk action has not seen every item's labels (see
-  // AssignLibraryFileTopics), so add_topic_ids / remove_topic_ids touch only the named topics and
-  // set_color = false leaves every colour alone. Unknown file, folder or topic ids refuse with
-  // InvalidArgument (`file_not_found`, `folder_not_found`, `topic_not_found`); an unknown colour
-  // word with `bad_color`. Media items carry no labels and are not accepted.
+  // LabelLibraryItems puts the same labels on a set of library files, photos (media) and folders
+  // in one transaction, all or nothing: the «⋯» menu of one tile and the select bar's colour /
+  // topic for many. It carries DELTAS, never sets — a bulk action has not seen every item's labels
+  // (see AssignLibraryFileTopics), so add_topic_ids / remove_topic_ids touch only the named topics
+  // and set_color = false leaves every colour alone. Unknown file, media, folder or topic ids
+  // refuse with InvalidArgument (`file_not_found`, `media_not_found`, `folder_not_found`,
+  // `topic_not_found`); an unknown colour word with `bad_color`. media_ids need media write
+  // access, file_ids and new_topics need files write access.
   rpc LabelLibraryItems(LabelLibraryItemsRequest) returns (LabelLibraryItemsResponse) {
     option (google.api.http) = {
       post: "/api/admin/library/items/labels"
@@ -16400,9 +16401,9 @@ message LibraryItemFilter {
   int32 folder_id = 4; // 0 = any folder (unless no_folder)
   bool no_folder = 5; // folder IS NULL; with folder_id>0 = InvalidArgument
   bool include_subfolders = 6; // with folder_id: the whole subtree
-  string search = 7; // trimmed; media: name LIKE or exact id; files: existing ListFiles search
+  string search = 7; // trimmed; media: name or topic LIKE, or exact id; files: existing ListFiles search
   int32 project_topic_id = 8; // files only => media branch dropped
-  repeated int32 topic_ids = 9; // files only (intersection, as ListLibraryFiles) => media dropped
+  repeated int32 topic_ids = 9; // intersection, as ListLibraryFiles; media match their own topics
   int32 uploaded_by_id = 10; // admins.id; media rows without uploader never match
   google.protobuf.Timestamp created_from = 11; // [from, to), UTC
   google.protobuf.Timestamp created_to = 12;
@@ -16428,6 +16429,10 @@ message LibraryItem {
   int32 width = 13; // media thumbnail dims; file 0
   int32 height = 14;
   LibraryFileType type = 15;
+  // color and topics are a photo's labels (LabelLibraryItems media_ids), set iff source = MEDIA;
+  // a file carries its own in file.color / file.topics. color uses the LibraryFolder.color words.
+  string color = 16;
+  repeated FileTopic topics = 17;
 }
 
 message ListLibraryItemsRequest {
@@ -16581,6 +16586,7 @@ message LabelLibraryItemsRequest {
   // to the existing topic instead of failing.
   repeated string new_topics = 6;
   repeated int32 remove_topic_ids = 7;
+  repeated int32 media_ids = 8; // photos (LIBRARY_SOURCE_MEDIA ids)
 }
 
 message LabelLibraryItemsResponse {

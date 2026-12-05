@@ -170,8 +170,17 @@ func TestMediaUsageRegistryCoversSchema(t *testing.T) {
 		assert.False(t, inRegistry[target], "registry lists %s twice", target)
 		inRegistry[target] = true
 	}
+	notUsage := map[string]bool{}
+	for _, target := range content.MediaRefNotUsage() {
+		assert.False(t, inRegistry[target], "%s is both usage and not usage", target)
+		assert.True(t, inSchema[target], "MediaRefNotUsage lists %s, which no longer references media(id)", target)
+		notUsage[target] = true
+	}
 
 	for target := range inSchema {
+		if notUsage[target] {
+			continue
+		}
 		assert.True(t, inRegistry[target],
 			"%s references media(id) but is missing from the registry in "+
 				"internal/store/content/media_usage.go — media using it would be reported as unused", target)
@@ -226,6 +235,6 @@ func TestMediaUsageColumnsAreIndexed(t *testing.T) {
 		t.Logf("%s.%s -> %s", table, column, index)
 	}
 	require.NoError(t, rows.Err())
-	assert.Equal(t, len(content.MediaRefRegistryTargets()), checked,
+	assert.Equal(t, len(content.MediaRefRegistryTargets())+len(content.MediaRefNotUsage()), checked,
 		"every registry target must have been index-checked")
 }
