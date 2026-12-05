@@ -67,6 +67,57 @@ func (s *Server) UploadContentImage(ctx context.Context, req *pb_admin.UploadCon
 	}, nil
 }
 
+// ReplaceMediaPicture puts a new picture into an existing media row: the library's rotate saves the
+// turned photo over itself instead of adding a copy (owner, 05.12). The bytes take the ordinary
+// UploadContentImage route (re-encode, three variants, new object keys) and the row's picture
+// columns are rewritten in place, so the id — and every card, fitting, model and product pointing
+// at it — stays, with its folder, name, colour and topics. The old objects stay in the bucket.
+//
+// Only a raster image row: a video, an SVG or a model has no picture to turn, and swapping it for a
+// raster would silently change what the row is. Teams mode needs no extra gate: each team has its
+// own database, so another team's id is simply not found.
+func (s *Server) ReplaceMediaPicture(ctx context.Context, req *pb_admin.ReplaceMediaPictureRequest) (*pb_admin.ReplaceMediaPictureResponse, error) {
+	if req.GetMediaId() <= 0 {
+		return nil, status.Errorf(codes.InvalidArgument, "media id must be positive, got %d", req.GetMediaId())
+	}
+	if req.GetRawB64Image() == "" {
+		return nil, status.Error(codes.InvalidArgument, "image payload is empty")
+	}
+	id := int(req.GetMediaId())
+	current, err := s.repo.Media().GetMediaById(ctx, id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, status.Error(codes.NotFound, "media not found")
+		}
+		slog.Default().ErrorContext(ctx, "can't load media to replace", slog.Int("id", id), slog.String("err", err.Error()))
+		return nil, status.Error(codes.Internal, "can't load media")
+	}
+	if current.Kind != "" && current.Kind != "image" {
+		return nil, status.Errorf(codes.FailedPrecondition, "only a picture can be replaced, this media is a %s", current.Kind)
+	}
+
+	m, err := s.bucket.ReplaceContentImage(ctx, id, req.GetRawB64Image(), s.bucket.GetBaseFolder(), bucket.GetMediaName())
+	if err != nil {
+		if errors.Is(err, entity.ErrMediaNotFound) {
+			return nil, status.Error(codes.NotFound, "media not found")
+		}
+		slog.Default().ErrorContext(ctx, "can't replace media picture", slog.Int("id", id), slog.String("err", err.Error()))
+		return nil, status.Errorf(codes.Internal, "failed to replace picture: %v", err)
+	}
+
+	// The hero keeps a resolved copy of its media; refresh it like a delete does. Best effort: the
+	// row is already rewritten, and a stale hero picture is not a reason to report the turn failed.
+	if err := s.repo.Hero().RefreshHero(ctx); err != nil {
+		slog.Default().WarnContext(ctx, "media picture replaced but hero not refreshed", slog.Int("id", id), slog.String("err", err.Error()))
+	}
+
+	// Answer with the row as stored (created_at and the rest), falling back to what the bucket built.
+	if fresh, err := s.repo.Media().GetMediaById(ctx, id); err == nil {
+		return &pb_admin.ReplaceMediaPictureResponse{Media: dto.ConvertEntityToCommonMedia(fresh)}, nil
+	}
+	return &pb_admin.ReplaceMediaPictureResponse{Media: m}, nil
+}
+
 // uploadContentImageVerbatim is the preserve_original branch.
 //
 // WHY THE PAYLOAD IS DECODED HERE. The verbatim method takes the raw bytes — it has no base64

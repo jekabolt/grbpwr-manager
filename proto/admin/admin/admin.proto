@@ -171,6 +171,20 @@ service AdminService {
     };
   }
 
+  // ReplaceMediaPicture puts a new picture into an EXISTING media row (a rotated photo): the same
+  // data URL UploadContentImage takes, the same re-encode into full-size / compressed / thumbnail,
+  // blurhash, pixel preview and content hash — written into the row in place. The id, created_at,
+  // folder, file name, colour and topics stay, so every tech card, fitting, model and product that
+  // points at the id shows the new picture. The objects are new keys (the CDN caches the old ones);
+  // the old objects are left in the bucket. Only a raster image row can be replaced: a video, an
+  // SVG or a model is FailedPrecondition. Unknown id (another team's included) is NotFound.
+  rpc ReplaceMediaPicture(ReplaceMediaPictureRequest) returns (ReplaceMediaPictureResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/content/image/replace"
+      body: "*"
+    };
+  }
+
   // DeleteFromBucket deletes objects specified by their keys.
   rpc DeleteFromBucket(DeleteFromBucketRequest) returns (DeleteFromBucketResponse) {
     option (google.api.http) = {delete: "/api/admin/content"};
@@ -5063,6 +5077,17 @@ message ListObjectsPagedRequest {
 
 message ListObjectsPagedResponse {
   repeated common.MediaFull list = 1;
+}
+
+message ReplaceMediaPictureRequest {
+  int32 media_id = 1;
+  // data:[mediatype];base64,[data] — exactly UploadContentImageRequest.raw_b64_image.
+  string raw_b64_image = 2;
+}
+
+message ReplaceMediaPictureResponse {
+  // The same id with its new urls, sizes, blurhash and content hash.
+  common.MediaFull media = 1;
 }
 
 message DeleteFromBucketRequest {
