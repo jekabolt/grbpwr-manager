@@ -22,6 +22,7 @@ func TestLibraryMigrationsReplay(t *testing.T) {
 		"sql/0482_library_folder.sql",
 		"sql/0483_library_media_columns.sql",
 		"sql/0484_library_file_folder.sql",
+		"sql/0493_library_media_labels.sql",
 	} {
 		body, err := os.ReadFile(f)
 		require.NoError(t, err)
@@ -38,7 +39,10 @@ func TestLibraryMigrationsReplay(t *testing.T) {
 	var n int
 	require.NoError(t, testDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.COLUMNS
 		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'media' AND COLUMN_NAME LIKE 'lib\_%'`).Scan(&n))
-	require.Equal(t, 6, n, "media carries the six lib_ columns")
+	require.Equal(t, 7, n, "media carries the six lib_ columns of 0483 and lib_color of 0493")
+	require.NoError(t, testDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.TABLES
+		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'library_media_topic'`).Scan(&n))
+	require.Equal(t, 1, n, "0493 creates library_media_topic")
 	require.NoError(t, testDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.STATISTICS
 		WHERE TABLE_SCHEMA = DATABASE() AND INDEX_NAME IN
 		  ('idx_media_lib_folder', 'idx_media_lib_kind', 'idx_media_lib_source_sha', 'idx_library_file_folder')

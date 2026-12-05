@@ -30,6 +30,7 @@ func libraryMediaFixture(id int) entity.MediaFull {
 	m.SizeBytes = sql.NullInt64{Int64: 1234, Valid: true}
 	m.FolderId = sql.NullInt64{Int64: 3, Valid: true}
 	m.UploadedById = sql.NullInt64{Int64: 7, Valid: true}
+	m.Color = sql.NullString{String: "green", Valid: true}
 	return m
 }
 
@@ -43,6 +44,8 @@ func TestLibraryItemsContentOnlySeesMediaOnly(t *testing.T) {
 	media.EXPECT().GetMediaByIds(mock.Anything, []int{5, 6}).Return(map[int]entity.MediaFull{5: libraryMediaFixture(5)}, nil)
 	media.EXPECT().GetMediaUsage(mock.Anything, []int{5, 6}).
 		Return(map[int][]entity.MediaUsageRef{5: {{Kind: "product", EntityId: 1}}}, nil)
+	lib.EXPECT().MediaTopics(mock.Anything, []int{5, 6}).
+		Return(map[int][]entity.FileTopic{5: {{Id: 11, Name: "shoot"}}}, nil)
 	admin := mocks.NewMockAdmin(t)
 	admin.EXPECT().ListAdminRefs(mock.Anything).Return([]entity.AdminRef{{Id: 7, Username: "pasha"}}, nil)
 	repo := mocks.NewMockRepository(t)
@@ -72,6 +75,10 @@ func TestLibraryItemsContentOnlySeesMediaOnly(t *testing.T) {
 	require.NotNil(t, it.GetMedia())
 	require.EqualValues(t, 5, it.GetMedia().GetId())
 	require.Nil(t, it.GetFile())
+	require.Equal(t, "green", it.GetColor())
+	require.Len(t, it.GetTopics(), 1)
+	require.EqualValues(t, 11, it.GetTopics()[0].GetId())
+	require.Equal(t, "shoot", it.GetTopics()[0].GetName())
 }
 
 func TestLibraryItemsFilesOnlySeesFilesOnly(t *testing.T) {

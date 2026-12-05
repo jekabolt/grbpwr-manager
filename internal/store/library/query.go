@@ -110,6 +110,35 @@ const fileHasMediaTwinSQL = "(lf.sha256 <> ''" +
 	" AND (EXISTS (SELECT 1 FROM media mtw WHERE mtw.lib_source_sha256 = CONVERT(lf.sha256 USING ascii))" +
 	" OR EXISTS (SELECT 1 FROM media mtc WHERE mtc.content_hash = CONVERT(lf.sha256 USING ascii))))"
 
+// mediaTopicSearchSQL is "one of the photo's topics matches the search" (the files search matches
+// topic names too).
+const mediaTopicSearchSQL = "EXISTS (SELECT 1 FROM library_media_topic lmq JOIN file_topic ftq ON ftq.id = lmq.topic_id" +
+	" WHERE lmq.media_id = m.id AND ftq.name LIKE :lib_q ESCAPE '!')"
+
+// mediaTopicsSQL is "the media row alias carries every topic of ids": one EXISTS per topic, the
+// intersection the files filter uses. The binds lib_mt0… are shared by every alias that calls it.
+func mediaTopicsSQL(alias, linkPrefix string, ids []int, params map[string]any) string {
+	conds := make([]string, 0, len(ids))
+	for i, id := range ids {
+		key := fmt.Sprintf("lib_mt%d", i)
+		params[key] = id
+		link := fmt.Sprintf("%s%d", linkPrefix, i)
+		conds = append(conds, fmt.Sprintf(
+			"EXISTS (SELECT 1 FROM library_media_topic %[1]s WHERE %[1]s.media_id = %[2]s.id AND %[1]s.topic_id = :%[3]s)",
+			link, alias, key))
+	}
+	return "(" + strings.Join(conds, " AND ") + ")"
+}
+
+// fileTopicTwinSQL is fileHasMediaTwinSQL narrowed to a twin that carries every topic of ids.
+func fileTopicTwinSQL(ids []int, params map[string]any) string {
+	return "(lf.sha256 <> ''" +
+		" AND (EXISTS (SELECT 1 FROM media mtw WHERE mtw.lib_source_sha256 = CONVERT(lf.sha256 USING ascii) AND " +
+		mediaTopicsSQL("mtw", "lmtw", ids, params) + ")" +
+		" OR EXISTS (SELECT 1 FROM media mtc WHERE mtc.content_hash = CONVERT(lf.sha256 USING ascii) AND " +
+		mediaTopicsSQL("mtc", "lmtc", ids, params) + ")))"
+}
+
 // mediaUsedSQL / mediaFreeSQL are the media used/free predicates over content.UsedMediaFilter's join.
 var (
 	mediaUsedSQL = "(" + content.MediaUsedJoinAlias + ".id IS NOT NULL OR m.id IN (:lib_json_used))"
@@ -259,8 +288,8 @@ func planBranches(b entity.LibraryBranches, f itemFilter) entity.LibraryBranches
 	case entity.LibraryItemAccessPublic:
 		b.Files = false
 	}
-	// Topics and projects exist only on files.
-	if f.ProjectTopicId > 0 || len(f.TopicIds) > 0 {
+	// Projects (and their roles) exist only on files; plain topics are on photos too (0493).
+	if f.ProjectTopicId > 0 {
 		b.Media = false
 	}
 	// Ratios are read off media thumbnails; files have no dimensions.
@@ -441,12 +470,15 @@ func (s *Store) buildQuery(ctx context.Context, b entity.LibraryBranches, full i
 		}
 		if f.Search != "" {
 			q.params["lib_q"] = "%" + escapeLikeBang(f.Search) + "%"
-			cond := "m.lib_file_name LIKE :lib_q ESCAPE '!'"
+			cond := "m.lib_file_name LIKE :lib_q ESCAPE '!' OR " + mediaTopicSearchSQL
 			if id, ok := searchID(f.Search); ok {
 				q.params["lib_qid"] = id
 				cond += " OR m.id = :lib_qid"
 			}
 			where = append(where, "("+cond+")")
+		}
+		if len(f.TopicIds) > 0 {
+			where = append(where, mediaTopicsSQL("m", "lmt", f.TopicIds, q.params))
 		}
 		if f.UploadedById > 0 {
 			where = append(where, "m.lib_uploaded_by_id = :lib_u")
@@ -493,9 +525,16 @@ func (s *Store) buildQuery(ctx context.Context, b entity.LibraryBranches, full i
 		where := []string{base}
 		// One item per picture: while the media branch runs in this same query, a file with a media
 		// twin is shown as that media only. A files-only list (sources=[FILE]: the notes and label
-		// pickers, whose FKs need the file row; a topic filter; a caller without media) keeps it.
-		// access=PRIVATE drops it always: a published original is not private any more.
-		if q.media || f.Access == entity.LibraryItemAccessPrivate {
+		// pickers, whose FKs need the file row; a project filter; a caller without media) keeps it.
+		// access=PRIVATE drops it always: a published original is not private any more. Under a
+		// topic filter the twin hides the file only when the twin itself carries every topic, so a
+		// file labelled before its photo was is still found by its topics, and never twice.
+		switch {
+		case f.Access == entity.LibraryItemAccessPrivate:
+			where = append(where, "NOT "+fileHasMediaTwinSQL)
+		case q.media && len(f.TopicIds) > 0:
+			where = append(where, "NOT "+fileTopicTwinSQL(f.TopicIds, q.params))
+		case q.media:
 			where = append(where, "NOT "+fileHasMediaTwinSQL)
 		}
 		if len(kindValues) > 0 {

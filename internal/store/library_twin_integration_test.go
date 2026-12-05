@@ -160,6 +160,27 @@ func TestLibraryItemsHideMediaTwin(t *testing.T) {
 		assert.Equal(t, len(allFiles), folders[i].ItemCount)
 	})
 
+	t.Run("a topic filter: each picture once, by its own labels", func(t *testing.T) {
+		topic := insertFileTopicFixture(ctx, t, "test-lib-twin-topic")
+		t.Cleanup(func() { _, _ = testDB.Exec(`DELETE FROM library_media_topic WHERE topic_id = ?`, topic) })
+		// copied was labelled before its photo was: the file is still found by the topic.
+		linkFileTopicFixture(ctx, t, copied.id, topic)
+		// sameBytes and its photo both carry the topic: the photo only.
+		linkFileTopicFixture(ctx, t, sameBytes.id, topic)
+		_, err := lib.LabelItems(ctx, entity.LibraryLabelChange{MediaIds: []int{twinSame.id, other.id}, AddTopicIds: []int{topic}})
+		require.NoError(t, err)
+
+		f := scope
+		f.TopicIds = []int{topic}
+		want := []libFixture{copied, twinSame, other}
+		got, total := listAll(both, f)
+		assert.ElementsMatch(t, fixtureKeys(want), got)
+		assert.Equal(t, len(want), total)
+		fc, err := lib.Facets(ctx, both, f)
+		require.NoError(t, err)
+		assert.Equal(t, len(want), fc.Total)
+	})
+
 	t.Run("the twin file itself stays readable", func(t *testing.T) {
 		lf, err := s.Files().GetFileById(ctx, copied.id)
 		require.NoError(t, err)
