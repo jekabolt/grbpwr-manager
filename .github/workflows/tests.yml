@@ -2,6 +2,7 @@ name: Backend tests
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - "**/*.go"
       - "go.mod"
@@ -24,6 +25,7 @@ on:
       - "scripts/known-red-unit.txt"
       - "internal/store/known-red.txt"
       - ".github/workflows/tests.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -33,7 +35,49 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Always: generate sources, compile everything incl. test files (~3 min). The full DB gate below is
+  # optional until own runners (owner 05.12).
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out backend
+        uses: actions/checkout@v4
+
+      - name: Install system libraries for cgo (go-webp, libheif)
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libwebp-dev libheif-dev libheif-plugin-libde265
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install Buf
+        uses: bufbuild/buf-setup-action@v1
+        with:
+          version: 1.28.0
+
+      - name: Install generators
+        run: |
+          go install github.com/deepmap/oapi-codegen/cmd/oapi-codegen@v1.16.3
+          go install github.com/vektra/mockery/v2@v2.52.2
+
+      - name: Generate ignored Go sources
+        run: |
+          buf generate
+          make generate-resend-client generate-mocks
+
+      - name: Build and compile tests
+        run: |
+          go build ./...
+          go test -count=1 -run '^$' ./...
+
   tests:
+    # Full DB test gate (~13 min): only with the `full-ci` label, a manual run or the nightly run.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     services:
