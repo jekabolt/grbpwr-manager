@@ -126,13 +126,10 @@ func TestFilesProjectStyleLinks(t *testing.T) {
 		require.NoError(t, err)
 		require.Zero(t, rows, "отказ обязан быть ПОЛНЫМ: строки после него остаться не может")
 
-		// Повышение той же темы до проекта делает ту же привязку законной — иначе отказ выше
-		// доказывал бы только, что привязка сломана вообще.
-		_, err = s.Files().UpdateTopicMeta(admin, entity.FileTopicMetaUpdate{
-			TopicId: plain, Kind: entity.FileTopicKindProject,
-		})
-		require.NoError(t, err)
-		require.NoError(t, s.Files().LinkTopicStyle(admin, plain, style))
+		// A project (the existing-row path; promotion is retired) takes the same link, otherwise the
+		// refusal above would only prove the link is broken altogether.
+		project := insertProjectTopicFixture(ctx, t, s, "test-ps-plain-vs-project")
+		require.NoError(t, s.Files().LinkTopicStyle(admin, project, style))
 	})
 
 	t.Run("заархивированный проект привязку ПРИНИМАЕТ", func(t *testing.T) {
@@ -275,13 +272,11 @@ func TestFilesProjectStyleLinks(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, links, "карточка вещи больше не показывает понижённый проект")
 
-		// Повышение обратно НЕ воскрешает привязки: разметку, которой никто не ставил, вернуть
-		// нельзя, и молчаливое воскрешение было бы хуже потери.
-		res, err = s.Files().UpdateTopicMeta(admin, entity.FileTopicMetaUpdate{
+		// Promoting back is refused (projects are retired), and the links stay gone.
+		_, err = s.Files().UpdateTopicMeta(admin, entity.FileTopicMetaUpdate{
 			TopicId: project, Kind: entity.FileTopicKindProject,
 		})
-		require.NoError(t, err)
-		require.Zero(t, res.ClearedStyles, "повышение ничего не снимает")
+		require.ErrorIs(t, err, entity.ErrFileTopicProjectRetired)
 		back, err := storeScalarInt(ctx,
 			`SELECT COUNT(*) FROM file_topic_tech_card WHERE topic_id = ?`, project)
 		require.NoError(t, err)

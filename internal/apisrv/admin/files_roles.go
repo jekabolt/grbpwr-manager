@@ -58,6 +58,9 @@ func (s *Server) UpdateFileTopicMeta(ctx context.Context, req *pb_admin.UpdateFi
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, status.Error(codes.NotFound, "topic not found")
 		}
+		if errors.Is(err, entity.ErrFileTopicProjectRetired) {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
 		slog.Default().ErrorContext(ctx, "can't update file topic meta", slog.String("err", err.Error()))
 		return nil, status.Error(codes.Internal, "can't update topic")
 	}

@@ -235,3 +235,19 @@ func TestUpdateFileTopicMetaReportsBothLosses(t *testing.T) {
 	require.Equal(t, int32(2), resp.ClearedStyles,
 		"второе число обязано доехать: без него понижение, снявшее дюжину привязок, снаружи неотличимо от понижения, не снявшего ни одной")
 }
+
+// TestUpdateFileTopicMetaRefusesNewProject: projects are retired, so plain → project is
+// InvalidArgument, not Internal.
+func TestUpdateFileTopicMetaRefusesNewProject(t *testing.T) {
+	files := mocks.NewMockFiles(t)
+	files.EXPECT().UpdateTopicMeta(mock.Anything, mock.Anything).
+		Return(entity.FileTopicMetaResult{}, entity.ErrFileTopicProjectRetired)
+	repo := mocks.NewMockRepository(t)
+	repo.EXPECT().Files().Return(files)
+
+	s := &Server{repo: repo}
+	_, err := s.UpdateFileTopicMeta(context.Background(), &pb_admin.UpdateFileTopicMetaRequest{
+		TopicId: 1, Kind: "project",
+	})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+}

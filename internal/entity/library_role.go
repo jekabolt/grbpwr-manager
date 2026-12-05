@@ -54,6 +54,10 @@ func ParseFileTopicKind(s string) (FileTopicKind, error) {
 var (
 	// ErrFileTopicKindUnknown — тип темы, которого нет в схеме. InvalidArgument у вызывающего.
 	ErrFileTopicKindUnknown = errors.New("unknown file topic kind")
+	// ErrFileTopicProjectRetired: projects are being folded into tags, so no topic becomes a project
+	// any more (an existing project still reads and keeps its dates/archive editable).
+	// InvalidArgument at the caller.
+	ErrFileTopicProjectRetired = errors.New("projects are retired: a topic can no longer become a project")
 	// ErrFileTopicKindMismatch запрещает слияние тем РАЗНЫХ типов. Слить проект в обычную тему
 	// нечем: у проекта есть даты, архив и роли на строках связи, у ярлыка ничего этого нет, и
 	// вопрос «что станет с ролями» не имеет хорошего ответа. Хуже того, роли уехали бы на строки
