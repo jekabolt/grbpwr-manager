@@ -2119,6 +2119,19 @@ type (
 		FileUsedIDs(ctx context.Context, ids []int) (map[int]bool, error)
 		ListFolders(ctx context.Context, b entity.LibraryBranches, f entity.LibraryItemFilter) ([]entity.LibraryFolder, error)
 		GetFolderZip(ctx context.Context, id int, access entity.LibraryFolderZipAccess) (*entity.LibraryFolderZip, error)
+		// Folder share link (0495): level team | link, epoch model of the file link.
+		// GetFolder reads one folder (entity.ErrFolderNotFound when missing).
+		GetFolder(ctx context.Context, id int) (*entity.LibraryFolder, error)
+		GetFolderAccess(ctx context.Context, folderID int) (*entity.LibraryFolderAccess, error)
+		SetFolderAccess(ctx context.Context, folderID int, level entity.LibraryFolderAccessLevel, ttlHours int, actor string) (*entity.LibraryFolderAccess, error)
+		RotateFolderLink(ctx context.Context, folderID int) (*entity.LibraryFolderPublicAccess, error)
+		ListSharedFolders(ctx context.Context) ([]entity.SharedLibraryFolder, error)
+		// The public route's reads: sql.ErrNoRows when the folder / item is not reachable by the link.
+		GetFolderByPublicLink(ctx context.Context, folderID int) (*entity.LibraryFolderLinkTarget, error)
+		ListFolderPublicItems(ctx context.Context, folderID int) ([]entity.LibraryFolderPublicItem, error)
+		GetFolderPublicFile(ctx context.Context, folderID, fileID int) (*entity.LibraryFileLinkTarget, error)
+		GetFolderPublicMedia(ctx context.Context, folderID, mediaID int) (*entity.LibraryFolderPublicMedia, error)
+		RecordFolderPublicAccess(ctx context.Context, counts map[int]int64, last map[int]time.Time) error
 	}
 
 	Admin interface {

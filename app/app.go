@@ -1269,6 +1269,10 @@ func (a *App) Start(ctx context.Context) error {
 	}
 	a.fileLinkSvc = fileLinkSvc
 	a.hs.SetFileLinkHandler(fileLinkSvc.Handler())
+	// The folder link (/api/fd/{token}, 0495) rides the same service: same minter, limiters and
+	// stats loop; photos stream from the bucket through the route.
+	fileLinkSvc.SetFolders(a.db.Library(), a.b)
+	a.hs.SetFolderLinkHandler(fileLinkSvc.FolderHandler())
 	a.adminS.SetFileLinkService(fileLinkSvc)
 
 	// Files-library upload (POST /api/files/upload). The only admin write that is not

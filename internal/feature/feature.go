@@ -335,6 +335,8 @@ var routeFeatures = map[route][]Key{
 	{method: "HEAD", pattern: "/api/rp/{token}"}: {Core},
 	{method: "GET", pattern: "/api/f/{token}"}:   {Core},
 	{method: "HEAD", pattern: "/api/f/{token}"}:  {Core},
+	{method: "GET", pattern: "/api/fd/{token}"}:  {Core},
+	{method: "HEAD", pattern: "/api/fd/{token}"}: {Core},
 }
 
 // ForRoute returns the features required by a non-gRPC admin-side route.
