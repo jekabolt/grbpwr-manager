@@ -245,6 +245,14 @@ type LibraryRatioCount struct {
 	Count int
 }
 
+// LibraryUploaderCount is one account of the «uploaded by» facet and its row count. Username is
+// the account's handle (disabled accounts included: they still uploaded).
+type LibraryUploaderCount struct {
+	AdminId  int
+	Username string
+	Count    int
+}
+
 // LibraryFacets answers GetLibraryFacets: every count is under the same filter minus its own axis.
 type LibraryFacets struct {
 	Months []MonthCount
@@ -259,6 +267,9 @@ type LibraryFacets struct {
 	AccessPublic  int
 	// Types counts the filter minus its types axis, zero counts left out, in LibraryFileTypes order.
 	Types []LibraryFileTypeCount
+	// Uploaders counts the filter minus its uploaded_by_id axis: every account with at least one row,
+	// most rows first, then by username. Rows without a resolved uploader are left out.
+	Uploaders []LibraryUploaderCount
 }
 
 // Folder rules (store internal/store/library/folders.go).

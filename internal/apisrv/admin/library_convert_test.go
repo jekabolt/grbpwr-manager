@@ -143,3 +143,20 @@ func TestLibraryFileTypeEnumMatchesProto(t *testing.T) {
 		t.Errorf("filter types = %v", filter.Types)
 	}
 }
+
+func TestLibraryFacetsToPbUploaders(t *testing.T) {
+	out := libraryFacetsToPb(&entity.LibraryFacets{Uploaders: []entity.LibraryUploaderCount{
+		{AdminId: 7, Username: "kirill", Count: 12},
+		{AdminId: 3, Username: "anna", Count: 1},
+	}})
+	got := out.GetUploaders()
+	if len(got) != 2 {
+		t.Fatalf("uploaders = %d, want 2", len(got))
+	}
+	if got[0].GetAdminId() != 7 || got[0].GetUsername() != "kirill" || got[0].GetCount() != 12 {
+		t.Errorf("first uploader = %v", got[0])
+	}
+	if got[1].GetAdminId() != 3 || got[1].GetUsername() != "anna" || got[1].GetCount() != 1 {
+		t.Errorf("second uploader = %v", got[1])
+	}
+}
