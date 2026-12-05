@@ -16,7 +16,7 @@ func LaneOf(fullMethod string) Lane {
 	switch m {
 	case "ExportTechCardArchive", "CommitTechCardImport", "ApplyTechCardImportColorways",
 		"UploadContentImage", "UploadContentVideo", "UploadContentModel", "UploadContentVector",
-		"UploadPattern", "ImportDesignVector", "SplitDesignPicture", "CopyLibraryFileToMedia",
+		"UploadPattern", "ReplaceMediaPicture", "ImportDesignVector", "SplitDesignPicture", "CopyLibraryFileToMedia",
 		"CloneStyleForSeason", "ExportJpkV7M", "ExportOssReturn", "ImportBankCsv", "FileTechCardsIntoLibrary":
 		return Heavy
 	case "AnalyzeTechCardConstruction", "ClassifyPatternPages", "DraftDesignIdea", "DraftFittingEdits",

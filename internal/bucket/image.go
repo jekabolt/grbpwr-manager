@@ -215,7 +215,7 @@ func (b *Bucket) uploadImageObj(ctx context.Context, img image.Image, folder, im
 	}
 	pp := PixelPreview(thumbImg)
 
-	mediaId, err := b.ms.AddMedia(ctx, &entity.MediaItem{
+	mediaId, err := b.recordMedia(ctx, &entity.MediaItem{
 		FullSizeMediaURL:   fullSize.MediaUrl,
 		FullSizeWidth:      int(fullSize.Width),
 		FullSizeHeight:     int(fullSize.Height),
@@ -232,7 +232,7 @@ func (b *Bucket) uploadImageObj(ctx context.Context, img image.Image, folder, im
 	if err != nil {
 		// All three objects are in S3 but no row references them: clean them up.
 		b.cleanupUploadedVariants(ctx, fullSize, compressed, thumbnail)
-		return nil, fmt.Errorf("failed to add media to db: %v", err)
+		return nil, fmt.Errorf("failed to add media to db: %w", err)
 	}
 
 	return &pb_common.MediaFull{
@@ -419,7 +419,7 @@ func (b *Bucket) uploadVerbatimImageObj(ctx context.Context, v verbatimImage, fo
 	}
 	pp := PixelPreview(thumbImg)
 
-	mediaId, err := b.ms.AddMedia(ctx, &entity.MediaItem{
+	mediaId, err := b.recordMedia(ctx, &entity.MediaItem{
 		FullSizeMediaURL:   full.MediaUrl,
 		FullSizeWidth:      int(full.Width),
 		FullSizeHeight:     int(full.Height),

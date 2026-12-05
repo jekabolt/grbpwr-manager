@@ -2034,6 +2034,11 @@ type (
 		GetMediaById(ctx context.Context, id int) (*entity.MediaFull, error)
 		GetMediaByIds(ctx context.Context, ids []int) (map[int]entity.MediaFull, error)
 		DeleteMediaById(ctx context.Context, id int) error
+		// ReplaceMediaPicture writes a new picture (urls, sizes, blurhash, pixel preview, content
+		// hash) into row id in place; id, created_at and every lib_* column stay. A row twinned to
+		// a library file by its old content hash keeps that twin (lib_source_sha256 pins it). No
+		// row = entity.ErrMediaNotFound.
+		ReplaceMediaPicture(ctx context.Context, id int, media *entity.MediaItem) error
 		ListMediaPaged(ctx context.Context, limit, offset int, orderFactor entity.OrderFactor) ([]entity.MediaFull, error)
 		ListMediaMonths(ctx context.Context) ([]entity.MonthCount, error)
 		// ListMediaFacets counts the entire media library by client-visible content type,
@@ -2627,6 +2632,11 @@ type (
 
 	FileStore interface {
 		UploadContentImage(ctx context.Context, rawB64Image, folder, imageName string) (*pb_common.MediaFull, error)
+		// ReplaceContentImage runs UploadContentImage's pipeline (new object keys) but writes the
+		// result into media row mediaID instead of a new row (Media.ReplaceMediaPicture). The old
+		// objects stay in the bucket. A missing row wraps entity.ErrMediaNotFound and the new
+		// objects are removed.
+		ReplaceContentImage(ctx context.Context, mediaID int, rawB64Image, folder, imageName string) (*pb_common.MediaFull, error)
 		// UploadContentImageBytes is UploadContentImage for raw bytes (a direct upload's staged
 		// object): same re-encoding pipeline, same ceilings expressed for a decoded payload.
 		UploadContentImageBytes(ctx context.Context, raw []byte, declaredContentType, folder, imageName string) (*pb_common.MediaFull, error)
