@@ -168,15 +168,17 @@ type LibraryFolder struct {
 	Color    string        `db:"color"`
 	// SystemRole marks a folder the server keeps for tech card files ("" = an ordinary folder);
 	// TechCardId is its card (0 for user folders and collection folders).
-	SystemRole  string        `db:"system_role"`
-	TechCardId  int           `db:"tech_card_id"`
-	CreatedById sql.NullInt64 `db:"created_by_id"`
-	CreatedAt   time.Time     `db:"created_at"`
-	UpdatedAt   time.Time     `db:"updated_at"`
-	ItemCount   int           `db:"item_count"`
-	ChildCount  int           `db:"child_count"`
-	TopicIds    []int         `db:"-"`
-	Matches     bool          `db:"-"`
+	SystemRole string `db:"system_role"`
+	TechCardId int    `db:"tech_card_id"`
+	// AccessLevel is team | link (0495): `link` opens the folder outside the panel (/api/fd).
+	AccessLevel LibraryFolderAccessLevel `db:"access_level"`
+	CreatedById sql.NullInt64            `db:"created_by_id"`
+	CreatedAt   time.Time                `db:"created_at"`
+	UpdatedAt   time.Time                `db:"updated_at"`
+	ItemCount   int                      `db:"item_count"`
+	ChildCount  int                      `db:"child_count"`
+	TopicIds    []int                    `db:"-"`
+	Matches     bool                     `db:"-"`
 }
 
 // LibraryLabelChange is one LabelLibraryItems call: deltas over a set of files, photos (media) and

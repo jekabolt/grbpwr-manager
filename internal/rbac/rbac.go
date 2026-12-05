@@ -1126,6 +1126,11 @@ var allowlist = map[string]entity.AccessLevel{
 	"LabelLibraryItems":          entity.AccessWrite,
 	"CreateLibraryFolderZipLink": entity.AccessRead,
 	"MoveLibraryItems":           entity.AccessWrite,
+	// Folder share link (0495): read the level / link with library read, change it with folder write
+	// (the handler gates: requireFolderWrite plus the folder's creator or full access).
+	"GetLibraryFolderAccess":  entity.AccessRead,
+	"SetLibraryFolderAccess":  entity.AccessWrite,
+	"RotateLibraryFolderLink": entity.AccessWrite,
 }
 
 // EncodePermissions formats a permission set as the "section:access" strings

@@ -83,7 +83,7 @@ func ClassifyPath(path string) Class {
 	case under(path, "/api/frontend"), under(path, "/api/webhooks"):
 		return ClassStorefront
 	case under(path, "/api/p"), under(path, "/api/pv"), under(path, "/api/rp"), under(path, "/api/f"),
-		under(path, "/api/lz"):
+		under(path, "/api/fd"), under(path, "/api/lz"):
 		return ClassToken
 	case under(path, "/api"):
 		// Any other /api path has no handler (404) and must not run with a team.

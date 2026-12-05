@@ -191,14 +191,15 @@ func libraryFilterFromPb(f *pb_admin.LibraryItemFilter) entity.LibraryItemFilter
 // libraryFolderToPb converts one folder; a NULL parent is 0 (root).
 func libraryFolderToPb(f entity.LibraryFolder) *pb_admin.LibraryFolder {
 	out := &pb_admin.LibraryFolder{
-		Id:         int32(f.Id),
-		Name:       f.Name,
-		ItemCount:  int32(f.ItemCount),
-		ChildCount: int32(f.ChildCount),
-		Color:      f.Color,
-		Matches:    f.Matches,
-		SystemRole: f.SystemRole,
-		TechCardId: int32(f.TechCardId),
+		Id:          int32(f.Id),
+		Name:        f.Name,
+		ItemCount:   int32(f.ItemCount),
+		ChildCount:  int32(f.ChildCount),
+		Color:       f.Color,
+		Matches:     f.Matches,
+		SystemRole:  f.SystemRole,
+		TechCardId:  int32(f.TechCardId),
+		AccessLevel: string(f.AccessLevel),
 	}
 	for _, topicID := range f.TopicIds {
 		out.TopicIds = append(out.TopicIds, int32(topicID))

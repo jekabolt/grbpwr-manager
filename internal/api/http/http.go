@@ -187,6 +187,7 @@ type Server struct {
 	tcArchiveUploadHandler  http.Handler
 	directUploads           DirectUploadHandlers
 	fileLinkHandler         http.Handler
+	folderLinkHandler       http.Handler
 	libraryFolderZipHandler http.Handler
 	teamLogoHandler         http.Handler
 	avatarHandler           http.Handler
@@ -391,6 +392,12 @@ func (s *Server) SetRunPackHandler(h http.Handler) {
 // вернули в `team`, обязан быть мёртв — см. internal/fileaccess.
 func (s *Server) SetFileLinkHandler(h http.Handler) {
 	s.fileLinkHandler = h
+}
+
+// SetFolderLinkHandler registers the public library-folder link endpoint (/api/fd/{token}, 0495):
+// the folder's listing and its items, same posture as /api/f (the token is the credential).
+func (s *Server) SetFolderLinkHandler(h http.Handler) {
+	s.folderLinkHandler = h
 }
 
 // SetLibraryFolderZipHandler registers the signed folder download route (/api/lz/{token}).
@@ -935,6 +942,12 @@ func (s *Server) setupHTTPAPI(ctx context.Context, auth *auth.Server) (http.Hand
 		if s.fileLinkHandler != nil {
 			r.Method(http.MethodGet, "/f/{token}", s.fileLinkHandler)
 			r.Method(http.MethodHead, "/f/{token}", s.fileLinkHandler)
+		}
+		// Public library-folder link (/api/fd/{token}, scope 'd'); items by query param, so the
+		// token stays the single segment the tenant edge reads.
+		if s.folderLinkHandler != nil {
+			r.Method(http.MethodGet, "/fd/{token}", s.folderLinkHandler)
+			r.Method(http.MethodHead, "/fd/{token}", s.folderLinkHandler)
 		}
 		// Folder ZIP download (/api/lz/{token}) is GET-only: unlike the other public links its
 		// response is a streamed archive, and a HEAD would misleadingly promise a body length.

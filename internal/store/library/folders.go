@@ -36,7 +36,7 @@ const mysqlErrDupEntry = 1062
 // folderCols are the library_folder columns entity.LibraryFolder carries. Named, not *, so the
 // STORED parent_key never meets a struct that has no field for it.
 const folderCols = `id, parent_id, name, COALESCE(color, '') AS color, COALESCE(system_role, '') AS system_role,
-	COALESCE(tech_card_id, 0) AS tech_card_id, created_by_id, created_at, updated_at`
+	COALESCE(tech_card_id, 0) AS tech_card_id, access_level, created_by_id, created_at, updated_at`
 
 func isFolderColor(c string) bool {
 	switch c {

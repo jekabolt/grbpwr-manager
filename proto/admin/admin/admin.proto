@@ -4933,6 +4933,33 @@ service AdminService {
     };
   }
 
+  // FOLDER LINK — a folder shared like a file (folder-share lane). Levels are team | link only:
+  // `people` would hide the folder inside the team, a visibility rule folders do not have. `link`
+  // opens /api/fd/{token}: a public listing of every library file and photo in the folder and its
+  // subfolders, read live (files added later appear, files moved out disappear). Files at level
+  // `people` and tech card pattern mirrors are never listed: sharing a folder does not change a
+  // file's own access. Same epoch model as RotateLibraryFileLink. A folder of another team does not
+  // exist for the caller (NotFound).
+  //
+  // Get needs files:read; Set / Rotate need files:write AND the folder's creator or a super admin.
+  rpc GetLibraryFolderAccess(GetLibraryFolderAccessRequest) returns (GetLibraryFolderAccessResponse) {
+    option (google.api.http) = {get: "/api/admin/library/folders/{id}/access"};
+  }
+
+  rpc SetLibraryFolderAccess(SetLibraryFolderAccessRequest) returns (SetLibraryFolderAccessResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/library/folders/access/set"
+      body: "*"
+    };
+  }
+
+  rpc RotateLibraryFolderLink(RotateLibraryFolderLinkRequest) returns (RotateLibraryFolderLinkResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/library/folders/access/rotate"
+      body: "*"
+    };
+  }
+
   // LabelLibraryItems puts the same labels on a set of library files, photos (media) and folders
   // in one transaction, all or nothing: the «⋯» menu of one tile and the select bar's colour /
   // topic for many. It carries DELTAS, never sets — a bulk action has not seen every item's labels
@@ -8247,6 +8274,9 @@ message ListSharedLibraryFilesRequest {
 message ListSharedLibraryFilesResponse {
   repeated SharedLibraryFile files = 1;
   int32 total = 2;
+  // folders open by link — only on the first page (offset 0) and for level "" or "link"; not in
+  // total. A folder has no `people` level.
+  repeated SharedLibraryFolder folders = 3;
 }
 
 message CreateLibraryNoteRequest {
@@ -16537,6 +16567,8 @@ message LibraryFolder {
   string system_role = 10;
   // tech_card_id is the card a system folder belongs to; 0 = none (user folders, collection folders).
   int32 tech_card_id = 11;
+  // access_level is team | link (see SetLibraryFolderAccess).
+  string access_level = 12;
 }
 
 message ListLibraryFoldersRequest {
@@ -16599,6 +16631,44 @@ message CreateLibraryFolderZipLinkResponse {
   google.protobuf.Timestamp expires_at = 2;
   int64 total_bytes = 3; // sum of the files' sizes, for progress
   int32 file_count = 4;
+}
+
+message GetLibraryFolderAccessRequest {
+  int32 id = 1; // folder id (path param)
+}
+
+message GetLibraryFolderAccessResponse {
+  // The file's access shape: level team | link, people always empty, link as for a file (url empty
+  // unless the folder is at level `link`).
+  LibraryFileAccess access = 1;
+}
+
+message SetLibraryFolderAccessRequest {
+  int32 folder_id = 1;
+  string level = 2; // team | link; anything else is refused
+  // link_ttl: life of the public link in hours, 24 / 168 / 720, 0 = no expiry. Read only at `link`.
+  int32 link_ttl = 3;
+}
+
+message SetLibraryFolderAccessResponse {
+  LibraryFileAccess access = 1;
+}
+
+message RotateLibraryFolderLinkRequest {
+  int32 folder_id = 1;
+}
+
+message RotateLibraryFolderLinkResponse {
+  LibraryFilePublicLink link = 1; // the NEW link; the old one is already dead
+}
+
+// SharedLibraryFolder is a folder open by link on the shared screen.
+message SharedLibraryFolder {
+  LibraryFolder folder = 1;
+  LibraryFilePublicLink link = 2;
+  string shared_by = 3; // who put the folder on `link` last
+  google.protobuf.Timestamp shared_at = 4;
+  int32 file_count = 5; // what the public page lists right now (subfolders included)
 }
 
 message LabelLibraryItemsRequest {
