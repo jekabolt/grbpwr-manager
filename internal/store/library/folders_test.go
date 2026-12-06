@@ -20,6 +20,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/libraryzip"
 	"github.com/jekabolt/grbpwr-manager/internal/store"
 	"github.com/jekabolt/grbpwr-manager/internal/testdbguard"
+	"github.com/jekabolt/grbpwr-manager/internal/testdbguard/pkgdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,11 +41,15 @@ func libraryDB(t *testing.T) (dependency.Repository, *sql.DB) {
 		t.Skip("library folder DB tests run only against a disposable container (CI=1)")
 	}
 	host, port := os.Getenv("MYSQL_HOST"), os.Getenv("MYSQL_PORT")
-	user, pass, name := os.Getenv("MYSQL_USER"), os.Getenv("MYSQL_PASSWORD"), os.Getenv("MYSQL_DATABASE")
+	user, name := os.Getenv("MYSQL_USER"), os.Getenv("MYSQL_DATABASE")
 	if host == "" || port == "" || user == "" || name == "" {
 		t.Skip("MYSQL_* of the disposable container are not set")
 	}
-	dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?parseTime=true&multiStatements=true", user, pass, host, port, name)
+	// A database of its own (grbpwr_library_test): store packages run in parallel, no -p 1.
+	dsn, err := pkgdb.DSN("library")
+	if err != nil {
+		t.Fatalf("library DB tests: %v", err)
+	}
 	if err := testdbguard.CheckMySQLDSN(dsn); err != nil {
 		t.Fatalf("library DB tests refuse to open MySQL: %v", err)
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/store"
 	"github.com/jekabolt/grbpwr-manager/internal/store/design"
 	"github.com/jekabolt/grbpwr-manager/internal/testdbguard"
+	"github.com/jekabolt/grbpwr-manager/internal/testdbguard/pkgdb"
 	"github.com/jmoiron/sqlx"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
@@ -61,12 +62,15 @@ func probeRepository(t *testing.T) (dependency.Repository, *sql.DB) {
 		t.Skip("design band DB probes run only against a disposable container (CI=1)")
 	}
 	host, port := os.Getenv("MYSQL_HOST"), os.Getenv("MYSQL_PORT")
-	user, pass, name := os.Getenv("MYSQL_USER"), os.Getenv("MYSQL_PASSWORD"), os.Getenv("MYSQL_DATABASE")
+	user, name := os.Getenv("MYSQL_USER"), os.Getenv("MYSQL_DATABASE")
 	if host == "" || port == "" || user == "" || name == "" {
 		t.Skip("MYSQL_* of the disposable container are not set")
 	}
-	dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?parseTime=true&multiStatements=true",
-		user, pass, host, port, name)
+	// A database of its own (grbpwr_design_test): store packages run in parallel, no -p 1.
+	dsn, err := pkgdb.DSN("design")
+	if err != nil {
+		t.Fatalf("design DB tests: %v", err)
+	}
 	if err := testdbguard.CheckMySQLDSN(dsn); err != nil {
 		t.Fatalf("design DB probes refuse to open MySQL: %v", err)
 	}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"os"
 	"strconv"
 	"sync"
@@ -18,6 +17,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/store"
 	"github.com/jekabolt/grbpwr-manager/internal/testdbguard"
+	"github.com/jekabolt/grbpwr-manager/internal/testdbguard/pkgdb"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -39,11 +39,15 @@ func conversionRepository(t *testing.T) (dependency.Repository, *sql.DB) {
 		t.Skip("material conversion DB tests require CI=1 and a disposable local MySQL database")
 	}
 	host, port := os.Getenv("MYSQL_HOST"), os.Getenv("MYSQL_PORT")
-	user, pass, name := os.Getenv("MYSQL_USER"), os.Getenv("MYSQL_PASSWORD"), os.Getenv("MYSQL_DATABASE")
+	user, name := os.Getenv("MYSQL_USER"), os.Getenv("MYSQL_DATABASE")
 	if host == "" || port == "" || user == "" || name == "" {
 		t.Skip("MYSQL_* for the disposable database are not set")
 	}
-	dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?parseTime=true&multiStatements=true", user, pass, host, port, name)
+	// A database of its own (grbpwr_inventory_test): store packages run in parallel, no -p 1.
+	dsn, err := pkgdb.DSN("inventory")
+	if err != nil {
+		t.Fatalf("inventory DB tests: %v", err)
+	}
 	if err := testdbguard.CheckMySQLDSN(dsn); err != nil {
 		t.Fatalf("material conversion DB tests refuse to open MySQL: %v", err)
 	}
