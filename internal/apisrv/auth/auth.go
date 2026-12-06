@@ -19,6 +19,8 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/dependency"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/middleware"
+	"github.com/jekabolt/grbpwr-manager/internal/platformauth"
+	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
 	"github.com/jekabolt/grbpwr-manager/internal/ratelimit"
 	"github.com/jekabolt/grbpwr-manager/internal/rbac"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
@@ -268,16 +270,37 @@ func (s *Server) jwtIssueOpts() *jwt.IssueOpts {
 // Login get auth token for provided username and password.
 func (s *Server) Login(ctx context.Context, req *auth.LoginRequest) (*auth.LoginResponse, error) {
 	username := strings.ToLower(req.Username)
-
-	// Throttle online password guessing per IP and per targeted username before
-	// doing any (expensive) PBKDF2 work or DB lookup.
 	ip := middleware.GetClientIP(ctx)
-	if err := s.rateLimiter.check(ip, username); err != nil {
+	attemptKey := platformauth.AuthAttemptKey("legacy-password", username, ip)
+	policy := platformstore.AuthAttemptPolicy{Window: platformauth.PasswordFailureWindow,
+		MaxFailures: platformauth.MaxPasswordFailures, BlockFor: platformauth.PasswordFailureWindow}
+
+	// Teams mode shares attempts through the control-plane database; single-tenant mode keeps the
+	// legacy in-process guard because it has no control plane to persist them in.
+	if s.platform.store != nil {
+		blocked, err := s.platform.store.AuthAttemptBlocked(ctx, attemptKey, s.clockNow(), policy)
+		if err != nil {
+			slog.Default().ErrorContext(ctx, "login attempt lookup failed", slog.String("err", err.Error()))
+			return nil, status.Error(codes.Unavailable, "sign-in unavailable, try again")
+		}
+		if blocked {
+			return nil, status.Error(codes.ResourceExhausted, "too many attempts, please try again later")
+		}
+	} else if err := s.rateLimiter.check(ip, username); err != nil {
 		slog.Default().WarnContext(ctx, "login attempt throttled",
 			slog.String("ip", ip),
 			slog.String("username", username),
 		)
 		return nil, err
+	}
+	fail := func() (*auth.LoginResponse, error) {
+		if s.platform.store != nil {
+			if _, err := s.platform.store.RecordAuthFailure(ctx, attemptKey, s.clockNow(), policy); err != nil {
+				slog.Default().ErrorContext(ctx, "login attempt write failed", slog.String("err", err.Error()))
+				return nil, status.Error(codes.Unavailable, "sign-in unavailable, try again")
+			}
+		}
+		return nil, status.Error(codes.Unauthenticated, "not authenticated")
 	}
 
 	account, err := s.adminRepository.GetAccountWithPermissions(ctx, username)
@@ -295,7 +318,8 @@ func (s *Server) Login(ctx context.Context, req *auth.LoginRequest) (*auth.Login
 				slog.String("err", err.Error()),
 			)
 		}
-		return nil, status.Errorf(codes.Unauthenticated, "not authenticated")
+		_ = s.pwhash.Validate(req.Password, s.masterHash)
+		return fail()
 	}
 
 	// Teams mode: a linked team #1 admin's password is the control plane's (platform.go).
@@ -309,7 +333,13 @@ func (s *Server) Login(ctx context.Context, req *auth.LoginRequest) (*auth.Login
 		slog.Default().WarnContext(ctx, "login attempt with invalid password",
 			slog.String("username", username),
 		)
-		return nil, status.Errorf(codes.Unauthenticated, "not authenticated")
+		return fail()
+	}
+	if s.platform.store != nil {
+		if err := s.platform.store.ClearAuthAttempt(ctx, attemptKey); err != nil {
+			slog.Default().ErrorContext(ctx, "clear login attempts failed", slog.String("err", err.Error()))
+			return nil, status.Error(codes.Unavailable, "sign-in unavailable, try again")
+		}
 	}
 
 	// A disabled account keeps a valid password but may not obtain new tokens.

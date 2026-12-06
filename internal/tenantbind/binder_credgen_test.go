@@ -3,6 +3,7 @@ package tenantbind
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 // LegacyCredGen caches a handle's credential generation for the TTL; InvalidateCredentials (a
@@ -32,5 +33,37 @@ func TestLegacyCredGenCacheAndInvalidate(t *testing.T) {
 	}
 	if g, err := b.LegacyCredGen(ctx, "nobody", 0); err != nil || g != 0 {
 		t.Fatalf("no linked user = %d, %v", g, err)
+	}
+}
+
+func TestAuthenticationCachesExpireWithinOneSecond(t *testing.T) {
+	b, p := teamsBinder(t)
+	p.members = map[string]Membership{"member": {UserID: 7, TeamID: 7, Role: "owner"}}
+	p.sessions["session"] = true
+	p.gens = map[string]int64{"u": 3}
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	b.now = func() time.Time { return now }
+	ctx := context.Background()
+	if ok, _ := b.SessionActive(ctx, "session"); !ok {
+		t.Fatal("session was not initially live")
+	}
+	if _, ok, _ := b.TeamSession(ctx, "member", 7, 7); !ok {
+		t.Fatal("membership was not initially live")
+	}
+	if gen, _ := b.LegacyCredGen(ctx, "u", 0); gen != 3 {
+		t.Fatalf("initial generation = %d", gen)
+	}
+	p.sessions["session"] = false
+	delete(p.members, "member")
+	p.gens["u"] = 4
+	now = now.Add(sessionCacheTTL)
+	if ok, _ := b.SessionActive(ctx, "session"); ok {
+		t.Fatal("revoked session survived the short cross-instance cache window")
+	}
+	if _, ok, _ := b.TeamSession(ctx, "member", 7, 7); ok {
+		t.Fatal("removed membership survived the short cross-instance cache window")
+	}
+	if gen, _ := b.LegacyCredGen(ctx, "u", 0); gen != 4 {
+		t.Fatalf("revoked legacy generation survived the cache: %d", gen)
 	}
 }

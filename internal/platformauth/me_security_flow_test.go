@@ -147,10 +147,18 @@ func TestDevicesFlow(t *testing.T) {
 	if f.revokedSIDs(profAnnaRootSID, profAnnaTeamSID) != 2 || f.revokedSIDs(profBorisTeamSID) != 0 {
 		t.Fatal("log out did not end this device")
 	}
+	var annaGen int64
+	if err := f.st.DB().Get(&annaGen, `SELECT credential_gen FROM platform_user WHERE id = 301`); err != nil || annaGen != 1 {
+		t.Fatalf("anna credential generation after logout = %d, %v", annaGen, err)
+	}
+	if got := len(f.teams.dropped["prof-anna"]); got != 2 {
+		t.Fatalf("logout invalidated %d live session caches, want 2", got)
+	}
 	_, err = f.svc.ListMySessions(alpha, anna, &auth.ListMySessionsRequest{})
 	wantCode(t, err, codes.Unauthenticated, "list after log out")
 
-	// Log out without device ends the one session only.
+	// Any log out is account-wide: legacy tokens have no device/session row, so the generation and
+	// every session must move together.
 	borisRootSID := "profborisroot0000000000000000000"
 	if _, err := f.st.DB().Exec(`UPDATE user_session SET parent_sid = ? WHERE sid = ?`, borisRootSID, profBorisTeamSID); err != nil {
 		t.Fatal(err)
@@ -161,8 +169,12 @@ func TestDevicesFlow(t *testing.T) {
 	if _, err := f.svc.SignOut(alpha, boris, false); err != nil {
 		t.Fatal(err)
 	}
-	if f.revokedSIDs(profBorisTeamSID) != 1 || f.revokedSIDs(borisRootSID) != 0 {
-		t.Fatal("log out without device ended more than its session")
+	if f.revokedSIDs(profBorisTeamSID, borisRootSID) != 2 {
+		t.Fatal("account log out left a session live")
+	}
+	var borisGen int64
+	if err := f.st.DB().Get(&borisGen, `SELECT credential_gen FROM platform_user WHERE id = 302`); err != nil || borisGen != 1 {
+		t.Fatalf("boris credential generation after logout = %d, %v", borisGen, err)
 	}
 }
 

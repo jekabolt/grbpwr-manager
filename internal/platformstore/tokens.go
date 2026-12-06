@@ -25,18 +25,16 @@ type tokenRow struct {
 
 const tokenColumns = `id, user_id, team_id, purpose, code_hash, code_attempts, expires_at, used_at, parent_sid`
 
-// CodeAttempt is one typed (email, code) pair against a letter of Purpose.
+// CodeAttempt is one typed (email, code) pair against a letter of Purpose. AttemptKey identifies
+// the pair (account, trusted client source), so one source cannot lock another person's code path.
 type CodeAttempt struct {
 	Purpose, Email string
 	Now            time.Time
-	MaxRowAttempts int
+	AttemptKey     string
+	Policy         AuthAttemptPolicy
 	// Match compares the typed code with a stored hash bound to userID. It is also called with
 	// userID 0 and an empty hash when there is nothing to compare, so every path costs one HMAC.
 	Match func(userID int64, storedHash string) bool
-	// Fail returns the user's counters after one more wrong code.
-	Fail func(c CodeCounters) CodeCounters
-	// Locked reports whether counters lock the code path at Now.
-	Locked func(c CodeCounters) bool
 }
 
 // consumeTx marks a token used; exactly one row must change, else ErrTokenInvalid.
@@ -115,9 +113,8 @@ WHERE token_hash = ? AND purpose = ? FOR UPDATE`, tokenHash, purpose); err != ni
 }
 
 // withCode checks a typed code against the user's newest live letter of the purpose. A wrong code
-// counts against the letter (dead at MaxRowAttempts) and the user (Fail/Locked) and commits those
-// counters before answering ErrTokenInvalid; a right one consumes the letter, clears the user's
-// counters and runs fn in the same transaction.
+// counts against the persistent (account, source) attempt key before answering ErrTokenInvalid; a
+// right one consumes the letter, clears that source's failures and runs fn in the same transaction.
 func (s *Store) withCode(ctx context.Context, a CodeAttempt, fn func(tx *sqlx.Tx, t tokenRow, u User) error) error {
 	return s.withCodeAfter(ctx, a, nil, fn)
 }
@@ -126,6 +123,10 @@ func (s *Store) withCode(ctx context.Context, a CodeAttempt, fn func(tx *sqlx.Tx
 // the account (lock order at DeleteTeam: team rows).
 func (s *Store) withCodeAfter(ctx context.Context, a CodeAttempt, before func(tx *sqlx.Tx) error,
 	fn func(tx *sqlx.Tx, t tokenRow, u User) error) error {
+	if err := validAttempt(a.AttemptKey, a.Policy); err != nil {
+		return err
+	}
+	a.Now = a.Now.UTC().Truncate(time.Millisecond)
 	wrong := false
 	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
 		if before != nil {
@@ -133,17 +134,25 @@ func (s *Store) withCodeAfter(ctx context.Context, a CodeAttempt, before func(tx
 				return err
 			}
 		}
-		u, err := lockUserByEmail(ctx, tx, a.Email)
-		if errors.Is(err, ErrUserNotFound) {
-			a.Match(0, "")
-			return ErrTokenInvalid
-		}
+		blocked, err := lockAuthAttemptBlockedTx(ctx, tx, a.AttemptKey, a.Now)
 		if err != nil {
 			return err
 		}
-		if a.Locked(u.Counters()) {
+		if blocked {
 			a.Match(0, "")
 			return ErrTokenInvalid
+		}
+		u, err := lockUserByEmail(ctx, tx, a.Email)
+		if errors.Is(err, ErrUserNotFound) {
+			a.Match(0, "")
+			if _, err := recordAuthFailureTx(ctx, tx, a.AttemptKey, a.Now, a.Policy); err != nil {
+				return err
+			}
+			wrong = true
+			return nil
+		}
+		if err != nil {
+			return err
 		}
 		var t tokenRow
 		err = tx.GetContext(ctx, &t, `SELECT `+tokenColumns+` FROM email_token
@@ -153,8 +162,11 @@ ORDER BY id DESC LIMIT 1 FOR UPDATE`, u.ID, a.Purpose, a.Now)
 		if err != nil && !isNoRows(err) {
 			return fmt.Errorf("platformstore: lock code token: %w", err)
 		}
-		if found && t.CodeAttempts < a.MaxRowAttempts && a.Match(u.ID, t.CodeHash.String) {
+		if found && a.Match(u.ID, t.CodeHash.String) {
 			if err := consumeTx(ctx, tx, t.ID, a.Now); err != nil {
+				return err
+			}
+			if err := clearAuthAttemptTx(ctx, tx, a.AttemptKey); err != nil {
 				return err
 			}
 			if err := clearCodeFailuresTx(ctx, tx, u.ID); err != nil {
@@ -162,19 +174,11 @@ ORDER BY id DESC LIMIT 1 FOR UPDATE`, u.ID, a.Purpose, a.Now)
 			}
 			return fn(tx, t, u)
 		}
-		if !found || t.CodeAttempts >= a.MaxRowAttempts {
+		if !found {
 			a.Match(0, "")
 		}
-		// Wrong: count it on the letter and on the user, and keep those counts.
-		if found {
-			if _, err := tx.ExecContext(ctx, `UPDATE email_token SET code_attempts = code_attempts + 1 WHERE id = ?`, t.ID); err != nil {
-				return fmt.Errorf("platformstore: count code attempt: %w", err)
-			}
-		}
-		c := a.Fail(u.Counters())
-		if _, err := tx.ExecContext(ctx, `UPDATE platform_user SET code_failures = ?, code_failures_since = ?,
-code_locked_until = ? WHERE id = ?`, c.Failures, c.Since, c.LockedUntil, u.ID); err != nil {
-			return fmt.Errorf("platformstore: count code failure: %w", err)
+		if _, err := recordAuthFailureTx(ctx, tx, a.AttemptKey, a.Now, a.Policy); err != nil {
+			return err
 		}
 		wrong = true
 		return nil
@@ -405,6 +409,16 @@ WHERE t.token_hash = ? AND t.purpose = 'reset' AND t.used_at IS NULL AND t.expir
 // an unlocked account. It counts nothing: on false the caller runs ResetByCode with no hash, which
 // counts the miss; on true it hashes and ResetByCode re-checks under locks.
 func (s *Store) ResetCodeMatches(ctx context.Context, a CodeAttempt) (bool, error) {
+	if err := validAttempt(a.AttemptKey, a.Policy); err != nil {
+		return false, err
+	}
+	blocked, err := s.AuthAttemptBlocked(ctx, a.AttemptKey, a.Now, a.Policy)
+	if err != nil || blocked {
+		if blocked {
+			a.Match(0, "")
+		}
+		return false, err
+	}
 	u, err := s.UserByEmail(ctx, a.Email)
 	if errors.Is(err, ErrUserNotFound) {
 		a.Match(0, "")
@@ -413,7 +427,7 @@ func (s *Store) ResetCodeMatches(ctx context.Context, a CodeAttempt) (bool, erro
 	if err != nil {
 		return false, err
 	}
-	if u.Status == UserDisabled || u.Status == UserDeleted || a.Locked(u.Counters()) {
+	if u.Status == UserDisabled || u.Status == UserDeleted {
 		a.Match(0, "")
 		return false, nil
 	}
@@ -427,10 +441,6 @@ ORDER BY id DESC LIMIT 1`, u.ID, a.Now)
 	}
 	if err != nil {
 		return false, fmt.Errorf("platformstore: reset code: %w", err)
-	}
-	if t.CodeAttempts >= a.MaxRowAttempts {
-		a.Match(0, "")
-		return false, nil
 	}
 	return a.Match(u.ID, t.CodeHash.String), nil
 }

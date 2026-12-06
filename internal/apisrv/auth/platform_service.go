@@ -127,8 +127,9 @@ func (s *Server) platformHooks() platformauth.Hooks {
 			}
 			return nil
 		},
-		PasswordChanged: s.dropRevokedCredentials,
-		SessionsRevoked: s.dropRevokedSessions,
+		PasswordChanged:    s.dropRevokedCredentials,
+		CredentialsRevoked: s.dropRevokedCredentials,
+		SessionsRevoked:    s.dropRevokedSessions,
 	}
 }
 

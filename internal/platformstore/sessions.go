@@ -224,6 +224,43 @@ type DevicesSignedOut struct {
 	Devices int
 }
 
+// AccountSignedOut is a full-account sign-out: every session id for edge-cache invalidation and
+// the handle whose legacy team-one tokens must re-check credential_gen.
+type AccountSignedOut struct {
+	Handle string
+	Gen    int64
+	SIDs   []string
+}
+
+// SignOutAccount ends every session on every device and advances credential_gen in the same
+// account-locked transaction. Platform tokens die through their session rows; legacy grbpwr
+// tokens, which have no session id, die through the generation change.
+func (s *Store) SignOutAccount(ctx context.Context, userID int64, now time.Time) (AccountSignedOut, error) {
+	if userID <= 0 {
+		return AccountSignedOut{}, nil
+	}
+	var out AccountSignedOut
+	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+		u, err := lockUserByID(ctx, tx, userID)
+		if errors.Is(err, ErrUserNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		c, err := changeCredentialsTx(ctx, tx, userID, "", now)
+		if err != nil {
+			return err
+		}
+		out = AccountSignedOut{Handle: u.Handle, Gen: c.Gen, SIDs: c.SIDs}
+		return nil
+	})
+	if err != nil {
+		return AccountSignedOut{}, err
+	}
+	return out, nil
+}
+
 // SignOutOtherDevices ends every session of the user outside the device chain keep, in one
 // transaction: the account FOR UPDATE first (as SignOutRoot, so a hand-off or sign-in exchange,
 // which holds it FOR SHARE, either commits before and its session is ended here, or starts after

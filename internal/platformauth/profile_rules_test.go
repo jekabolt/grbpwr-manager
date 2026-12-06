@@ -7,6 +7,7 @@ import (
 )
 
 func TestCleanPersonName(t *testing.T) {
+	invisible := []string{"\u200b", "\u200f", "\u202a", "\u202e", "\u2066", "\u2069", "\ufeff"}
 	for _, c := range []struct {
 		in, want string
 		err      error
@@ -23,6 +24,14 @@ func TestCleanPersonName(t *testing.T) {
 		got, err := CleanPersonName(c.in)
 		if got != c.want || !errors.Is(err, c.err) {
 			t.Errorf("CleanPersonName(%q) = %q, %v; want %q, %v", c.in, got, err, c.want, c.err)
+		}
+	}
+	for _, r := range invisible {
+		if got, err := CleanPersonName("An" + r + "na"); got != "" || !errors.Is(err, errBadName) {
+			t.Errorf("CleanPersonName accepted invisible %U: %q, %v", []rune(r)[0], got, err)
+		}
+		if first, last, err := SplitFullName("Anna " + r + "Karenina"); first != "" || last != "" || !errors.Is(err, errBadName) {
+			t.Errorf("SplitFullName accepted invisible %U: %q %q, %v", []rune(r)[0], first, last, err)
 		}
 	}
 }
@@ -72,6 +81,7 @@ func TestNormalizePublicUsername(t *testing.T) {
 	}
 	for _, in := range []string{
 		"", "@", "a", "-ab", ".ab", "_ab", "@@ab", "a b", "anna@x", "ann/a", "аня",
+		"an\u200bna", "an\u200fna", "an\u202ana", "an\u202ena", "an\u2066na", "an\u2069na", "an\ufeffna", "an\x00na",
 		strings.Repeat("a", 31), "me", "@ME", "system", "Unknown",
 	} {
 		if got, err := NormalizePublicUsername(in); !errors.Is(err, errBadUsername) {

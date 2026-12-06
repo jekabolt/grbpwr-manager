@@ -172,6 +172,11 @@ func newFlowWith(t *testing.T, approval bool) *flow {
 				defer f.teams.mu.Unlock()
 				f.teams.dropped[handle] = append(f.teams.dropped[handle], sids...)
 			},
+			CredentialsRevoked: func(_ context.Context, handle string, sids []string) {
+				f.teams.mu.Lock()
+				defer f.teams.mu.Unlock()
+				f.teams.dropped[handle] = append(f.teams.dropped[handle], sids...)
+			},
 		},
 		SignupApproval: approval,
 		SchemaBehind:   func(t tenant.Team) bool { return f.behind[t.ID] },
@@ -228,6 +233,28 @@ func wrong(code string) string {
 	b := []byte(code)
 	b[5] = '0' + (b[5]-'0'+1)%10
 	return string(b)
+}
+
+func TestPasswordAttemptsPersistAcrossServiceRestart(t *testing.T) {
+	f := newFlow(t)
+	ctx := ctxFrom("192.0.2.40", "")
+	req := &auth.SignInRequest{Login: "tg-g6-fabricated", Password: "wrong-password", Target: auth.SignInTarget_SIGN_IN_TARGET_ROOT}
+	for i := 1; i <= MaxPasswordFailures; i++ {
+		_, err := f.svc.SignIn(ctx, req)
+		wantCode(t, err, codes.Unauthenticated, fmt.Sprintf("wrong password %d", i))
+	}
+	deps := f.svc.d
+	f.svc.Close()
+	restarted, err := New(deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restarted.Close)
+	f.svc = restarted
+	_, err = f.svc.SignIn(ctx, req)
+	wantCode(t, err, codes.ResourceExhausted, "eleventh password after restart")
+	_, err = f.svc.SignIn(ctxFrom("192.0.2.41", ""), req)
+	wantCode(t, err, codes.Unauthenticated, "same account from another source")
 }
 
 func wantCode(t *testing.T, err error, c codes.Code, what string) {
@@ -313,20 +340,18 @@ func TestIdentityFlow(t *testing.T) {
 	if eu.Error() != ek.Error() {
 		t.Fatalf("code answers differ: %v / %v", eu, ek)
 	}
-	// Four more wrong codes (five in all) kill the code: the right one is refused…
+	// Four more wrong codes (five in all) do not consume the letter: the right one still works.
 	for range 4 {
 		_, err := f.svc.VerifyEmail(cctx, &auth.VerifyEmailRequest{Email: anna, Code: wrong(code)})
 		wantCode(t, err, codes.InvalidArgument, "wrong code")
 	}
-	_, err = f.svc.VerifyEmail(cctx, &auth.VerifyEmailRequest{Email: anna, Code: code})
-	wantCode(t, err, codes.InvalidArgument, "right code after five wrong")
-	// …while the link still works, once.
-	vr, err := f.svc.VerifyEmail(cctx, &auth.VerifyEmailRequest{Token: link})
+	vr, err := f.svc.VerifyEmail(cctx, &auth.VerifyEmailRequest{Email: anna, Code: code})
 	if err != nil || vr.GetTeamSlug() != "atelier-anna" || vr.GetHandoffCode() == "" {
-		t.Fatalf("verify by link = %v, %v", vr, err)
+		t.Fatalf("verify after wrong codes = %v, %v", vr, err)
 	}
+	// The matching code consumed the whole letter, link included.
 	_, err = f.svc.VerifyEmail(cctx, &auth.VerifyEmailRequest{Token: link})
-	wantCode(t, err, codes.InvalidArgument, "link reused")
+	wantCode(t, err, codes.InvalidArgument, "link after code")
 
 	// Sign-in on the root host lists the team, not ready while provisioning; a wrong password and an
 	// unknown login answer the same.
@@ -418,24 +443,17 @@ func TestIdentityFlow(t *testing.T) {
 	if _, err := f.svc.RequestPasswordReset(rctx, &auth.RequestPasswordResetRequest{Email: anna}); err != nil {
 		t.Fatal(err)
 	}
-	_, rcode, rlink := f.lastLetter(anna)
+	_, rcode, _ = f.lastLetter(anna)
 	_, err = f.svc.ResetPassword(rctx, &auth.ResetPasswordRequest{Email: anna, Code: rcode, NewPassword: "new-password-1"})
-	wantCode(t, err, codes.InvalidArgument, "right code while locked")
-	// A wrong link is refused before any hashing, and the link bucket closes a flood from one IP.
-	lctx := ctxFrom("10.0.0.40", "")
-	for i := range 10 {
-		_, err := f.svc.ResetPassword(lctx, &auth.ResetPasswordRequest{Token: fmt.Sprintf("not-a-link-%d", i), NewPassword: "new-password-1"})
-		wantCode(t, err, codes.InvalidArgument, "wrong reset link")
-	}
-	_, err = f.svc.ResetPassword(lctx, &auth.ResetPasswordRequest{Token: rlink, NewPassword: "new-password-1"})
-	wantCode(t, err, codes.ResourceExhausted, "reset link flood")
-	if _, err := f.svc.ResetPassword(rctx, &auth.ResetPasswordRequest{Token: rlink, NewPassword: "new-password-1"}); err != nil {
-		t.Fatalf("reset by link: %v", err)
+	wantCode(t, err, codes.InvalidArgument, "right code from blocked source")
+	ownerReset := ctxFrom("10.0.0.44", "")
+	if _, err := f.svc.ResetPassword(ownerReset, &auth.ResetPasswordRequest{Email: anna, Code: rcode, NewPassword: "new-password-1"}); err != nil {
+		t.Fatalf("owner reset from an independent source: %v", err)
 	}
 	_, err = f.svc.IssueHandoff(sctx, si.GetToken(), &auth.IssueHandoffRequest{TeamSlug: "atelier-anna"})
 	wantCode(t, err, codes.Unauthenticated, "root token after reset")
 	// The edge is told which sessions died (root + team: its cache would keep them for its TTL),
-	// and the legacy team #1 «not before» is the reset's time.
+	// and the legacy team #1 credential generation advances.
 	var liveAfter int
 	if err := f.st.DB().Get(&liveAfter, `SELECT COUNT(*) FROM user_session s JOIN platform_user u ON u.id = s.user_id
 WHERE u.email = ? AND s.revoked_at IS NULL`, anna); err != nil {

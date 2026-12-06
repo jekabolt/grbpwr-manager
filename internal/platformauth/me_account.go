@@ -139,22 +139,14 @@ func (s *Service) loginUser(ctx context.Context, raw string) (platformstore.User
 	if login == "" || len(login) > 320 {
 		return platformstore.User{}, false, nil
 	}
-	var (
-		u   platformstore.User
-		err error
-	)
 	if strings.Contains(login, "@") {
-		email, nerr := NormalizeEmail(login)
-		if nerr != nil {
+		var err error
+		login, err = NormalizeEmail(login)
+		if err != nil {
 			return platformstore.User{}, false, nil
 		}
-		u, err = s.d.Store.UserByEmail(ctx, email)
-	} else {
-		u, err = s.d.Store.UserByHandle(ctx, login)
-		if errors.Is(err, platformstore.ErrUserNotFound) {
-			u, err = s.d.Store.UserByPublicUsername(ctx, login)
-		}
 	}
+	u, err := s.d.Store.UserByLogin(ctx, login)
 	if errors.Is(err, platformstore.ErrUserNotFound) {
 		return platformstore.User{}, false, nil
 	}
@@ -227,11 +219,12 @@ func (s *Service) RestoreAccount(ctx context.Context, req *auth.RestoreAccountRe
 		}
 		// The IP bucket and the code's shape first; an unknown login costs the same HMAC and answers
 		// the same.
-		_, c, ierr := s.codeInput(ctx, email, req.GetCode())
-		if ierr != nil {
-			return nil, ierr
+		_, c := s.codeInput(email, req.GetCode())
+		account := attemptAccount(req.GetLogin(), "")
+		if found {
+			account = "u:" + strconv.FormatInt(u.ID, 10)
 		}
-		res, err = s.d.Store.RestoreByCode(ctx, s.attempt(PurposeRestore, email, c, now), u.ID, sid)
+		res, err = s.d.Store.RestoreByCode(ctx, s.codeAttempt(ctx, PurposeRestore, account, email, c, now), u.ID, sid)
 	}
 	switch {
 	case errors.Is(err, platformstore.ErrTokenInvalid):

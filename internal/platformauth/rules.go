@@ -1,6 +1,8 @@
 package platformauth
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/mail"
 	"regexp"
@@ -31,8 +33,7 @@ const (
 
 // Caps (02-DESIGN §5, §8).
 const (
-	MaxRowCodeAttempts   = 5  // wrong codes on one letter before its code is dead (its link still works)
-	MaxUserCodeFailures  = 10 // wrong codes per user in 24 h before the code path locks (links unaffected)
+	MaxUserCodeFailures  = 10 // wrong codes per account and trusted source before that source locks
 	MaxCodeTriesPerIPHr  = 30
 	MaxLettersPerEmailHr = 3
 	MaxSignUpsPerIPHr    = 5
@@ -46,7 +47,18 @@ const (
 	// once across the process (memory).
 	MaxLogoSetsPerHr = 30
 	MaxLogoDecodes   = 2
+	// PasswordFailureWindow / MaxPasswordFailures are the persistent password-guess budget for one
+	// (login, trusted source) pair. The eleventh attempt is refused before a password check.
+	PasswordFailureWindow = time.Minute
+	MaxPasswordFailures   = 10
 )
+
+// AuthAttemptKey is the opaque database key of one attempt bucket. NUL separates inputs that
+// accepted logins and canonical IP strings cannot contain.
+func AuthAttemptKey(kind, account, source string) string {
+	sum := sha256.Sum256([]byte(kind + "\x00" + strings.ToLower(strings.TrimSpace(account)) + "\x00" + source))
+	return hex.EncodeToString(sum[:])
+}
 
 // Field limits.
 const (
@@ -105,7 +117,19 @@ func CheckPassword(p string) error {
 	return nil
 }
 
-// CleanTeamName trims a team name, collapses inner runs of spaces and checks it: 1–120 runes, any script, no control characters.
+// invisibleIdentityRune rejects formatting characters that can make two visible identities look
+// alike or reorder their display. Keep the ranges explicit: rejecting every Unicode format rune
+// would also reject legitimate script shaping characters.
+func invisibleIdentityRune(r rune) bool {
+	return unicode.IsControl(r) ||
+		(r >= '\u200b' && r <= '\u200f') ||
+		(r >= '\u202a' && r <= '\u202e') ||
+		(r >= '\u2066' && r <= '\u2069') ||
+		r == '\ufeff'
+}
+
+// CleanTeamName trims a team name, collapses inner runs of spaces and checks it: 1–120 runes, any
+// script, and no control or identity-obscuring formatting characters.
 func CleanTeamName(s string) (string, error) {
 	s = strings.TrimSpace(s)
 	if !utf8.ValidString(s) {
@@ -116,7 +140,7 @@ func CleanTeamName(s string) (string, error) {
 		return "", errBadTeamName
 	}
 	for _, r := range s {
-		if unicode.IsControl(r) || r == ' ' || r == ' ' {
+		if invisibleIdentityRune(r) || r == '\u2028' || r == '\u2029' {
 			return "", errBadTeamName
 		}
 	}
@@ -201,34 +225,3 @@ func ParseOperatorEmails(s string) (emails, invalid []string) {
 	}
 	return emails, invalid
 }
-
-// CodeState is a user's code-failure counter (platform_user.code_failures*, code_locked_until).
-type CodeState struct {
-	Failures    int
-	Since       *time.Time
-	LockedUntil *time.Time
-}
-
-// Locked reports whether the user's code path is locked at now.
-func (c CodeState) Locked(now time.Time) bool {
-	return c.LockedUntil != nil && now.Before(*c.LockedUntil)
-}
-
-// AfterFailure is the state after one more wrong code at now: a rolling 24 h window from its first
-// failure; the 10th failure in the window locks the code path until that window ends.
-func (c CodeState) AfterFailure(now time.Time) CodeState {
-	if c.Since == nil || !now.Before(c.Since.Add(CodeFailureWindow)) {
-		since := now
-		c = CodeState{Failures: 1, Since: &since}
-	} else {
-		c.Failures++
-	}
-	if c.Failures >= MaxUserCodeFailures {
-		until := c.Since.Add(CodeFailureWindow)
-		c.LockedUntil = &until
-	}
-	return c
-}
-
-// RowCodeDead reports whether a letter's code is spent after attempts wrong tries.
-func RowCodeDead(attempts int) bool { return attempts >= MaxRowCodeAttempts }

@@ -31,9 +31,12 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// cacheTTL bounds every per-instance cache of the binder (features, sessions, operators): a change
-// made by another instance is seen no later than this.
+// cacheTTL bounds low-risk control-plane caches. Authentication state uses sessionCacheTTL below.
 const cacheTTL = 15 * time.Second
+
+// sessionCacheTTL bounds stale positive session, membership and legacy-token generation answers
+// across instances. Same-instance revocations also invalidate these caches immediately.
+const sessionCacheTTL = time.Second
 
 // sessionCacheMax bounds the session cache; expired entries are swept when it is reached.
 const sessionCacheMax = 20000
@@ -329,7 +332,7 @@ func (b *Binder) validTeamLabel(l string) bool {
 	return l == b.teamOne.Slug || tenant.ValidSlug(l) == nil
 }
 
-// TeamSession re-checks the live tuple behind a team token (15 s cache by sid; the cached answer
+// TeamSession re-checks the live tuple behind a team token (short cache by sid; the cached answer
 // must match uid and tid). Teams mode off or an empty sid: not active.
 func (b *Binder) TeamSession(ctx context.Context, sid string, uid, tid int64) (role string, active bool, err error) {
 	m, err := b.teamSession(ctx, sid, uid, tid)
@@ -350,7 +353,7 @@ func (b *Binder) teamSession(ctx context.Context, sid string, uid, tid int64) (M
 		if err != nil {
 			return Membership{}, err
 		}
-		e = memberEntry{m: Membership{UserID: uid, TeamID: tid, Role: role, Active: ok}, expires: now.Add(cacheTTL)}
+		e = memberEntry{m: Membership{UserID: uid, TeamID: tid, Role: role, Active: ok}, expires: now.Add(sessionCacheTTL)}
 		b.cacheMu.Lock()
 		if len(b.members) >= sessionCacheMax {
 			for k, old := range b.members {
@@ -369,7 +372,7 @@ func (b *Binder) teamSession(ctx context.Context, sid string, uid, tid int64) (M
 }
 
 // InvalidateSession drops the cached session and membership answers of sid on this instance
-// (removal, demotion, sign-out). Other instances see the change within cacheTTL.
+// (removal, demotion, sign-out). Other instances see the change within sessionCacheTTL.
 func (b *Binder) InvalidateSession(sid string) {
 	b.cacheMu.Lock()
 	delete(b.members, sid)
@@ -378,7 +381,7 @@ func (b *Binder) InvalidateSession(sid string) {
 }
 
 // LegacyCredGen is the credential generation a legacy team #1 token of this handle must carry: the
-// linked platform user's credential_gen (every password change bumps it; 15 s cache, dropped on
+// linked platform user's credential_gen (every password change or full sign-out bumps it; short cache, dropped on
 // this instance by InvalidateCredentials). Legacy tokens carry no session id, so this is how a
 // password change reaches them. atLeast is the generation the token carries: a cached value below
 // it is read again (generations only grow, so the cache can only be behind, and a token minted
@@ -407,14 +410,14 @@ func (b *Binder) LegacyCredGen(ctx context.Context, handle string, atLeast int64
 		if len(b.credGens) >= sessionCacheMax {
 			b.credGens = map[string]credGenEntry{}
 		}
-		b.credGens[key] = credGenEntry{gen: gen, expires: now.Add(cacheTTL)}
+		b.credGens[key] = credGenEntry{gen: gen, expires: now.Add(sessionCacheTTL)}
 	}
 	b.cacheMu.Unlock()
 	return gen, nil
 }
 
 // InvalidateCredentials drops the cached LegacyCredGen of a handle on this instance (password
-// reset or change). Other instances see the change within cacheTTL.
+// reset, change or full sign-out). Other instances see the change within sessionCacheTTL.
 func (b *Binder) InvalidateCredentials(handle string) {
 	b.cacheMu.Lock()
 	delete(b.credGens, strings.ToLower(strings.TrimSpace(handle)))
@@ -493,7 +496,7 @@ func normOrigin(o string) string {
 	return scheme + "://" + strings.ToLower(u.Host)
 }
 
-// SessionActive reports whether a platform session is live (15 s cache). Teams mode off: false.
+// SessionActive reports whether a platform session is live (short cache). Teams mode off: false.
 func (b *Binder) SessionActive(ctx context.Context, sid string) (bool, error) {
 	p, _ := b.state()
 	if p == nil || sid == "" {
@@ -521,7 +524,7 @@ func (b *Binder) SessionActive(ctx context.Context, sid string) (bool, error) {
 			b.sessions = map[string]boolEntry{}
 		}
 	}
-	b.sessions[sid] = boolEntry{ok: ok, expires: now.Add(cacheTTL)}
+	b.sessions[sid] = boolEntry{ok: ok, expires: now.Add(sessionCacheTTL)}
 	b.cacheMu.Unlock()
 	return ok, nil
 }

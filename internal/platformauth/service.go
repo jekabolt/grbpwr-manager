@@ -46,6 +46,9 @@ type Hooks struct {
 	// The edge drops them and the handle's cached «not before» so old platform sessions, team
 	// tokens and legacy team #1 tokens fail on their next call.
 	PasswordChanged func(ctx context.Context, handle string, sids []string)
+	// CredentialsRevoked runs after a full-account sign-out advanced credential_gen and revoked
+	// every session. It drops both session and legacy-token generation caches on this instance.
+	CredentialsRevoked func(ctx context.Context, handle string, sids []string)
 	// SessionsRevoked runs after a transaction revoked these sessions without a password change (a
 	// root sign-out with its children, a provider claim of a pending account): the edge drops them
 	// from its cache. nil = the edge's TTL bounds a stale entry.
@@ -281,9 +284,8 @@ func (s *Service) letter(purpose, email string, ttl time.Duration, now time.Time
 // attempt is the code path's check for (email, code) against letters of purpose.
 func (s *Service) attempt(purpose, email, code string, now time.Time) platformstore.CodeAttempt {
 	return platformstore.CodeAttempt{
-		Email:          email,
-		Now:            now,
-		MaxRowAttempts: MaxRowCodeAttempts,
+		Email: email,
+		Now:   now,
 		Match: func(userID int64, stored string) bool {
 			if userID == 0 || stored == "" {
 				_ = CodeHash(s.pepper, purpose, 0, code)
@@ -291,33 +293,51 @@ func (s *Service) attempt(purpose, email, code string, now time.Time) platformst
 			}
 			return CodeMatches(s.pepper, purpose, userID, code, stored)
 		},
-		Fail: func(c platformstore.CodeCounters) platformstore.CodeCounters {
-			n := CodeState{Failures: c.Failures, Since: c.Since, LockedUntil: c.LockedUntil}.AfterFailure(now)
-			return platformstore.CodeCounters{Failures: n.Failures, Since: n.Since, LockedUntil: n.LockedUntil}
-		},
-		Locked: func(c platformstore.CodeCounters) bool {
-			return CodeState{Failures: c.Failures, Since: c.Since, LockedUntil: c.LockedUntil}.Locked(now)
-		},
 	}
 }
 
 // codeInput reads the code path's (email, code). A malformed pair still runs the full check against
 // an impossible code, so it costs and counts like a wrong one.
-func (s *Service) codeInput(ctx context.Context, rawEmail, rawCode string) (email, code string, err error) {
-	if !s.codeIP.Allow(middleware.GetClientIP(ctx)) {
-		_ = CodeHash(s.pepper, "", 0, rawCode)
-		return "", "", errCode()
-	}
-	email, err = NormalizeEmail(rawEmail)
-	if err != nil {
-		_ = CodeHash(s.pepper, "", 0, rawCode)
-		return "", "", errCode()
-	}
+func (s *Service) codeInput(rawEmail, rawCode string) (email, code string) {
+	email, _ = NormalizeEmail(rawEmail)
 	code, ok := NormalizeCode(rawCode)
 	if !ok {
 		code = "x" // never matches a six-digit code's hash
 	}
-	return email, code, nil
+	return email, code
+}
+
+func passwordAttemptPolicy() platformstore.AuthAttemptPolicy {
+	return platformstore.AuthAttemptPolicy{Window: PasswordFailureWindow, MaxFailures: MaxPasswordFailures, BlockFor: PasswordFailureWindow}
+}
+
+func codeAttemptPolicy() platformstore.AuthAttemptPolicy {
+	return platformstore.AuthAttemptPolicy{Window: CodeFailureWindow, MaxFailures: MaxUserCodeFailures, BlockFor: CodeFailureWindow}
+}
+
+func (s *Service) codeAttempt(ctx context.Context, purpose, account, email, code string, now time.Time) platformstore.CodeAttempt {
+	a := s.attempt(purpose, email, code, now)
+	a.AttemptKey = AuthAttemptKey("code:"+purpose, account, middleware.GetClientIP(ctx))
+	a.Policy = codeAttemptPolicy()
+	return a
+}
+
+func attemptAccount(raw, normalized string) string {
+	if normalized != "" {
+		return normalized
+	}
+	return strings.ToLower(strings.TrimSpace(raw))
+}
+
+func (s *Service) passwordAttempt(ctx context.Context, account string) (string, bool, error) {
+	key := AuthAttemptKey("password", account, middleware.GetClientIP(ctx))
+	blocked, err := s.d.Store.AuthAttemptBlocked(ctx, key, s.now(), passwordAttemptPolicy())
+	return key, blocked, err
+}
+
+func (s *Service) passwordFailed(ctx context.Context, key string) error {
+	_, err := s.d.Store.RecordAuthFailure(ctx, key, s.now(), passwordAttemptPolicy())
+	return err
 }
 
 // handoffToken is a fresh hand-off for a team, valid ttl.
@@ -515,11 +535,9 @@ func (s *Service) VerifyEmail(ctx context.Context, req *auth.VerifyEmailRequest)
 	if tok := strings.TrimSpace(req.GetToken()); tok != "" {
 		res, err = s.d.Store.VerifyByLink(ctx, HashToken(tok), now, nt, sid, s.review())
 	} else {
-		email, c, ierr := s.codeInput(ctx, req.GetEmail(), req.GetCode())
-		if ierr != nil {
-			return nil, ierr
-		}
-		res, err = s.d.Store.VerifyByCode(ctx, s.attempt(PurposeVerify, email, c, now), nt, sid, s.review())
+		email, c := s.codeInput(req.GetEmail(), req.GetCode())
+		res, err = s.d.Store.VerifyByCode(ctx,
+			s.codeAttempt(ctx, PurposeVerify, attemptAccount(req.GetEmail(), email), email, c, now), nt, sid, s.review())
 	}
 	if errors.Is(err, platformstore.ErrTokenInvalid) {
 		return nil, errCode()
@@ -575,41 +593,51 @@ func (s *Service) SignIn(ctx context.Context, req *auth.SignInRequest) (*auth.Si
 	}
 	// "@name" is a handle or an @username typed with its at sign; an email never starts with one.
 	login := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(req.GetLogin())), "@")
-	if !s.signInIP.Allow(middleware.GetClientIP(ctx)) || (login != "" && !s.signInLogin.Allow(login)) {
+	attemptKey, blocked, err := s.passwordAttempt(ctx, login)
+	if err != nil {
+		s.log(ctx, "sign-in attempt lookup", err)
+		return nil, errInternal()
+	}
+	if blocked {
 		return nil, errBusy()
 	}
-	if len(req.GetPassword()) > MaxPasswordLen || login == "" {
+	fail := func() (*auth.SignInResponse, error) {
+		if err := s.passwordFailed(ctx, attemptKey); err != nil {
+			s.log(ctx, "sign-in attempt", err)
+			return nil, errInternal()
+		}
 		return nil, errAuth()
 	}
-	var (
-		u   platformstore.User
-		err error
-	)
+	if len(req.GetPassword()) > MaxPasswordLen || login == "" {
+		password := req.GetPassword()
+		if len(password) > MaxPasswordLen {
+			password = ""
+		}
+		_ = s.passwordOK(password, "")
+		return fail()
+	}
 	if strings.Contains(login, "@") {
 		login, err = NormalizeEmail(login)
 		if err != nil {
 			_ = s.passwordOK(req.GetPassword(), "")
-			return nil, errAuth()
-		}
-		u, err = s.d.Store.UserByEmail(ctx, login)
-	} else {
-		u, err = s.d.Store.UserByHandle(ctx, login)
-		if errors.Is(err, platformstore.ErrUserNotFound) {
-			// The chosen @username signs in as the handle does (owner answer to P0 Q5); handles and
-			// @usernames share one namespace, so the two lookups never name two accounts.
-			u, err = s.d.Store.UserByPublicUsername(ctx, login)
+			return fail()
 		}
 	}
+	u, err := s.d.Store.UserByLogin(ctx, login)
 	if errors.Is(err, platformstore.ErrUserNotFound) {
 		_ = s.passwordOK(req.GetPassword(), "")
-		return nil, errAuth()
+		return fail()
 	}
 	if err != nil {
 		s.log(ctx, "sign-in lookup", err)
 		return nil, errInternal()
 	}
 	if !s.passwordOK(req.GetPassword(), u.PasswordHash) {
-		return nil, errAuth()
+		return fail()
+	}
+	if err := s.d.Store.ClearAuthAttempt(ctx, attemptKey); err != nil {
+		s.log(ctx, "clear sign-in attempts", err)
+		return nil, errInternal()
 	}
 	now := s.now()
 	if u.Status != platformstore.UserActive {
@@ -948,11 +976,9 @@ func (s *Service) ExchangeHandoff(ctx context.Context, req *auth.ExchangeHandoff
 	return &auth.ExchangeHandoffResponse{Token: tok}, nil
 }
 
-// SignOut revokes the session of a platform token. A root token's sign-out also ends every session
-// opened from it (hand-offs into teams) and spends its unused hand-off and sign-in codes; a team
-// token's ends only that team session, or with device (the profile's log out) the whole device: the
-// root session it was handed off from and every session of that chain. Always {}.
-func (s *Service) SignOut(ctx context.Context, token string, device bool) (*auth.SignOutResponse, error) {
+// SignOut revokes every session of the account on every device and advances credential_gen, so old
+// legacy grbpwr tokens (which have no session row) die too. Always {} to an invalid token.
+func (s *Service) SignOut(ctx context.Context, token string, _ bool) (*auth.SignOutResponse, error) {
 	if token == "" {
 		return &auth.SignOutResponse{}, nil
 	}
@@ -960,19 +986,18 @@ func (s *Service) SignOut(ctx context.Context, token string, device bool) (*auth
 	if err != nil || claims.Legacy || claims.SessionID == "" {
 		return &auth.SignOutResponse{}, nil
 	}
-	if device && claims.Audience == jwt.AudTeam && claims.UserID > 0 && s.signOutDevice(ctx, claims.SessionID, claims.UserID, s.now()) {
+	if claims.UserID <= 0 {
 		return &auth.SignOutResponse{}, nil
 	}
-	if claims.Audience == jwt.AudRoot && claims.UserID > 0 {
-		sids, err := s.d.Store.SignOutRoot(ctx, claims.SessionID, claims.UserID, s.now())
-		if err != nil {
-			s.log(ctx, "sign-out", err)
-		}
-		s.revoked(ctx, sids)
-		return &auth.SignOutResponse{}, nil
-	}
-	if err := s.d.Store.RevokeSession(ctx, claims.SessionID, s.now()); err != nil {
+	out, err := s.d.Store.SignOutAccount(ctx, claims.UserID, s.now())
+	if err != nil {
 		s.log(ctx, "sign-out", err)
+		return &auth.SignOutResponse{}, nil
+	}
+	if s.d.Hooks.CredentialsRevoked != nil {
+		s.d.Hooks.CredentialsRevoked(ctx, out.Handle, out.SIDs)
+	} else {
+		s.revoked(ctx, out.SIDs)
 	}
 	return &auth.SignOutResponse{}, nil
 }
@@ -996,6 +1021,14 @@ func (s *Service) RequestPasswordReset(ctx context.Context, req *auth.RequestPas
 			uid = userID
 			return mk(userID, team)
 		})
+	if !sent {
+		// A miss, disabled account or letter cap still pays the token/code generation and HMAC work
+		// of a hit. The result is deliberately discarded and never persisted.
+		_, _, _ = mk(0, nil)
+	}
+	// The public response is identical for a miss and a hit; both also pay one password-hash
+	// validation so the absence of the account is not the cheap branch.
+	_ = s.passwordOK("platformauth-reset-request", "")
 	if err != nil {
 		s.log(ctx, "request reset", err)
 	} else if sent {
@@ -1031,11 +1064,8 @@ func (s *Service) ResetPassword(ctx context.Context, req *auth.ResetPasswordRequ
 		tokHash = HashToken(tok)
 		live, err = s.d.Store.ResetLinkLive(ctx, tokHash, now)
 	} else {
-		email, c, ierr := s.codeInput(ctx, req.GetEmail(), req.GetCode())
-		if ierr != nil {
-			return nil, ierr
-		}
-		a = s.attempt(PurposeReset, email, c, now)
+		email, c := s.codeInput(req.GetEmail(), req.GetCode())
+		a = s.codeAttempt(ctx, PurposeReset, attemptAccount(req.GetEmail(), email), email, c, now)
 		live, err = s.d.Store.ResetCodeMatches(ctx, a)
 	}
 	if err != nil {
