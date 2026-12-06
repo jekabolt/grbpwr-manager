@@ -115,6 +115,9 @@ func (b *Bucket) PresignLibraryObject(ctx context.Context, objectKey string, dow
 // Ключ приходит ТОЛЬКО из строки library_file (entity.LibraryFileLinkTarget) и НИКОГДА из запроса —
 // это и есть то, что не даёт неаутентифицированному маршруту стать оракулом на произвольный объект.
 func (b *Bucket) PresignLibraryObjectShortLived(ctx context.Context, objectKey string, download bool, downloadName string) (string, time.Time, error) {
+	if err := b.refuseClosedTeam(ctx); err != nil {
+		return "", time.Time{}, err
+	}
 	key, _, reqParams, err := managedPresignInput(objectKey, libraryFolder, download, downloadName)
 	if err != nil {
 		return "", time.Time{}, err
@@ -155,6 +158,9 @@ func managedPresignInput(objectKey, requiredSegment string, download bool, downl
 // window snapping that keeps the url string stable, the memoization and its
 // prune, and the download-name sanitisation.
 func (b *Bucket) presignManagedObject(ctx context.Context, objectKey, requiredSegment string, download bool, downloadName string) (string, time.Time, error) {
+	if err := b.refuseClosedTeam(ctx); err != nil {
+		return "", time.Time{}, err
+	}
 	key, name, reqParams, err := managedPresignInput(objectKey, requiredSegment, download, downloadName)
 	if err != nil {
 		return "", time.Time{}, err

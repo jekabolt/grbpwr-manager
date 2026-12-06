@@ -359,6 +359,9 @@ func (b *Bucket) PresignArchiveObject(ctx context.Context, objectKey string, ttl
 		return "", time.Time{}, fmt.Errorf("%w: presign ttl %s is outside (0, %s]",
 			ErrInvalidArchiveUpload, ttl, maxArchivePresignTTL)
 	}
+	if err := b.refuseClosedTeam(ctx); err != nil {
+		return "", time.Time{}, err
+	}
 	key, _, reqParams, err := managedPresignInput(objectKey, ArchiveSegment, true, "")
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("%w: %w", ErrManagedKeyNotAllowed, err)

@@ -78,7 +78,8 @@ func withoutPublicACL(meta map[string]string) map[string]string {
 
 // PrivateURLNeedle is the substring every url of the ctx team's private files carries:
 // "/{base}/t/{file_key}/". ok is false when there is nothing to sign for this caller: teams mode off,
-// no team, team #1, or a team without a valid file key. A cheap pre-check for whole responses.
+// no team, team #1, a team without a valid file key, or a team whose files are closed
+// (teamFilesReadable: deleted, not yet confirmed). A cheap pre-check for whole responses.
 func (b *Bucket) PrivateURLNeedle(ctx context.Context) (string, bool) {
 	if b == nil || b.Config == nil || !b.Config.TeamsMode {
 		return "", false
@@ -86,6 +87,9 @@ func (b *Bucket) PrivateURLNeedle(ctx context.Context) (string, bool) {
 	t, ok := tenant.From(ctx)
 	if !ok || t.ID == tenant.TeamOneID || !validFileKey(t.FileKey) {
 		return "", false
+	}
+	if !teamFilesReadable(ctx, b.Config) {
+		return "", false // a deleted team's urls stay bare: its private objects answer 403
 	}
 	return "/" + b.Config.teamPrivateRoot() + t.FileKey + "/", true
 }
