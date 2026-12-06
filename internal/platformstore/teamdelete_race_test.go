@@ -82,6 +82,15 @@ func noTrace(t *testing.T, st *platformstore.Store, name, tag string) {
 	}
 }
 
+// refusedOnDeleted is the refusal of each creating path on a deleted team ("session" answers
+// ok=false, checked as "refused").
+var refusedOnDeleted = map[string]error{
+	"issue hand-off":    platformstore.ErrWrongTeamStatus,
+	"exchange hand-off": platformstore.ErrTokenInvalid,
+	"operator enter":    platformstore.ErrTokenInvalid,
+	"accept invite":     platformstore.ErrTokenInvalid,
+}
+
 // TestDeletedTeamRefusesAtStore: on a deleted team every creating path refuses inside the store,
 // not only at the edge — also with a live code or invite that escaped the delete's revocation.
 func TestDeletedTeamRefusesAtStore(t *testing.T) {
@@ -93,12 +102,7 @@ func TestDeletedTeamRefusesAtStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	plantLive(t, st, "d1")
-	want := map[string]error{
-		"issue hand-off":    platformstore.ErrWrongTeamStatus,
-		"exchange hand-off": platformstore.ErrTokenInvalid,
-		"operator enter":    platformstore.ErrTokenInvalid,
-		"accept invite":     platformstore.ErrTokenInvalid,
-	}
+	want := refusedOnDeleted
 	for name, run := range deletePaths(st, now) {
 		err := run(ctx, "d1")
 		if name == "session" {
@@ -114,9 +118,13 @@ func TestDeletedTeamRefusesAtStore(t *testing.T) {
 
 // TestCreatingPathWaitsForDelete orders the race deterministically: a transaction holds the team
 // row FOR UPDATE and flips it to deleted (only the status, nothing revoked, so nothing but the team
-// row can refuse), each creating path starts and must wait on the team row, and after the commit it
-// sees the delete and refuses. Before D1b these paths never read the team under a lock and created
-// their session / code right after the commit.
+// row can refuse), each creating path starts and must wait on the team row; then the holder locks
+// what DeleteTeam goes on to revoke — the team's sessions, open invites and hand-off codes, with
+// DeleteTeam's own conditions — and commits, and the path sees the delete and refuses with its own
+// refusal. Before D1b these paths never read the team under a lock and created their session / code
+// right after the commit; an accept that locked its invite before the team (the joined FOR UPDATE)
+// held the invite the delete revokes while it waited for the team row: a deadlock, caught here as an
+// error on either side (teams-guard, 06.12: the old test passed on it).
 func TestCreatingPathWaitsForDelete(t *testing.T) {
 	st := openFresh(t)
 	ctx := context.Background()
@@ -149,16 +157,38 @@ func TestCreatingPathWaitsForDelete(t *testing.T) {
 			t.Fatalf("%s did not wait for the delete holding the team row: %v", name, err)
 		case <-time.After(400 * time.Millisecond):
 		}
+		// The rest of DeleteTeam's locks, while the path waits: nothing the path holds may be one of
+		// them (lock order: the team row before sessions, invites and codes).
+		for _, q := range []string{
+			`SELECT sid FROM user_session WHERE team_id = 2 AND revoked_at IS NULL FOR UPDATE`,
+			`SELECT id FROM team_invite WHERE team_id = 2 AND accepted_at IS NULL AND revoked_at IS NULL FOR UPDATE`,
+			`SELECT id FROM email_token WHERE team_id = 2 AND purpose = 'handoff' AND used_at IS NULL FOR UPDATE`,
+		} {
+			rows, err := tx.Query(q)
+			if err == nil {
+				rows.Close()
+				err = rows.Err()
+			}
+			if err != nil {
+				_ = tx.Rollback()
+				<-done
+				t.Fatalf("%s: the delete could not take its next locks while the path waited: %v", name, err)
+			}
+		}
 		if err := tx.Commit(); err != nil {
-			t.Fatal(err)
+			t.Fatalf("%s: delete commit: %v", name, err)
 		}
 		select {
 		case err = <-done:
 		case <-time.After(30 * time.Second):
 			t.Fatalf("%s still waits after the delete committed", name)
 		}
-		if err == nil {
-			t.Fatalf("%s created its row after the delete committed", name)
+		if name == "session" {
+			if err == nil || err.Error() != "refused" {
+				t.Fatalf("session after the delete committed: %v, want refused", err)
+			}
+		} else if !errors.Is(err, refusedOnDeleted[name]) {
+			t.Fatalf("%s after the delete committed: %v, want %v", name, err, refusedOnDeleted[name])
 		}
 		noTrace(t, st, name, tag)
 

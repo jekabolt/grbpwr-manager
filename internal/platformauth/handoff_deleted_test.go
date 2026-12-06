@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
 	"github.com/jekabolt/grbpwr-manager/proto/gen/auth"
@@ -82,20 +83,55 @@ WHERE team_id = 70 AND purpose = 'handoff'`).Scan(&all, &live); err != nil {
 	if _, live := tokens(); live != 0 {
 		t.Fatalf("a hand-off came back with the restore: %d live", live)
 	}
-	// A stale directory (another instance deleted the team): the slug still resolves here, the
-	// store refuses under the team-row lock with the same answer.
+	// A delete in flight on another instance: the slug still resolves here and the membership read
+	// (no lock) still sees the team active, because the delete holds the team row and has not
+	// committed. Only the store's team-row lock stands between the request and a code: the issue
+	// must wait for the delete and then refuse with the same answer. (The old version of this check
+	// committed the delete first, so the unlocked membership read already refused and the check
+	// passed with the store lock removed — teams-guard, 06.12.)
 	if tm, err := f.st.Directory().BySlug(ctx, "gone-soon"); err != nil || tm.ID != 70 {
 		t.Fatalf("warm the directory: %+v %v", tm, err)
 	}
-	if _, err := f.st.DB().Exec(`UPDATE team SET status = 'deleted', deleted_at = UTC_TIMESTAMP(3),
+	del, err := f.st.DB().BeginTxx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = del.Rollback() }()
+	var cur string
+	if err := del.Get(&cur, `SELECT status FROM team WHERE id = 70 FOR UPDATE`); err != nil || cur != "active" {
+		t.Fatalf("lock the team: %q %v", cur, err)
+	}
+	if _, err := del.Exec(`UPDATE team SET status = 'deleted', deleted_at = UTC_TIMESTAMP(3),
  purge_at = UTC_TIMESTAMP(3) + INTERVAL 30 DAY, deleted_from = 'active' WHERE id = 70`); err != nil {
 		t.Fatal(err)
 	}
-	ih, err = issue("gone-soon")
-	if err == nil || err.Error() != noAccess.Error() || ih.GetCode() != "" {
-		t.Fatalf("hand-off through a stale directory: %v %v, want %v", ih, err, noAccess)
+	type issued struct {
+		ih  *auth.IssueHandoffResponse
+		err error
+	}
+	done := make(chan issued, 1)
+	go func() {
+		ih, err := issue("gone-soon")
+		done <- issued{ih, err}
+	}()
+	select {
+	case r := <-done:
+		t.Fatalf("hand-off did not wait for the delete holding the team row: %v %v", r.ih, r.err)
+	case <-time.After(400 * time.Millisecond):
+	}
+	if err := del.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	var r issued
+	select {
+	case r = <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("hand-off still waits after the delete committed")
+	}
+	if r.err == nil || r.err.Error() != noAccess.Error() || r.ih.GetCode() != "" {
+		t.Fatalf("hand-off racing a delete: %v %v, want %v", r.ih, r.err, noAccess)
 	}
 	if all, _ := tokens(); all != 1 {
-		t.Fatalf("a hand-off row was written through a stale directory: %d", all)
+		t.Fatalf("a hand-off row was written while the delete held the team: %d", all)
 	}
 }
