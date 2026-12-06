@@ -99,9 +99,9 @@ func TestProfileStorefrontPackAndKey(t *testing.T) {
 	if p, _ = svc.Profile(ctx, tenant.Team{ID: 1}, true); p.StripePublishableKey != "" || p.StripeMode != "" {
 		t.Fatalf("nil key func: %+v", p)
 	}
-	// Without a storefront team, team #1 is a team like any other.
+	// Without a storefront team, team #1 pays like any other team but still draws with its own pack.
 	svc.StorefrontID = 0
-	if p, _ = svc.Profile(ctx, tenant.Team{ID: 1}, true); p.Pack != "" || p.StripePublishableKey != "pk_team_row" {
+	if p, _ = svc.Profile(ctx, tenant.Team{ID: 1}, true); p.Pack != StorefrontPack || p.StripePublishableKey != "pk_team_row" {
 		t.Fatalf("no storefront: %+v", p)
 	}
 }
