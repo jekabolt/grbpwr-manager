@@ -82,28 +82,29 @@ func TestAIShapeProviderCapabilitiesMatchTheContract(t *testing.T) {
 // mapped to `image` (fal serves it, but so would openrouter — a route the transport cannot run).
 func TestAIShapePurposesAreThePlansTwelve(t *testing.T) {
 	want := map[string]string{
-		"chat.techcard_enhance":  AICapabilityChat,
-		"chat.techcard_analysis": AICapabilityChat,
-		"chat.note_markdown":     AICapabilityChat,
-		"chat.email_translate":   AICapabilityChat,
-		"chat.design_draft_idea": AICapabilityChat,
-		"chat.design_quiz":       AICapabilityChat, // moodboard quiz (0389)
-		"chat.design_parts":      AICapabilityChat, // auto parts (0390)
-		"chat.callout_suggest":   AICapabilityChat, // callout suggestions (T28)
-		"chat.design_joins":      AICapabilityChat, // flat route join list (0397)
-		"chat.pattern_pieces":    AICapabilityChat, // pattern import piece names (F9, 0408)
-		"chat.pattern_pages":     AICapabilityChat, // pattern import page roles (A9)
-		"chat.assembly_skeleton": AICapabilityChat, // assembly skeleton second opinion (lane E, 0409)
-		"chat.techcard_seams":    AICapabilityChat, // seam hints (unit-seams line F, 0441)
-		"chat.board_label":       AICapabilityChat, // moodboard view labels (101)
-		"chat.board_read":        AICapabilityChat, // unclear views + detail reads (101)
-		"chat.playground_ideas":  AICapabilityChat,
-		"image.generate":         AICapabilityImage,
-		"image.cutout":           AICapabilityCutout,
-		"image.extend":           AICapabilityEdit,
-		"image.inpaint":          AICapabilityEdit,
-		"threed":                 AICapabilityThreed,
-		"video.generate":         AICapabilityVideo, // B-32: the owner named the video purpose, 28.09
+		"chat.techcard_enhance":   AICapabilityChat,
+		"chat.techcard_analysis":  AICapabilityChat,
+		"chat.note_markdown":      AICapabilityChat,
+		"chat.email_translate":    AICapabilityChat,
+		"chat.techpack_translate": AICapabilityChat, // tech-pack translation (teams-guard lane 3, 0496)
+		"chat.design_draft_idea":  AICapabilityChat,
+		"chat.design_quiz":        AICapabilityChat, // moodboard quiz (0389)
+		"chat.design_parts":       AICapabilityChat, // auto parts (0390)
+		"chat.callout_suggest":    AICapabilityChat, // callout suggestions (T28)
+		"chat.design_joins":       AICapabilityChat, // flat route join list (0397)
+		"chat.pattern_pieces":     AICapabilityChat, // pattern import piece names (F9, 0408)
+		"chat.pattern_pages":      AICapabilityChat, // pattern import page roles (A9)
+		"chat.assembly_skeleton":  AICapabilityChat, // assembly skeleton second opinion (lane E, 0409)
+		"chat.techcard_seams":     AICapabilityChat, // seam hints (unit-seams line F, 0441)
+		"chat.board_label":        AICapabilityChat, // moodboard view labels (101)
+		"chat.board_read":         AICapabilityChat, // unclear views + detail reads (101)
+		"chat.playground_ideas":   AICapabilityChat,
+		"image.generate":          AICapabilityImage,
+		"image.cutout":            AICapabilityCutout,
+		"image.extend":            AICapabilityEdit,
+		"image.inpaint":           AICapabilityEdit,
+		"threed":                  AICapabilityThreed,
+		"video.generate":          AICapabilityVideo, // B-32: the owner named the video purpose, 28.09
 	}
 	got := AIPurposes()
 	if len(got) != len(want) {
