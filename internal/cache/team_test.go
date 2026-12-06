@@ -28,6 +28,7 @@ func resetForTest(t *testing.T) {
 		r.loader = nil
 		r.idleTTL = defaultIdleTTL
 		r.maxCached = defaultMaxCached
+		r.partialRetry = defaultPartialRetry
 		r.now = time.Now
 		r.mu.Unlock()
 		r.strict.Store(false)

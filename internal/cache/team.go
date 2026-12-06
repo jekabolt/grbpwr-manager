@@ -40,6 +40,10 @@ const (
 	// loadTimeout bounds one team's lazy load; it runs detached from the asking request so a
 	// cancelled request never fails the waiters that share the load.
 	loadTimeout = 30 * time.Second
+	// defaultPartialRetry: a snapshot whose hero or house margin target could not be read (TeamData.
+	// Partial) serves the defaults for at most this long; the first read after it loads the team
+	// again. Without it the defaults stayed until the snapshot was dropped (team #1: never).
+	defaultPartialRetry = 30 * time.Second
 )
 
 // TeamData is what a LoadFunc reads from one team's database to build that team's snapshot.
@@ -51,6 +55,10 @@ type TeamData struct {
 	Revisions map[entity.DictionaryNamespace]int64
 	// TargetMarginPct <= 0 keeps the built-in default.
 	TargetMarginPct float64
+	// Partial: a best-effort read (hero, house margin target) failed and its value is the default or
+	// the previous one. The snapshot is served, and loaded again after partialRetry — never kept as
+	// if the default were the team's data.
+	Partial bool
 }
 
 // LoadFunc loads the snapshot of the team in ctx from that team's database.
@@ -65,7 +73,9 @@ type teamRegistry struct {
 	settings  map[int64]*teamSettings
 	idleTTL   time.Duration
 	maxCached int
-	now       func() time.Time
+	// partialRetry is how long a partial snapshot is served before the next read reloads it.
+	partialRetry time.Duration
+	now          func() time.Time
 }
 
 type loadCall struct {
@@ -80,12 +90,13 @@ var registry = newTeamRegistry()
 
 func newTeamRegistry() *teamRegistry {
 	r := &teamRegistry{
-		teams:     map[int64]*teamSnap{},
-		inflight:  map[int64]*loadCall{},
-		settings:  map[int64]*teamSettings{},
-		idleTTL:   defaultIdleTTL,
-		maxCached: defaultMaxCached,
-		now:       time.Now,
+		teams:        map[int64]*teamSnap{},
+		inflight:     map[int64]*loadCall{},
+		settings:     map[int64]*teamSettings{},
+		idleTTL:      defaultIdleTTL,
+		maxCached:    defaultMaxCached,
+		partialRetry: defaultPartialRetry,
+		now:          time.Now,
 	}
 	r.teams[tenant.TeamOneID] = newTeamSnap()
 	return r
@@ -148,8 +159,9 @@ func (r *teamRegistry) ensure(ctx context.Context, tid int64, create bool) (*tea
 	s := r.teams[tid]
 	loader := r.loader
 	r.mu.RUnlock()
-	if s != nil && (s.loaded.Load() || loader == nil) {
-		s.touch(r.now())
+	now := r.now()
+	if s != nil && (loader == nil || (s.loaded.Load() && !s.retryDue(now))) {
+		s.touch(now)
 		return s, nil
 	}
 	// A cache call made by the loader itself (a store read that consults the cache) must not wait
@@ -159,6 +171,17 @@ func (r *teamRegistry) ensure(ctx context.Context, tid int64, create bool) (*tea
 			return s, nil
 		}
 		return nil, fmt.Errorf("cache: team %d is loading", tid)
+	}
+	if s != nil && s.loaded.Load() {
+		// A partial snapshot whose retry is due: one caller reloads it, every other caller keeps
+		// reading the snapshot meanwhile instead of waiting for that load.
+		r.mu.RLock()
+		_, busy := r.inflight[tid]
+		r.mu.RUnlock()
+		if busy {
+			s.touch(now)
+			return s, nil
+		}
 	}
 	if loader == nil {
 		if !create {
@@ -179,15 +202,21 @@ func (r *teamRegistry) ensure(ctx context.Context, tid int64, create bool) (*tea
 }
 
 // load runs one load per team at a time: the first caller loads, the others wait for it (or for
-// their own ctx). A failed load is not cached; the next call tries again.
+// their own ctx). A failed load is not cached; the next call tries again. A reload of a partial
+// snapshot (retry due) that fails keeps the snapshot it had and tries again after partialRetry.
 func (r *teamRegistry) load(ctx context.Context, tid int64) (*teamSnap, error) {
 	r.mu.Lock()
-	if s := r.teams[tid]; s != nil && s.loaded.Load() {
+	if s := r.teams[tid]; s != nil && s.loaded.Load() && !s.retryDue(r.now()) {
 		r.mu.Unlock()
 		s.touch(r.now())
 		return s, nil
 	}
 	if c, ok := r.inflight[tid]; ok {
+		if s := r.teams[tid]; s != nil && s.loaded.Load() {
+			r.mu.Unlock()
+			s.touch(r.now())
+			return s, nil
+		}
 		r.mu.Unlock()
 		select {
 		case <-c.done:
@@ -210,12 +239,18 @@ func (r *teamRegistry) load(ctx context.Context, tid int64) (*teamSnap, error) {
 	delete(r.inflight, tid)
 	if err != nil {
 		c.err = fmt.Errorf("cache: load team %d: %w", tid, err)
+		if s := r.teams[tid]; s != nil && s.loaded.Load() {
+			// The reload of a partial snapshot failed: keep serving it, retry later.
+			s.markPartial(r.now().Add(r.partialRetry))
+			c.snap = s
+		}
 	} else {
 		s := r.teams[tid]
 		if s == nil {
 			s = newTeamSnap()
 		}
 		s.applyFull(data)
+		s.setRetry(data.Partial, r.now().Add(r.partialRetry))
 		s.loaded.Store(true)
 		s.touch(r.now())
 		r.teams[tid] = s
@@ -233,6 +268,9 @@ func (r *teamRegistry) load(ctx context.Context, tid int64) (*teamSnap, error) {
 	if c.err != nil {
 		slog.Default().ErrorContext(ctx, "team cache load failed",
 			slog.Int64("tid", tid), slog.String("err", c.err.Error()))
+		if c.snap != nil {
+			return c.snap, nil
+		}
 	}
 	return c.snap, c.err
 }
@@ -260,8 +298,25 @@ func (r *teamRegistry) install(tid int64, data TeamData) {
 		r.teams[tid] = s
 	}
 	s.applyFull(data)
+	s.setRetry(data.Partial, r.now().Add(r.partialRetry))
 	s.loaded.Store(true)
 	s.touch(r.now())
+}
+
+// MarkPartial records that a best-effort part of the snapshot of the team in ctx could not be read
+// (boot: the house margin target of team #1): the snapshot is loaded again by the first read after
+// the retry window instead of keeping the default until it is dropped. No loader or no team: nothing.
+func MarkPartial(ctx context.Context) {
+	tid, err := registry.teamID(ctx)
+	if err != nil {
+		return
+	}
+	registry.mu.RLock()
+	s := registry.teams[tid]
+	registry.mu.RUnlock()
+	if s != nil {
+		s.markPartial(registry.now().Add(registry.partialRetry))
+	}
 }
 
 // sweepLocked drops snapshots unused for idleTTL, then the least recently used ones above
@@ -353,6 +408,24 @@ type teamSnap struct {
 
 	loaded   atomic.Bool
 	lastUsed atomic.Int64
+	// retryAt (unix nanos) is when a partial snapshot is loaded again; 0 = complete.
+	retryAt atomic.Int64
+}
+
+// retryDue: the snapshot is partial and its retry window has passed.
+func (s *teamSnap) retryDue(now time.Time) bool {
+	at := s.retryAt.Load()
+	return at != 0 && now.UnixNano() >= at
+}
+
+func (s *teamSnap) markPartial(at time.Time) { s.retryAt.Store(at.UnixNano()) }
+
+func (s *teamSnap) setRetry(partial bool, at time.Time) {
+	if partial {
+		s.markPartial(at)
+		return
+	}
+	s.retryAt.Store(0)
 }
 
 // newTeamSnap returns a snapshot holding the legacy defaults of the old process-wide cache.
