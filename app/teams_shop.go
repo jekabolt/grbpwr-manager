@@ -109,7 +109,8 @@ func (a *App) wireShops(ctx context.Context, b *tenantbind.Binder, adminS *admin
 	// is gone on a no-shop installation.
 	pay := a.newShopPay(ctx, b, adminS, frontendS != nil) // X18-L3, teams_shop_pay.go
 	adminS.SetShops(admin.ShopWiring{Domains: domains, Invalidate: invalidate, Revalidator: re,
-		Reserved:        append(append(own, "grbpwr.com", "lekalo.studio"), shop.RegistrableDomains(own...)...),
+		Reserved:        append(append(own, "lekalo.studio"), shop.RegistrableDomains(own...)...),
+		TeamOne:         []string{"grbpwr.com"},
 		Payments:        shopPayments(pay),
 		NoPrimary:       adminHosts,
 		StorefrontHosts: legacy})
