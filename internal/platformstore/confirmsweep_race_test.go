@@ -2,6 +2,7 @@ package platformstore_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -92,10 +93,9 @@ func TestConfirmWaitsForPendingSweep(t *testing.T) {
 					_, err = st.VerifyByLink(ctx, "t-"+name, now, handoff, "", platformstore.Review{})
 				} else {
 					_, err = st.VerifyByCode(ctx, platformstore.CodeAttempt{
-						Email: name + "@x.io", Now: now, MaxRowAttempts: 5,
+						Email: name + "@x.io", Now: now, AttemptKey: fmt.Sprintf("%x", sha256.Sum256([]byte(name))),
+						Policy: platformstore.AuthAttemptPolicy{Window: time.Hour, MaxFailures: 10, BlockFor: time.Hour},
 						Match:  func(_ int64, stored string) bool { return stored == "c-"+name },
-						Fail:   func(c platformstore.CodeCounters) platformstore.CodeCounters { c.Failures++; return c },
-						Locked: func(platformstore.CodeCounters) bool { return false },
 					}, handoff, "", platformstore.Review{})
 				}
 				confirmed <- err
@@ -278,10 +278,9 @@ VALUES ('movingcode-alt', 'Moving alt', 'pending', ?, ?, ?)`, now.Add(time.Hour)
 	defer undo()
 
 	_, err = st.VerifyByCode(ctx, platformstore.CodeAttempt{
-		Email: "movingcode@x.io", Now: now, MaxRowAttempts: 5,
+		Email: "movingcode@x.io", Now: now, AttemptKey: fmt.Sprintf("%x", sha256.Sum256([]byte("movingcode"))),
+		Policy: platformstore.AuthAttemptPolicy{Window: time.Hour, MaxFailures: 10, BlockFor: time.Hour},
 		Match:  func(_ int64, stored string) bool { return stored == "c-movingcode" },
-		Fail:   func(c platformstore.CodeCounters) platformstore.CodeCounters { return c },
-		Locked: func(platformstore.CodeCounters) bool { return false },
 	}, platformstore.NewToken{Purpose: "handoff", TokenHash: "moving-handoff", ExpiresAt: now.Add(time.Hour)},
 		"", platformstore.Review{})
 	if !errors.Is(err, platformstore.ErrTryAgain) {
