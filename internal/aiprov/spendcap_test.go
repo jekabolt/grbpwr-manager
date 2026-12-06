@@ -3,6 +3,7 @@ package aiprov
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -73,7 +74,7 @@ func TestOpenRefusesATeamAtItsCapBeforeAnyRow(t *testing.T) {
 	require.Equal(t, "20.00", ce.SpentUSD.StringFixed(2))
 	require.Equal(t, "20.00", ce.CapUSD.StringFixed(2))
 	require.Len(t, st.Rows(), before, "a refused call opens no row")
-	require.Equal(t, []string{"spend"}, verbs(st), "the month is read, nothing is written")
+	require.Equal(t, []string{"admit"}, verbs(st), "the serialized admission refuses without a row")
 	require.True(t, IsSpendCapReached(errors.New("rpc error: "+err.Error())), "the flattened text still matches")
 
 	require.ErrorIs(t, l.CheckCap(context.Background()), ErrSpendCapReached)
@@ -91,7 +92,7 @@ func TestOpenUnderTheCapOpensTheRow(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, h)
 	require.NotZero(t, h.ID)
-	require.Equal(t, []string{"spend", "begin"}, verbs(st))
+	require.Equal(t, []string{"admit"}, verbs(st))
 	require.NoError(t, l.CheckCap(context.Background()))
 }
 
@@ -117,7 +118,7 @@ func TestOpenFailsClosedForACappedTeam(t *testing.T) {
 		h, err := l.Open(context.Background(), chatStart())
 		require.Nil(t, h)
 		require.ErrorIs(t, err, ErrSpendUnrecorded)
-		require.Equal(t, []string{"spend"}, verbs(st), "no row after a failed read")
+		require.Equal(t, []string{"admit"}, verbs(st), "no row after a failed read")
 	})
 	t.Run("cap unreadable", func(t *testing.T) {
 		st := &aiprovtest.Store{}
@@ -169,4 +170,95 @@ func TestTheBudgetMonthIsTheOrganisationsMonth(t *testing.T) {
 func TestMonthStart(t *testing.T) {
 	require.Equal(t, "2026-12-01", monthStart("2026-12-31"))
 	require.Equal(t, "2026-01-01", monthStart("2026-01-01"))
+}
+
+// TestOpenCountsEveryUnknownPaidCallAtTheCeiling covers both bypass classes: a live dispatch, an
+// accepted async submission and a finished call whose model has no price. Each carries $0.25 until a
+// real cost lands, so another call at a $0.25 cap is refused.
+// MUTATION: spendSinceLocked summing only valid CostUSD rows admits the second call in every case.
+func TestOpenCountsEveryUnknownPaidCallAtTheCeiling(t *testing.T) {
+	for _, status := range []string{entity.AICallDispatching, entity.AICallAccepted, entity.AICallOK} {
+		t.Run(status, func(t *testing.T) {
+			st := &aiprovtest.Store{}
+			st.Seed(aiprovtest.Row{
+				Start: entity.AICallStart{OccurredAt: capNow, DayLocal: "2026-12-01",
+					ProviderKey: entity.AIProviderFal, Purpose: entity.AIPurposeThreed, Actor: "im"},
+				Status: status, End: entity.AICallEnd{Status: status},
+			})
+			l := ledgerAt(st, "UTC", capNow)
+			l.SetSpendCap(capOf(entity.AIUnpricedCallCeilingUSD))
+
+			spent, err := st.SpendSince(context.Background(), "2026-12-01")
+			require.NoError(t, err)
+			require.Equal(t, entity.AIUnpricedCallCeilingUSD, spent.StringFixed(2))
+			h, err := l.Open(context.Background(), chatStart())
+			require.Nil(t, h)
+			require.ErrorIs(t, err, ErrSpendCapReached)
+			require.Len(t, st.Rows(), 1)
+		})
+	}
+}
+
+// racingSpendStore makes the old read-then-insert implementation deterministically race: both sums
+// finish before either caller may return from SpendSince. The fixed implementation never calls this
+// method from Open; its promoted AdmitCall holds one mutex across sum/check/insert.
+type racingSpendStore struct {
+	*aiprovtest.Store
+	mu      sync.Mutex
+	readers int
+	release chan struct{}
+}
+
+func (s *racingSpendStore) SpendSince(ctx context.Context, fromDay string) (decimal.Decimal, error) {
+	spent, err := s.Store.SpendSince(ctx, fromDay)
+	s.mu.Lock()
+	s.readers++
+	if s.readers == 2 {
+		close(s.release)
+	}
+	s.mu.Unlock()
+	<-s.release
+	return spent, err
+}
+
+// TestConcurrentOpenSerializesAdmission proves that two calls cannot both spend against the same
+// empty month. At a one-ceiling cap exactly one dispatching row is admitted and the other caller gets
+// ErrSpendCapReached.
+// MUTATION: Open's old SpendSince followed by BeginCall admits both callers through racingSpendStore.
+func TestConcurrentOpenSerializesAdmission(t *testing.T) {
+	st := &racingSpendStore{Store: &aiprovtest.Store{}, release: make(chan struct{})}
+	l := NewLedger(st, func() string { return "UTC" })
+	l.clock = func() time.Time { return capNow }
+	l.SetSpendCap(capOf(entity.AIUnpricedCallCeilingUSD))
+
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := l.Open(context.Background(), chatStart())
+			errs <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+
+	var admitted, refused int
+	for err := range errs {
+		switch {
+		case err == nil:
+			admitted++
+		case errors.Is(err, ErrSpendCapReached):
+			refused++
+		default:
+			t.Fatalf("unexpected admission result: %v", err)
+		}
+	}
+	require.Equal(t, 1, admitted)
+	require.Equal(t, 1, refused)
+	require.Len(t, st.Rows(), 1, "one dispatching row reserves the one-call liability")
 }

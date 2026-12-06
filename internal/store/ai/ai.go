@@ -6,11 +6,10 @@
 // time: every write runs in one transaction that first moves ai_settings.config_version, so all
 // config writers serialise on that one row and the registry learns about the write by polling one
 // number; its one read (GetConfig) runs in one read-only snapshot, so it never returns a mix of two
-// versions. The LEDGER half is written on every provider call: single autocommit statements, never
-// the SERIALIZABLE write runner (whose range locks would make a report block the calls it is reporting
-// on), and no validation beyond what the columns cannot hold at all: a refused row is money
-// unrecorded. Its one report (SpendReport) reads in the same read-only snapshot GetConfig uses, which
-// takes no locks at all.
+// versions. Most LEDGER writes are single autocommit statements. The one exception is a capped
+// team's admission: it locks ai_settings, sums the month's liability and inserts the dispatching row
+// in one transaction so concurrent calls cannot spend against the same total. Its report
+// (SpendReport) reads in the same read-only snapshot GetConfig uses, which takes no locks at all.
 //
 // Every statement goes through storeutil.MakeQuery, the named-parameter builder the storeutil helpers
 // use, and reaches the handle through ExecContext / GetContext / SelectContext only — the three
@@ -953,6 +952,11 @@ const insertAICall = `
 		               ELSE (SELECT id FROM admins WHERE username = :actor LIMIT 1) END),
 		 :run_id, :attempt_no, :call_no, :fallback_from, 'dispatching', 'none')`
 
+// lockAICappedAdmission is the per-team mutex for capped calls. Each team has its own database and
+// its own ai_settings singleton, so this row serializes admissions for that team across goroutines,
+// processes and app replicas without coupling different teams.
+const lockAICappedAdmission = `SELECT id FROM ai_settings WHERE id = 1 FOR UPDATE`
+
 // aiCallEndSet is the ONE finalisation of a ledger row, shared by FinishCall and PriceAcceptedCall.
 // Every nullable column is COALESCEd with what the row already holds: on a dispatching row that is
 // NULL anyway, and on an accepted row it keeps what the submit wrote (request id, http status,
@@ -1039,7 +1043,11 @@ func (s *Store) BeginCall(ctx context.Context, start entity.AICallStart) (int64,
 	if err != nil {
 		return 0, err
 	}
-	res, err := execNamed(ctx, s.DB, insertAICall, params)
+	return insertCall(ctx, s.DB, params)
+}
+
+func insertCall(ctx context.Context, db dependency.DB, params map[string]any) (int64, error) {
+	res, err := execNamed(ctx, db, insertAICall, params)
 	if err != nil {
 		return 0, fmt.Errorf("failed to begin ai call: %w", err)
 	}
@@ -1200,25 +1208,79 @@ const spendByActor = `
 	GROUP BY actor_admin_id, actor, purpose, provider_key, model
 	ORDER BY actor, actor_admin_id, purpose, provider_key, model`
 
-// spendSince — the priced spend of the team's ledger from a budget day on (the team cap's month).
-// NULL costs (dispatching, unpriced) are left out by SUM; COALESCE makes an empty month $0. It reads
-// through idx_ai_usage_day_provider. A plain autocommit read: a consistent non-locking read that holds
-// up no BeginCall.
+// spendSince — the capped liability of the team's ledger from a budget day on (the team cap's month).
+// A known cost counts as itself; every NULL cost except a proven-free row counts at the conservative
+// ceiling until its real cost lands. That includes dispatching, accepted and finished-but-unpriced
+// calls; a failed call whose request was never written (engaged = 0) moved no money and counts $0.
+// COALESCE makes an empty month $0. The standalone SpendSince read is non-locking; AdmitCall executes it after taking lockAICappedAdmission inside the same transaction.
 const spendSince = `
-	SELECT COALESCE(SUM(cost_usd), 0) AS usd
+	SELECT COALESCE(SUM(CASE
+	           WHEN cost_usd IS NULL AND status <> 'free'
+	                AND NOT (status = 'failed' AND engaged = 0) THEN :unpriced_usd
+	           ELSE cost_usd
+	       END), 0) AS usd
 	FROM ai_usage_event
 	WHERE day_local >= :from_day`
 
-// SpendSince sums the priced ledger rows with day_local >= fromDay (YYYY-MM-DD).
+var unpricedCallCeiling = decimal.RequireFromString(entity.AIUnpricedCallCeilingUSD)
+
+// SpendSince sums known costs and conservative unpriced liabilities with day_local >= fromDay.
 func (s *Store) SpendSince(ctx context.Context, fromDay string) (decimal.Decimal, error) {
 	if _, err := time.Parse(dayLayout, fromDay); err != nil {
 		return decimal.Zero, fmt.Errorf("ai ledger: from day %q is not YYYY-MM-DD", fromDay)
 	}
+	return spendSinceOn(ctx, s.DB, fromDay)
+}
+
+func spendSinceOn(ctx context.Context, db dependency.DB, fromDay string) (decimal.Decimal, error) {
 	var usd decimal.Decimal
-	if err := getNamed(ctx, s.DB, &usd, spendSince, map[string]any{"from_day": fromDay}); err != nil {
+	if err := getNamed(ctx, db, &usd, spendSince, map[string]any{
+		"from_day": fromDay, "unpriced_usd": unpricedCallCeiling,
+	}); err != nil {
 		return decimal.Zero, fmt.Errorf("failed to sum ai spend since %s: %w", fromDay, err)
 	}
 	return usd, nil
+}
+
+// AdmitCall serializes a capped team's monthly liability check and dispatching-row INSERT. The
+// ai_settings row is the per-team mutex because each tenant store routes the transaction to that
+// team's database. admitted=false is a clean cap refusal; any error means no row was committed.
+func (s *Store) AdmitCall(ctx context.Context, start entity.AICallStart, fromDay string, capUSD decimal.Decimal) (
+	id int64, spent decimal.Decimal, admitted bool, err error) {
+	if _, err := time.Parse(dayLayout, fromDay); err != nil {
+		return 0, decimal.Zero, false, fmt.Errorf("ai ledger: from day %q is not YYYY-MM-DD", fromDay)
+	}
+	params, err := beginCallParams(start)
+	if err != nil {
+		return 0, decimal.Zero, false, err
+	}
+	err = s.txFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
+		// txFunc may retry a deadlock or lock-wait timeout. Never retain the result of a rolled-back
+		// attempt if a later attempt observes that another caller reached the cap first.
+		id, spent, admitted = 0, decimal.Zero, false
+		db := rep.DB()
+		var lockID int
+		if err := getNamed(ctx, db, &lockID, lockAICappedAdmission, nil); err != nil {
+			return fmt.Errorf("failed to lock ai spend admission: %w", err)
+		}
+		spent, err = spendSinceOn(ctx, db, fromDay)
+		if err != nil {
+			return err
+		}
+		if spent.GreaterThanOrEqual(capUSD) {
+			return nil
+		}
+		id, err = insertCall(ctx, db, params)
+		if err != nil {
+			return err
+		}
+		admitted = true
+		return nil
+	})
+	if err != nil {
+		return 0, spent, false, err
+	}
+	return id, spent, admitted, nil
 }
 
 // ourSpendRow is one provider's line of our ledger (spendByProvider).

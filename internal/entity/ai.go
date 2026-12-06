@@ -252,6 +252,11 @@ const (
 	AICallUnknown = "unknown"
 )
 
+// AIUnpricedCallCeilingUSD is the temporary liability a capped team carries for each paid call whose
+// real cost is not known yet. It covers both calls in flight and finished/accepted calls whose provider
+// supplied no price; a real cost replaces the liability as soon as it is written to the ledger.
+const AIUnpricedCallCeilingUSD = "0.25"
+
 // AICallErrorSweeper is the error_code the sweeper writes on a stale dispatching row.
 const AICallErrorSweeper = "sweeper"
 

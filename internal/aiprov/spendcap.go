@@ -18,19 +18,21 @@ import (
 // paid call of a GATED team goes through Ledger.Open, which in this order:
 //  1. asks the cap (SpendCapFunc) of the team in ctx — no cap (team #1, a cap of 0, the env switched
 //     off) means the call is not gated and Open is exactly Begin, fail-open as before;
-//  2. reads what the team's ledger already holds for this budget month (SpendSince, priced rows);
-//  3. refuses with ErrSpendCapReached when that is at or above the cap;
-//  4. opens the call's row.
+//  2. starts one database transaction and locks the team's ai_settings singleton;
+//  3. reads this budget month's liability: real costs plus a conservative ceiling for every
+//     dispatching or otherwise unpriced non-free row;
+//  4. refuses with ErrSpendCapReached when that is at or above the cap, otherwise opens the call's
+//     dispatching row before releasing the lock.
 //
 // FAIL CLOSED. For a gated team the row IS the permission: a cap that cannot be read, a month that
 // cannot be summed or a row that cannot be inserted refuses the call (ErrSpendUnrecorded) and the
 // request never leaves — an unrecorded call is spend the cap cannot see. Team #1 without a cap keeps
 // the ledger's old rule (an observer, never a gate): the owner's work does not stop on bookkeeping.
 //
-// THE CAP IS SOFT BY THE PRICE OF ONE CALL. A call's price is known only after it answers, so the
-// last call under the cap may cross it, and calls running at the same moment all see the sum before
-// any of them; rows still dispatching or unpriced (NULL cost) are not in the sum either. The overshoot
-// is bounded by the calls in flight; the next call after it is refused.
+// THE CAP IS SOFT BY THE PRICE OF ONE CALL. The last call admitted below the cap may cross it, but its
+// dispatching row immediately carries entity.AIUnpricedCallCeilingUSD of liability. Concurrent calls
+// serialize behind that row and cannot all spend against the same old total. When a real price lands
+// it replaces the ceiling; a finished call whose price remains unknown keeps the ceiling.
 
 // The texts carry a token ([ai_cap_reached] / [ai_spend_unrecorded]) no other error is likely to
 // contain: IsSpendCapReached / IsSpendUnrecorded fall back to it for handlers that flatten the chain
@@ -75,10 +77,18 @@ func (e *SpendCapError) Unwrap() error { return ErrSpendCapReached }
 // the implementation decides which teams may not fail that way (the owner's).
 type SpendCapFunc func(ctx context.Context) (capUSD decimal.Decimal, limited bool, err error)
 
-// spendReader is the one ledger read the gate needs (dependency.AI has it; a hand-made store without
-// it cannot gate, and a gated call through it fails closed).
+// spendReader is the one ledger read the pre-flight gate needs. SpendSince includes the conservative
+// liability of every unpriced non-free row.
 type spendReader interface {
 	SpendSince(ctx context.Context, fromDay string) (decimal.Decimal, error)
+}
+
+// spendAdmitter performs the capped call's sum/check/insert as one serialized transaction. It is an
+// optional extension of dependency.AI so existing ledger observers and generated mocks need no new
+// method; a capped call through a store without it fails closed.
+type spendAdmitter interface {
+	AdmitCall(ctx context.Context, start entity.AICallStart, fromDay string, capUSD decimal.Decimal) (
+		id int64, spent decimal.Decimal, admitted bool, err error)
 }
 
 // SetSpendCap hangs the team cap on the ledger. nil = no gate (every call is Begin). Call before use.
@@ -96,17 +106,27 @@ func monthStart(day string) string {
 	return day[:len("2006-01")] + "-01"
 }
 
-// gate is steps 1–3: limited=false → not gated (err nil); err non-nil → refuse.
-func (l *Ledger) gate(ctx context.Context, day string) (limited bool, err error) {
+// cap resolves step 1: limited=false → not gated; err non-nil → refuse.
+func (l *Ledger) cap(ctx context.Context) (capUSD decimal.Decimal, limited bool, err error) {
 	if l.spendCap == nil {
-		return false, nil
+		return decimal.Zero, false, nil
 	}
-	capUSD, limited, err := l.spendCap(ctx)
+	capUSD, limited, err = l.spendCap(ctx)
 	if err != nil {
-		return true, fmt.Errorf("%w: the team's cap could not be read: %v", ErrSpendUnrecorded, err)
+		return decimal.Zero, true, fmt.Errorf("%w: the team's cap could not be read: %v", ErrSpendUnrecorded, err)
 	}
 	if !limited {
-		return false, nil
+		return decimal.Zero, false, nil
+	}
+	return capUSD, true, nil
+}
+
+// gate is the read-only pre-flight check. Open does not use it: Open admits atomically through
+// spendAdmitter so another call cannot slip between this sum and its INSERT.
+func (l *Ledger) gate(ctx context.Context, day string) (limited bool, err error) {
+	capUSD, limited, err := l.cap(ctx)
+	if err != nil || !limited {
+		return limited, err
 	}
 	sr, ok := l.store.(spendReader)
 	if !ok {
@@ -148,7 +168,7 @@ func (l *Ledger) Open(ctx context.Context, s entity.AICallStart) (*CallHandle, e
 		return nil, nil
 	}
 	s = l.prepare(ctx, s)
-	limited, err := l.gate(ctx, s.DayLocal)
+	capUSD, limited, err := l.cap(ctx)
 	if err != nil {
 		slog.Default().WarnContext(ctx, "ai ledger: a paid call was refused before it left",
 			append(startAttrs(s), slog.String("err", err.Error()))...)
@@ -157,14 +177,24 @@ func (l *Ledger) Open(ctx context.Context, s entity.AICallStart) (*CallHandle, e
 	if !limited {
 		return l.begin(ctx, s), nil
 	}
+	sa, ok := l.store.(spendAdmitter)
+	if !ok {
+		return nil, fmt.Errorf("%w: this ledger cannot serialize capped admission", ErrSpendUnrecorded)
+	}
 	h := &CallHandle{Start: s}
 	wctx, cancel := writeContext(ctx, l.beginTimeout)
-	id, err := l.store.BeginCall(wctx, s)
+	id, spent, admitted, err := sa.AdmitCall(wctx, s, monthStart(s.DayLocal), capUSD)
 	cancel()
 	if err != nil {
 		slog.Default().ErrorContext(ctx, "ai ledger: the row of a capped team's call could not be opened; "+
 			"the call is refused (fail closed)", append(startAttrs(s), slog.String("err", err.Error()))...)
 		return nil, fmt.Errorf("%w: %v", ErrSpendUnrecorded, err)
+	}
+	if !admitted {
+		err := &SpendCapError{CapUSD: capUSD, SpentUSD: spent}
+		slog.Default().WarnContext(ctx, "ai ledger: a paid call was refused before it left",
+			append(startAttrs(s), slog.String("err", err.Error()))...)
+		return nil, err
 	}
 	h.Started = l.now()
 	h.ID = id

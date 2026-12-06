@@ -40,7 +40,7 @@ type Row struct {
 // Write is one ledger write the fake received, with the context it ran on — so a test can prove
 // a write ran beyond the caller's cancellation and under a deadline.
 type Write struct {
-	Verb     string // begin | finish | price | sweep | spend
+	Verb     string // begin | finish | price | sweep | spend | admit
 	CtxErr   error  // ctx.Err() at the moment of the write
 	Deadline time.Time
 	HasDL    bool
@@ -108,7 +108,29 @@ func (s *Store) now() time.Time {
 
 // ───────────────────────── ledger ─────────────────────────
 
-// SpendSince sums the priced rows (End.CostUSD valid) with DayLocal >= fromDay, as store/ai does.
+var unpricedCallCeiling = decimal.RequireFromString(entity.AIUnpricedCallCeilingUSD)
+
+// spendSinceLocked sums known costs plus the capped-team liability for every unpriced non-free row.
+// s.mu must be held.
+func (s *Store) spendSinceLocked(fromDay string) (decimal.Decimal, error) {
+	if _, err := time.Parse("2006-01-02", fromDay); err != nil {
+		return decimal.Zero, fmt.Errorf("ai ledger: from day %q is not YYYY-MM-DD", fromDay)
+	}
+	sum := decimal.Zero
+	for _, r := range s.rows {
+		if r.Start.DayLocal < fromDay {
+			continue
+		}
+		if r.End.CostUSD.Valid {
+			sum = sum.Add(r.End.CostUSD.Decimal)
+		} else if r.Status != entity.AICallFree {
+			sum = sum.Add(unpricedCallCeiling)
+		}
+	}
+	return sum, nil
+}
+
+// SpendSince sums known costs and conservative unpriced liabilities with DayLocal >= fromDay.
 func (s *Store) SpendSince(ctx context.Context, fromDay string) (decimal.Decimal, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -116,16 +138,7 @@ func (s *Store) SpendSince(ctx context.Context, fromDay string) (decimal.Decimal
 	if s.SpendErr != nil {
 		return decimal.Zero, s.SpendErr
 	}
-	if _, err := time.Parse("2006-01-02", fromDay); err != nil {
-		return decimal.Zero, fmt.Errorf("ai ledger: from day %q is not YYYY-MM-DD", fromDay)
-	}
-	sum := decimal.Zero
-	for _, r := range s.rows {
-		if r.Start.DayLocal >= fromDay && r.End.CostUSD.Valid {
-			sum = sum.Add(r.End.CostUSD.Decimal)
-		}
-	}
-	return sum, nil
+	return s.spendSinceLocked(fromDay)
 }
 
 func (s *Store) BeginCall(ctx context.Context, st entity.AICallStart) (int64, error) {
@@ -135,6 +148,11 @@ func (s *Store) BeginCall(ctx context.Context, st entity.AICallStart) (int64, er
 	if s.BeginErr != nil {
 		return 0, s.BeginErr
 	}
+	return s.beginCallLocked(st)
+}
+
+// beginCallLocked inserts one dispatching row. s.mu must be held.
+func (s *Store) beginCallLocked(st entity.AICallStart) (int64, error) {
 	// store/ai beginCallParams' refusals, word for word in meaning.
 	if st.OccurredAt.IsZero() {
 		return 0, errors.New("ai ledger: occurred_at is required")
@@ -164,6 +182,33 @@ func (s *Store) BeginCall(ctx context.Context, st entity.AICallStart) (int64, er
 	s.nextID++
 	s.rows = append(s.rows, &Row{ID: s.nextID, Start: st, Status: entity.AICallDispatching})
 	return s.nextID, nil
+}
+
+// AdmitCall is the capped path: sum/check/insert while holding one mutex, mirroring store/ai's
+// transaction and ai_settings row lock.
+func (s *Store) AdmitCall(ctx context.Context, st entity.AICallStart, fromDay string, capUSD decimal.Decimal) (
+	int64, decimal.Decimal, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.note(ctx, "admit")
+	if s.SpendErr != nil {
+		return 0, decimal.Zero, false, s.SpendErr
+	}
+	spent, err := s.spendSinceLocked(fromDay)
+	if err != nil {
+		return 0, decimal.Zero, false, err
+	}
+	if spent.GreaterThanOrEqual(capUSD) {
+		return 0, spent, false, nil
+	}
+	if s.BeginErr != nil {
+		return 0, spent, false, s.BeginErr
+	}
+	id, err := s.beginCallLocked(st)
+	if err != nil {
+		return 0, spent, false, err
+	}
+	return id, spent, true, nil
 }
 
 func validEnd(end entity.AICallEnd) error {

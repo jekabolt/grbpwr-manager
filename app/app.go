@@ -797,9 +797,9 @@ func (a *App) Start(ctx context.Context) error {
 	// ─── THE TEAM'S MONTHLY AI CAP (teams-guard lane 3) — teams mode only ───────────────────────
 	//
 	// Every paid call of a capped team is gated at its ledger row (aiprov.Ledger.Open): at the cap →
-	// refused before the wire; the row unwritable → refused (fail closed). Team #1 is capped only by
-	// an explicit cap of its own (internal/aicap). Without teams mode there is one team, the owner's,
-	// and no gate at all.
+	// refused before the wire; the row unwritable → refused (fail closed). Team #1 is hard-exempt
+	// before the control-plane read (internal/aicap). Without teams mode there is one team, the
+	// owner's, and no gate at all.
 	if a.platform != nil {
 		defCap, defLimited := a.c.Platform.AICapDefault()
 		aiLedger.SetSpendCap(aicap.New(a.platform, defCap, defLimited).For)

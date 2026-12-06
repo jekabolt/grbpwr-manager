@@ -37,34 +37,31 @@ func teamCtx(id int64) context.Context {
 
 var twenty = decimal.NewFromInt(20)
 
-func TestTeamOneIsCappedOnlyByItsOwnPositiveCap(t *testing.T) {
+// TestTeamOneAndNonTeamModeAreHardExemptBeforeTheControlPlane — even an explicit row or a source
+// error is irrelevant: the resolver does not call AICapFor at all.
+// MUTATION: moving the exemption after c.own makes reads=1 (and the error case returns an error).
+func TestTeamOneAndNonTeamModeAreHardExemptBeforeTheControlPlane(t *testing.T) {
 	for name, tc := range map[string]struct {
-		src     *fakeSource
-		ctx     context.Context
-		limited bool
-		cap     string
+		src *fakeSource
+		ctx context.Context
 	}{
-		"no row":            {src: &fakeSource{}, ctx: teamCtx(tenant.TeamOneID)},
-		"NULL (default)":    {src: &fakeSource{caps: map[int64]decimal.NullDecimal{1: {}}}, ctx: teamCtx(tenant.TeamOneID)},
-		"0":                 {src: &fakeSource{caps: map[int64]decimal.NullDecimal{1: own("0")}}, ctx: teamCtx(tenant.TeamOneID)},
-		"read error":        {src: &fakeSource{err: errors.New("control plane down")}, ctx: teamCtx(tenant.TeamOneID)},
-		"no team in ctx":    {src: &fakeSource{}, ctx: context.Background()},
-		"own positive cap":  {src: &fakeSource{caps: map[int64]decimal.NullDecimal{1: own("500")}}, ctx: teamCtx(tenant.TeamOneID), limited: true, cap: "500"},
-		"no team, own 500 ": {src: &fakeSource{caps: map[int64]decimal.NullDecimal{1: own("500")}}, ctx: context.Background(), limited: true, cap: "500"},
+		"team one row":   {src: &fakeSource{caps: map[int64]decimal.NullDecimal{1: own("500")}}, ctx: teamCtx(tenant.TeamOneID)},
+		"team one error": {src: &fakeSource{err: errors.New("control plane down")}, ctx: teamCtx(tenant.TeamOneID)},
+		"no team row":    {src: &fakeSource{caps: map[int64]decimal.NullDecimal{1: own("500")}}, ctx: context.Background()},
+		"no team error":  {src: &fakeSource{err: errors.New("control plane down")}, ctx: context.Background()},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, limited, err := New(tc.src, twenty, true).For(tc.ctx)
-			require.NoError(t, err, "the owner's call never fails on the cap")
-			require.Equal(t, tc.limited, limited)
-			if tc.limited {
-				require.True(t, got.Equal(decimal.RequireFromString(tc.cap)))
-			}
+			require.NoError(t, err)
+			require.False(t, limited)
+			require.True(t, got.IsZero())
+			require.Zero(t, tc.src.reads, "hard exemption happens before AICapFor")
 		})
 	}
 }
 
-// MUTATION (measured): team #1 treated like every other team (the TeamOneID branch removed) → the
-// "no row" case gets the $20 default → red.
+// MUTATION: treating an absent/NULL row as no cap, or ignoring a positive own cap, makes these cases
+// red; an explicit zero remains the team's opt-out from the installation default.
 func TestAnotherTeamGetsItsOwnCapOrTheDefault(t *testing.T) {
 	ctx := teamCtx(7)
 
@@ -94,8 +91,42 @@ func TestAnotherTeamGetsItsOwnCapOrTheDefault(t *testing.T) {
 
 // TestAnotherTeamsUnreadableCapIsAnError — fail closed: the ledger refuses the call.
 func TestAnotherTeamsUnreadableCapIsAnError(t *testing.T) {
-	_, _, err := New(&fakeSource{err: errors.New("control plane down")}, twenty, true).For(teamCtx(7))
+	_, limited, err := New(&fakeSource{err: errors.New("control plane down")}, twenty, true).For(teamCtx(7))
 	require.Error(t, err)
+	require.True(t, limited, "a control-plane failure fails closed")
+}
+
+type blockingSource struct {
+	deadline time.Duration
+}
+
+func (s *blockingSource) AICapFor(ctx context.Context, _ int64) (decimal.NullDecimal, error) {
+	deadline, ok := ctx.Deadline()
+	if ok {
+		s.deadline = time.Until(deadline)
+	}
+	<-ctx.Done()
+	return decimal.NullDecimal{}, ctx.Err()
+}
+
+// TestAnotherTeamsControlPlaneReadIsBounded — a source that never answers is cancelled at the cap
+// read bound and returned as a limited-team error (the ledger maps it to spend-unrecorded/Unavailable).
+// MUTATION: passing ctx directly to AICapFor hangs until the test's one-second parent deadline.
+func TestAnotherTeamsControlPlaneReadIsBounded(t *testing.T) {
+	src := &blockingSource{}
+	c := New(src, twenty, true)
+	require.Equal(t, ControlPlaneTimeout, c.readTimeout)
+	c.readTimeout = 10 * time.Millisecond
+	parent, cancel := context.WithTimeout(teamCtx(7), time.Second)
+	defer cancel()
+	started := time.Now()
+	_, limited, err := c.For(parent)
+
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.True(t, limited)
+	require.Less(t, time.Since(started), 500*time.Millisecond)
+	require.Positive(t, src.deadline)
+	require.LessOrEqual(t, src.deadline, 15*time.Millisecond)
 }
 
 func TestACapIsRememberedForHalfAMinuteAndErrorsAreNot(t *testing.T) {
