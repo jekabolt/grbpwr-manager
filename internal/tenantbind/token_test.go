@@ -61,7 +61,10 @@ func TestTokenBindsItsOwnTeam(t *testing.T) {
 		{"v2 binds its team", "/api/p/" + acmeTok, "", 200, 7},
 		{"v2 replayed on another team's host binds the token's team", "/api/pv/" + m.MintFor(7, patterntoken.ScopeCard, 3, 1), "paused.beta.lekalo.studio", 200, 7},
 		{"run pack", "/api/rp/" + m.MintFor(7, patterntoken.ScopeRunPack, 3, 1), "", 200, 7},
-		{"paused team still opens", "/api/f/" + m.MintFor(8, patterntoken.ScopeFile, 3, 1), "", 200, 8},
+		{"paused team refused", "/api/f/" + m.MintFor(8, patterntoken.ScopeFile, 3, 1), "", 404, 0},
+		{"paused team print link refused", "/api/p/" + m.MintFor(8, patterntoken.ScopePrint, 5, 0), "", 404, 0},
+		{"paused team card link refused", "/api/pv/" + m.MintFor(8, patterntoken.ScopeCard, 3, 1), "", 404, 0},
+		{"deleted team print link refused", "/api/p/" + m.MintFor(9, patterntoken.ScopePrint, 5, 0), "", 404, 0},
 		{"deleted team refused", "/api/f/" + m.MintFor(9, patterntoken.ScopeFile, 3, 1), "", 404, 0},
 		{"team in review refused", "/api/f/" + m.MintFor(10, patterntoken.ScopeFile, 3, 1), "", 404, 0},
 		{"unknown team refused like deleted", "/api/f/" + m.MintFor(99, patterntoken.ScopeFile, 3, 1), "", 404, 0},
@@ -77,6 +80,12 @@ func TestTokenBindsItsOwnTeam(t *testing.T) {
 		}
 	}
 
+	// Resumed team: links work again (the directory answers active).
+	paused.Status = tenant.StatusActive
+	p.dir.teams[8] = paused
+	if code, seen := serveTokenReq(t, b, "/api/f/"+m.MintFor(8, patterntoken.ScopeFile, 3, 1), ""); code != 200 || seen != 8 {
+		t.Fatalf("resumed team: %d team %d", code, seen)
+	}
 	// Restored team: links work again (the directory answers active).
 	gone.Status = tenant.StatusActive
 	p.dir.teams[9] = gone
