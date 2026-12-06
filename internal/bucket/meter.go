@@ -99,6 +99,9 @@ func meterAdd(ctx context.Context, m StorageMeter, team, delta int64) {
 // put is the package's one write to the bucket. exempt = counted but never refused (the tech-card
 // export archive: a download must keep working at the cap).
 func (b *Bucket) put(ctx context.Context, key string, r io.Reader, size int64, opts minio.PutObjectOptions, exempt bool) (minio.UploadInfo, error) {
+	if err := b.refuseWriteOutsideTeam(ctx, key); err != nil {
+		return minio.UploadInfo{}, err
+	}
 	m, team := b.meterTeam(ctx)
 	metered := m != nil
 	var reserved int64
@@ -160,6 +163,9 @@ func (b *Bucket) removeMetered(ctx context.Context, key string) error {
 // object stays private). The PUT goes around put: the caller counts the object when the upload is
 // completed (AdmitDirectUpload) and drops one it refuses with removeUnadmitted.
 func (b *Bucket) presignPut(ctx context.Context, key, contentType string, ttl time.Duration) (string, error) {
+	if err := b.refuseWriteOutsideTeam(ctx, key); err != nil {
+		return "", err
+	}
 	u, err := b.Client.PresignHeader(ctx, http.MethodPut, b.S3BucketName, key, ttl, nil,
 		http.Header{"Content-Type": []string{contentType}})
 	if err != nil {
