@@ -296,7 +296,7 @@ func TestAIStoreShapeEveryStatementBindsExactlyItsParams(t *testing.T) {
 		"spendByProvider":          {"from_day": "2026-09-01", "to_day": "2026-09-27"},
 		"spendTheirByProvider":     {"from_day": "2026-09-01", "to_day": "2026-09-27"},
 		"spendByActor":             {"from_day": "2026-09-01", "to_day": "2026-09-27"},
-		"spendSince":               {"from_day": "2026-09-01", "unpriced_usd": unpricedCallCeiling},
+		"spendSince":               {"from_day": "2026-09-01", "unpriced_usd": unpricedCallCeiling()},
 		"upsertAICostDaily":        cost,
 		"selectAIUsageSnapshot":    {"provider_key": "openrouter"},
 		"upsertAIUsageSnapshot":    base,

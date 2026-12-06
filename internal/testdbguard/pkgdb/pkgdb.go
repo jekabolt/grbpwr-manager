@@ -61,7 +61,7 @@ func DSN(open Open, pkg string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer server.Close()
+	defer func() { _ = server.Close() }()
 	for _, stmt := range []string{
 		"DROP DATABASE IF EXISTS `" + name + "`",
 		"CREATE DATABASE `" + name + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci",

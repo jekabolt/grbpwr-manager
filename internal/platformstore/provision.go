@@ -490,9 +490,6 @@ ORDER BY id LIMIT ?`, now.UTC(), tenant.TeamOneID, limit); err != nil {
 	return n, nil
 }
 
-// sweepLockedHook runs (tests only) in sweepPendingTeam right after the team row is locked.
-var sweepLockedHook func(teamID int64)
-
 func (s *Store) sweepPendingTeam(ctx context.Context, teamID int64, now time.Time) (bool, error) {
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
@@ -510,8 +507,8 @@ WHERE id = ? AND status = 'pending' AND pending_expires_at < ? FOR UPDATE SKIP L
 		}
 		return false, fmt.Errorf("platformstore: sweep: read team: %w", err)
 	}
-	if sweepLockedHook != nil {
-		sweepLockedHook(teamID)
+	if s.hooks.sweepLocked != nil {
+		s.hooks.sweepLocked(teamID)
 	}
 	// Pending users of this team that belong to no other team.
 	var users []int64

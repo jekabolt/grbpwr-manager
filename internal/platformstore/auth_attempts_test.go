@@ -28,12 +28,14 @@ func TestAuthAttemptsPersistAcrossStoreRestartAndCleanUp(t *testing.T) {
 			t.Fatalf("failure %d: blocked=%v err=%v", i, blocked, err)
 		}
 	}
-	st.Close()
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
 	st, err = platformstore.Open(ctx, d)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { st.Close() })
+	t.Cleanup(func() { _ = st.Close() })
 	if blocked, err := st.AuthAttemptBlocked(ctx, key, now.Add(11*time.Second), policy); err != nil || !blocked {
 		t.Fatalf("block after restart = %v, %v", blocked, err)
 	}

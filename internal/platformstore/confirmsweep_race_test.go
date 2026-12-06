@@ -61,7 +61,7 @@ func TestConfirmWaitsForPendingSweep(t *testing.T) {
 			locked, release := make(chan struct{}), make(chan struct{})
 			var releaseOnce sync.Once
 			free := func() { releaseOnce.Do(func() { close(release) }) }
-			undo := platformstore.SetSweepLockedHook(func(teamID int64) {
+			undo := st.SetSweepLockedHook(func(teamID int64) {
 				if teamID == su.TeamID {
 					close(locked)
 					<-release
@@ -195,7 +195,7 @@ func TestConfirmRacesProviderInviteAcceptance(t *testing.T) {
 
 	locked, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	undo := platformstore.SetVerifyTeamLockedHook(func(teamID int64) {
+	undo := st.SetVerifyTeamLockedHook(func(teamID int64) {
 		if teamID == su.TeamID {
 			once.Do(func() { close(locked) })
 			<-release
@@ -263,7 +263,7 @@ VALUES ('movingcode-alt', 'Moving alt', 'pending', ?, ?, ?)`, now.Add(time.Hour)
 		t.Fatal(err)
 	}
 	attempt := 0
-	undo := platformstore.SetVerifyCodePinnedHook(func(pinned int64) {
+	undo := st.SetVerifyCodePinnedHook(func(pinned int64) {
 		attempt++
 		target := altID
 		if pinned == altID {

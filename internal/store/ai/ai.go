@@ -1222,7 +1222,10 @@ const spendSince = `
 	FROM ai_usage_event
 	WHERE day_local >= :from_day`
 
-var unpricedCallCeiling = decimal.RequireFromString(entity.AIUnpricedCallCeilingUSD)
+// unpricedCallCeiling is the liability booked for an unpriced non-free call.
+func unpricedCallCeiling() decimal.Decimal {
+	return decimal.RequireFromString(entity.AIUnpricedCallCeilingUSD)
+}
 
 // SpendSince sums known costs and conservative unpriced liabilities with day_local >= fromDay.
 func (s *Store) SpendSince(ctx context.Context, fromDay string) (decimal.Decimal, error) {
@@ -1235,7 +1238,7 @@ func (s *Store) SpendSince(ctx context.Context, fromDay string) (decimal.Decimal
 func spendSinceOn(ctx context.Context, db dependency.DB, fromDay string) (decimal.Decimal, error) {
 	var usd decimal.Decimal
 	if err := getNamed(ctx, db, &usd, spendSince, map[string]any{
-		"from_day": fromDay, "unpriced_usd": unpricedCallCeiling,
+		"from_day": fromDay, "unpriced_usd": unpricedCallCeiling(),
 	}); err != nil {
 		return decimal.Zero, fmt.Errorf("failed to sum ai spend since %s: %w", fromDay, err)
 	}

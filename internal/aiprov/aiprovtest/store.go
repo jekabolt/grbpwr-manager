@@ -108,7 +108,10 @@ func (s *Store) now() time.Time {
 
 // ───────────────────────── ledger ─────────────────────────
 
-var unpricedCallCeiling = decimal.RequireFromString(entity.AIUnpricedCallCeilingUSD)
+// unpricedCallCeiling is the liability booked for an unpriced non-free call.
+func unpricedCallCeiling() decimal.Decimal {
+	return decimal.RequireFromString(entity.AIUnpricedCallCeilingUSD)
+}
 
 // spendSinceLocked sums known costs plus the capped-team liability for every unpriced non-free row.
 // s.mu must be held.
@@ -124,7 +127,7 @@ func (s *Store) spendSinceLocked(fromDay string) (decimal.Decimal, error) {
 		if r.End.CostUSD.Valid {
 			sum = sum.Add(r.End.CostUSD.Decimal)
 		} else if r.Status != entity.AICallFree {
-			sum = sum.Add(unpricedCallCeiling)
+			sum = sum.Add(unpricedCallCeiling())
 		}
 	}
 	return sum, nil

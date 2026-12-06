@@ -166,7 +166,7 @@ func TestCreatingPathWaitsForDelete(t *testing.T) {
 		} {
 			rows, err := tx.Query(q)
 			if err == nil {
-				rows.Close()
+				_ = rows.Close()
 				err = rows.Err()
 			}
 			if err != nil {

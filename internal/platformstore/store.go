@@ -320,6 +320,16 @@ type Store struct {
 	// legacy is the storefront team and its configured shop hosts: the only legacy shop_host rows
 	// that count (SetLegacyShopHosts). Nil = none counts.
 	legacy atomic.Pointer[legacyGate]
+	// hooks: test-only synchronization points, installed through export_test.go; nil in production.
+	hooks testHooks
+}
+
+// testHooks are per-store test synchronization points (export_test.go). Each runs, when set, at
+// the moment its name says; production never sets them.
+type testHooks struct {
+	sweepLocked      func(teamID int64) // sweepPendingTeam, right after the team row is locked
+	verifyTeamLocked func(teamID int64) // a confirm, right after it locks its token's team
+	verifyCodePinned func(teamID int64) // VerifyByCode, after the unlocked team plan, before the tx
 }
 
 // ErrUserNotFound: no platform user with that handle.

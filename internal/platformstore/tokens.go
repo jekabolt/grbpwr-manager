@@ -208,7 +208,7 @@ ORDER BY id DESC LIMIT 1 FOR UPDATE`, u.ID, a.Purpose, a.Now)
 // order: the team row before the account and the token). The pending sweep takes the same team row
 // first and that team's tokens after it; a confirm that held its token while it waited for the team
 // closed a cycle with it (deadlock). A team that is gone locks nothing: verifyTx refuses it.
-func lockVerifyTeamTx(ctx context.Context, tx *sqlx.Tx, teamID sql.NullInt64) error {
+func (s *Store) lockVerifyTeamTx(ctx context.Context, tx *sqlx.Tx, teamID sql.NullInt64) error {
 	if !teamID.Valid {
 		return nil
 	}
@@ -217,14 +217,11 @@ func lockVerifyTeamTx(ctx context.Context, tx *sqlx.Tx, teamID sql.NullInt64) er
 	if err != nil && !isNoRows(err) {
 		return fmt.Errorf("platformstore: lock verify team: %w", err)
 	}
-	if err == nil && verifyTeamLockedHook != nil {
-		verifyTeamLockedHook(id)
+	if err == nil && s.hooks.verifyTeamLocked != nil {
+		s.hooks.verifyTeamLocked(id)
 	}
 	return nil
 }
-
-// verifyTeamLockedHook is test-only synchronization, set through export_test.go.
-var verifyTeamLockedHook func(teamID int64)
 
 // errVerifyTeamMoved: the newest live verify letter of the account names another team than the one
 // the confirm locked first (a new letter landed between the unlocked read and the lock); the
@@ -342,7 +339,7 @@ func (s *Store) VerifyByLink(ctx context.Context, tokenHash string, now time.Tim
 	var pinned sql.NullInt64
 	err := s.withLinkAfter(ctx, "verify", tokenHash, now, func(tx *sqlx.Tx, owner tokenOwner) error {
 		pinned = owner.TeamID
-		return lockVerifyTeamTx(ctx, tx, owner.TeamID)
+		return s.lockVerifyTeamTx(ctx, tx, owner.TeamID)
 	}, func(tx *sqlx.Tx, t tokenRow, u User) error {
 		if t.TeamID != pinned {
 			return ErrTokenInvalid // never: a token's team does not change
@@ -404,11 +401,11 @@ WHERE u.email = ? AND e.purpose = ? AND e.used_at IS NULL AND e.expires_at > ? A
 ORDER BY e.id DESC LIMIT 1`, a.Email, a.Purpose, a.Now); perr != nil && !isNoRows(perr) {
 			return VerifyResult{}, fmt.Errorf("platformstore: find verify letter: %w", perr)
 		}
-		if verifyCodePinnedHook != nil {
-			verifyCodePinnedHook(pinned.Int64)
+		if s.hooks.verifyCodePinned != nil {
+			s.hooks.verifyCodePinned(pinned.Int64)
 		}
 		err = s.withCodeAfter(ctx, a, func(tx *sqlx.Tx) error {
-			return lockVerifyTeamTx(ctx, tx, pinned)
+			return s.lockVerifyTeamTx(ctx, tx, pinned)
 		}, func(tx *sqlx.Tx, t tokenRow, u User) error {
 			if t.TeamID != pinned {
 				return errVerifyTeamMoved
@@ -429,9 +426,6 @@ ORDER BY e.id DESC LIMIT 1`, a.Email, a.Purpose, a.Now); perr != nil && !isNoRow
 	}
 	return res, err
 }
-
-// verifyCodePinnedHook is test-only synchronization, set through export_test.go.
-var verifyCodePinnedHook func(teamID int64)
 
 // ResetResult is a changed password: the account, and whether it is a member of team #1 (whose
 // admins row the caller then updates so the old Login keeps working).
