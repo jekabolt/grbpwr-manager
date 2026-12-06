@@ -52,7 +52,7 @@ func deleteTeamLogoTx(ctx context.Context, tx *sqlx.Tx, teamID int64) error {
 // by id.
 func deletePendingTeamsTx(ctx context.Context, tx *sqlx.Tx, where string, args ...any) ([]int64, error) {
 	var ids []int64
-	if err := tx.SelectContext(ctx, &ids, `SELECT id FROM team WHERE `+where+` FOR UPDATE`, args...); err != nil {
+	if err := tx.SelectContext(ctx, &ids, `SELECT id FROM team WHERE `+where+` ORDER BY id FOR UPDATE`, args...); err != nil {
 		return nil, fmt.Errorf("platformstore: lock pending teams: %w", err)
 	}
 	for _, id := range ids {

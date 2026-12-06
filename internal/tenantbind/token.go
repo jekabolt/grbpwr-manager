@@ -5,11 +5,14 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+const tokenTeamReadTimeout = 2 * time.Second
 
 // TokenTeams verifies a public link token (/api/p|pv|rp|f/{token}) and returns the team it carries
 // signed: team #1 for a v1 token. ok=false = not a valid token. patterntoken.Minter.TokenTeam.
@@ -64,7 +67,15 @@ func (b *Binder) bindToken(ctx context.Context, path string) (context.Context, e
 	if !ok || teamID == tenant.TeamOneID {
 		return tenant.With(ctx, b.teamOne), nil
 	}
-	t, err := b.TeamByID(ctx, teamID)
+	b.mu.RLock()
+	plane := b.plane
+	b.mu.RUnlock()
+	if plane == nil {
+		return nil, status.Error(codes.Unavailable, "team lookup unavailable")
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, tokenTeamReadTimeout)
+	defer cancel()
+	t, err := plane.TeamByIDUncached(lookupCtx, teamID)
 	if err != nil {
 		if errors.Is(err, tenant.ErrNotFound) {
 			return nil, errTokenGone

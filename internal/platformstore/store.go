@@ -398,6 +398,12 @@ func (s *Store) DB() *sqlx.DB { return s.db }
 // Directory resolves teams from the control plane (15 s cache per team).
 func (s *Store) Directory() tenant.Directory { return s.dir }
 
+// TeamByIDUncached reads one team directly from the control plane. It is for revocation gates where
+// the directory's 15-second cache is intentionally too stale (file-link issuance and public links).
+func (s *Store) TeamByIDUncached(ctx context.Context, id int64) (tenant.Team, error) {
+	return s.dir.byIDUncached(ctx, id)
+}
+
 // Close closes the pool.
 func (s *Store) Close() error { return s.db.Close() }
 

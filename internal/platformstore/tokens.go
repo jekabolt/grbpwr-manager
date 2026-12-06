@@ -217,16 +217,22 @@ func lockVerifyTeamTx(ctx context.Context, tx *sqlx.Tx, teamID sql.NullInt64) er
 	if err != nil && !isNoRows(err) {
 		return fmt.Errorf("platformstore: lock verify team: %w", err)
 	}
+	if err == nil && verifyTeamLockedHook != nil {
+		verifyTeamLockedHook(id)
+	}
 	return nil
 }
+
+// verifyTeamLockedHook is test-only synchronization, set through export_test.go.
+var verifyTeamLockedHook func(teamID int64)
 
 // errVerifyTeamMoved: the newest live verify letter of the account names another team than the one
 // the confirm locked first (a new letter landed between the unlocked read and the lock); the
 // transaction rolls back, consume and counters with it, and the confirm starts over.
 var errVerifyTeamMoved = errors.New("platformstore: verify letter team moved")
 
-// verifyLockAttempts bounds those restarts; the last attempt runs without the pin and lets verifyTx
-// lock the team itself.
+// verifyLockAttempts bounds restarts when a newer verify letter lands between the unlocked plan and
+// the transaction. Every attempt must keep the actual letter pinned to the team locked first.
 const verifyLockAttempts = 3
 
 // VerifyResult is a confirmed sign-up: the workspace to hand the person to.
@@ -398,11 +404,13 @@ WHERE u.email = ? AND e.purpose = ? AND e.used_at IS NULL AND e.expires_at > ? A
 ORDER BY e.id DESC LIMIT 1`, a.Email, a.Purpose, a.Now); perr != nil && !isNoRows(perr) {
 			return VerifyResult{}, fmt.Errorf("platformstore: find verify letter: %w", perr)
 		}
-		last := attempt == verifyLockAttempts
+		if verifyCodePinnedHook != nil {
+			verifyCodePinnedHook(pinned.Int64)
+		}
 		err = s.withCodeAfter(ctx, a, func(tx *sqlx.Tx) error {
 			return lockVerifyTeamTx(ctx, tx, pinned)
 		}, func(tx *sqlx.Tx, t tokenRow, u User) error {
-			if t.TeamID != pinned && !last {
+			if t.TeamID != pinned {
 				return errVerifyTeamMoved
 			}
 			r, err := verifyTx(ctx, tx, t, u, handoff, rootSID, review, a.Now)
@@ -413,11 +421,17 @@ ORDER BY e.id DESC LIMIT 1`, a.Email, a.Purpose, a.Now); perr != nil && !isNoRow
 			break
 		}
 	}
+	if errors.Is(err, errVerifyTeamMoved) {
+		return VerifyResult{}, fmt.Errorf("%w: verify letter kept changing", ErrTryAgain)
+	}
 	if err == nil {
 		s.dir.Invalidate(res.TeamID)
 	}
 	return res, err
 }
+
+// verifyCodePinnedHook is test-only synchronization, set through export_test.go.
+var verifyCodePinnedHook func(teamID int64)
 
 // ResetResult is a changed password: the account, and whether it is a member of team #1 (whose
 // admins row the caller then updates so the old Login keeps working).

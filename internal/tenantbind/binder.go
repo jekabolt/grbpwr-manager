@@ -63,6 +63,7 @@ func (b *Binder) sweepLocked(now time.Time) {
 // fake in tests).
 type controlPlane interface {
 	Directory() tenant.Directory
+	TeamByIDUncached(ctx context.Context, teamID int64) (tenant.Team, error)
 	SessionActive(ctx context.Context, sid string) (bool, error)
 	FeatureOverrides(ctx context.Context, teamID int64) (map[string]bool, error)
 	OperatorActive(ctx context.Context, userID int64) (bool, error)
@@ -795,6 +796,9 @@ func (s *boundStream) Context() context.Context { return s.ctx }
 type storePlane struct{ st *platformstore.Store }
 
 func (p storePlane) Directory() tenant.Directory { return p.st.Directory() }
+func (p storePlane) TeamByIDUncached(ctx context.Context, teamID int64) (tenant.Team, error) {
+	return p.st.TeamByIDUncached(ctx, teamID)
+}
 func (p storePlane) SessionActive(ctx context.Context, sid string) (bool, error) {
 	ok, err := p.st.SessionActive(ctx, sid)
 	if ok && err == nil {

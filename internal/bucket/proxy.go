@@ -196,7 +196,7 @@ func (b *Bucket) OpenProxyObject(ctx context.Context, rawURL string) (ProxyObjec
 	if err != nil {
 		return ProxyObject{}, err
 	}
-	if !teamFilesReadable(ctx, b.Config) {
+	if !b.teamFilesReadable(ctx) {
 		// A deleted team's file answers as missing (404), before any read.
 		return ProxyObject{}, fmt.Errorf("%w: %w", ErrProxyNotFound, ErrTeamFilesClosed)
 	}

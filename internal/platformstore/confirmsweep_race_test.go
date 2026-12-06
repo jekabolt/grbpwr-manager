@@ -174,3 +174,126 @@ func TestPendingSweepSkipsHeldTeam(t *testing.T) {
 		t.Fatalf("sweep after release = %d, %v", n, err)
 	}
 }
+
+// Provider invite acceptance claims a pending account and removes its pending team. Confirmation
+// locks that team before the account; acceptance must do the same, or the two transactions form the
+// team↔account deadlock that this schedule used to trigger.
+func TestConfirmRacesProviderInviteAcceptance(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	seedConsole(t, st)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	su := signUpPending(t, st, "confirmprovider", now)
+	email := "confirmprovider@x.io"
+	if _, err := st.UpsertInvite(ctx, platformstore.InviteParams{
+		TeamID: 2, Email: email, Role: "member", Permissions: []byte(`[]`), TokenHash: hex64('i'),
+		ExpiresAt: now.Add(time.Hour), Actor: platformstore.Actor{UserID: 101}, Now: now, MaxPerHour: 10,
+		Letter: platformstore.Letter{To: email, Template: "invite"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	locked, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	undo := platformstore.SetVerifyTeamLockedHook(func(teamID int64) {
+		if teamID == su.TeamID {
+			once.Do(func() { close(locked) })
+			<-release
+		}
+	})
+	defer undo()
+
+	confirmed := make(chan error, 1)
+	go func() {
+		_, err := st.VerifyByLink(ctx, "t-confirmprovider", now,
+			platformstore.NewToken{Purpose: "handoff", TokenHash: hex64('h'), ExpiresAt: now.Add(time.Hour)},
+			"", platformstore.Review{})
+		confirmed <- err
+	}()
+	select {
+	case <-locked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("confirmation never locked its pending team")
+	}
+
+	accepted := make(chan error, 1)
+	go func() {
+		_, err := st.AcceptInvite(ctx, platformstore.AcceptParams{
+			TokenHash: hex64('i'), Now: now,
+			Provider:      ptrProvider(google("confirm-provider", email, true, true)),
+			ProviderEmail: email,
+			UnusableHash:  func() (string, error) { return "!unusable", nil },
+			Handoff:       platformstore.NewToken{TokenHash: hex64('s'), ExpiresAt: now.Add(time.Hour)},
+		})
+		accepted <- err
+	}()
+	select {
+	case err := <-accepted:
+		t.Fatalf("provider acceptance passed the held pending team: %v", err)
+	case <-time.After(400 * time.Millisecond):
+	}
+	close(release)
+
+	for name, ch := range map[string]<-chan error{"confirm": confirmed, "provider accept": accepted} {
+		select {
+		case err := <-ch:
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatalf("%s hung", name)
+		}
+	}
+}
+
+func ptrProvider(in platformstore.ProviderSignIn) *platformstore.ProviderSignIn { return &in }
+
+func TestVerifyByCodeNeverDropsPinnedTeam(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	su := signUpPending(t, st, "movingcode", now)
+	r, err := st.DB().Exec(`INSERT INTO team (slug, name, status, pending_expires_at, created_by, created_at)
+VALUES ('movingcode-alt', 'Moving alt', 'pending', ?, ?, ?)`, now.Add(time.Hour), su.UserID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	altID, err := r.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := 0
+	undo := platformstore.SetVerifyCodePinnedHook(func(pinned int64) {
+		attempt++
+		target := altID
+		if pinned == altID {
+			target = su.TeamID
+		}
+		if _, err := st.DB().Exec(`INSERT INTO email_token
+(user_id, team_id, purpose, token_hash, code_hash, expires_at) VALUES (?, ?, 'verify', ?, ?, ?)`,
+			su.UserID, target, fmt.Sprintf("moving-%d", attempt), "c-movingcode", now.Add(time.Hour)); err != nil {
+			t.Errorf("insert moving verify letter: %v", err)
+		}
+	})
+	defer undo()
+
+	_, err = st.VerifyByCode(ctx, platformstore.CodeAttempt{
+		Email: "movingcode@x.io", Now: now, MaxRowAttempts: 5,
+		Match:  func(_ int64, stored string) bool { return stored == "c-movingcode" },
+		Fail:   func(c platformstore.CodeCounters) platformstore.CodeCounters { return c },
+		Locked: func(platformstore.CodeCounters) bool { return false },
+	}, platformstore.NewToken{Purpose: "handoff", TokenHash: "moving-handoff", ExpiresAt: now.Add(time.Hour)},
+		"", platformstore.Review{})
+	if !errors.Is(err, platformstore.ErrTryAgain) {
+		t.Fatalf("moving code confirmation = %v, want ErrTryAgain", err)
+	}
+	if attempt != 3 {
+		t.Fatalf("pin attempts = %d, want 3", attempt)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_user WHERE id = ? AND status = 'pending'`, su.UserID); n != 1 {
+		t.Fatalf("pending account changed: %d", n)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM team WHERE id IN (?, ?) AND status = 'pending'`, su.TeamID, altID); n != 2 {
+		t.Fatalf("pending teams changed: %d", n)
+	}
+}

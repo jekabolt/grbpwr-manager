@@ -480,14 +480,34 @@ type SignUpResult struct {
 // typed password is its password. A replaced or expired pending team goes with its logo and brand.
 func (s *Store) SignUp(ctx context.Context, p SignUpParams) (SignUpResult, error) {
 	var res SignUpResult
-	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
-		res = SignUpResult{}
+	var plannedExpired []int64
+	extra := func(ctx context.Context) ([]int64, error) {
+		var ids []int64
+		if err := s.db.SelectContext(ctx, &ids, `SELECT id FROM team
+WHERE slug = ? AND status = 'pending' AND pending_expires_at < ? ORDER BY id`, p.Slug, p.Now); err != nil {
+			return nil, fmt.Errorf("platformstore: plan expired pending team lock: %w", err)
+		}
+		plannedExpired = append(plannedExpired[:0], ids...)
+		return ids, nil
+	}
+	err := s.withPendingAccountTeamLocks(ctx, p.Email, extra, func(tx *sqlx.Tx) error {
 		// The address first, before anything that depends on the email: a taken address answers the
 		// same for a known and an unknown email, so it never tells whether an account exists.
+		var actualExpired []int64
+		if err := tx.SelectContext(ctx, &actualExpired, `SELECT id FROM team
+WHERE slug = ? AND status = 'pending' AND pending_expires_at < ? ORDER BY id`, p.Slug, p.Now); err != nil {
+			return fmt.Errorf("platformstore: validate expired pending team lock: %w", err)
+		}
+		if !plannedTeamIDsContain(plannedExpired, actualExpired) {
+			return errPendingTeamSetChanged
+		}
 		if _, err := deletePendingTeamsTx(ctx, tx, `slug = ? AND status = 'pending' AND pending_expires_at < ?`,
 			p.Slug, p.Now); err != nil {
 			return fmt.Errorf("platformstore: drop expired pending team: %w", err)
 		}
+		return nil
+	}, func(tx *sqlx.Tx, u User, userErr error) error {
+		res = SignUpResult{}
 		// A retired slug is held for good, past its redirect window (see SlugTaken).
 		var held int
 		if err := tx.GetContext(ctx, &held, `SELECT
@@ -535,7 +555,7 @@ WHERE t.slug = ? AND t.status = 'pending' AND u.email = ? AND u.status = 'pendin
 		}
 		var uid int64
 		switch {
-		case errors.Is(err, ErrUserNotFound):
+		case errors.Is(userErr, ErrUserNotFound):
 			uid, _, err = insertUserTx(ctx, tx, p.Email, p.PasswordHash, UserPending, nil, false, p.HandleBase, false, p.TermsVersion,
 				p.FirstName, p.LastName, p.Now)
 			if errors.Is(err, ErrTokenInvalid) {
@@ -545,8 +565,8 @@ WHERE t.slug = ? AND t.status = 'pending' AND u.email = ? AND u.status = 'pendin
 			if err != nil {
 				return err
 			}
-		case err != nil:
-			return err
+		case userErr != nil:
+			return userErr
 		case u.Status == UserPending:
 			uid = u.ID
 			if !matches {

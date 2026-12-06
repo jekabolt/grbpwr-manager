@@ -43,6 +43,7 @@ func (d *mapDir) Invalidate(id int64)                               { d.invalida
 
 type fakePlane struct {
 	dir       *mapDir
+	live      map[int64]tenant.Team
 	sessions  map[string]bool
 	overrides map[int64]map[string]bool
 	operators map[int64]bool
@@ -58,6 +59,19 @@ func (p *fakePlane) LegacyCredGen(_ context.Context, handle string) (int64, erro
 }
 
 func (p *fakePlane) Directory() tenant.Directory { return p.dir }
+func (p *fakePlane) TeamByIDUncached(ctx context.Context, id int64) (tenant.Team, error) {
+	p.calls++
+	if p.err != nil {
+		return tenant.Team{}, p.err
+	}
+	if p.live != nil {
+		if tm, ok := p.live[id]; ok {
+			return tm, nil
+		}
+		return tenant.Team{}, tenant.ErrNotFound
+	}
+	return p.dir.ByID(ctx, id)
+}
 func (p *fakePlane) SessionActive(_ context.Context, sid string) (bool, error) {
 	p.calls++
 	return p.sessions[sid], p.err

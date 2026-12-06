@@ -110,6 +110,20 @@ func (d *directory) ByID(ctx context.Context, id int64) (tenant.Team, error) {
 	if t, ok := d.cached(id); ok {
 		return t, nil
 	}
+	t, err := d.byIDUncached(ctx, id)
+	if err != nil {
+		return tenant.Team{}, err
+	}
+	d.remember(t.Slug, t)
+	return t, nil
+}
+
+// byIDUncached reads the control-plane row directly. Authorization checks whose revocation must be
+// immediate use this instead of Directory.ByID's deliberately short-lived cache.
+func (d *directory) byIDUncached(ctx context.Context, id int64) (tenant.Team, error) {
+	if id <= 0 {
+		return tenant.Team{}, tenant.ErrNotFound
+	}
 	var r teamRow
 	err := d.db.GetContext(ctx, &r, `SELECT `+teamColumns+` FROM team WHERE id = ?`, id)
 	if err != nil {
@@ -118,9 +132,7 @@ func (d *directory) ByID(ctx context.Context, id int64) (tenant.Team, error) {
 		}
 		return tenant.Team{}, fmt.Errorf("platformstore: team by id: %w", err)
 	}
-	t := r.team()
-	d.remember(t.Slug, t)
-	return t, nil
+	return r.team(), nil
 }
 
 // BySlug resolves a live slug, then a retired one still inside its redirect window. A deleted team

@@ -569,83 +569,91 @@ type JoinSignUpParams struct {
 
 func (s *Store) JoinSignUp(ctx context.Context, p JoinSignUpParams) (SignUpResult, error) {
 	var res SignUpResult
-	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
-		link, st, err := lockCurrentJoinLinkTx(ctx, tx, p.TeamID, p.Link, p.Pepper)
-		if err != nil {
-			return err
-		}
-		if st == "suspended" {
-			return ErrTeamReadOnly
-		}
-		if n, err := lettersSinceTx(ctx, tx, p.Email, p.Now.Add(-time.Hour)); err != nil {
-			return err
-		} else if n >= p.MaxLettersPerHour {
-			res.Reason = "letter_cap"
-			return nil
-		}
-		u, err := lockUserByEmail(ctx, tx, p.Email)
-		var uid int64
-		switch {
-		case errors.Is(err, ErrUserNotFound):
-			uid, _, err = insertUserTx(ctx, tx, p.Email, p.PasswordHash, UserPending, nil, false,
-				p.HandleBase, false, p.TermsVersion, p.FirstName, p.LastName, p.Now)
-			if errors.Is(err, ErrTokenInvalid) {
-				res.Reason = "race"
-				return nil
-			}
+	var link TeamJoinLink
+	err := s.withPendingAccountTeamLocks(ctx, p.Email,
+		func(context.Context) ([]int64, error) { return []int64{p.TeamID}, nil },
+		func(tx *sqlx.Tx) error {
+			var st string
+			var err error
+			link, st, err = lockCurrentJoinLinkTx(ctx, tx, p.TeamID, p.Link, p.Pepper)
 			if err != nil {
 				return err
 			}
-		case err != nil:
-			return err
-		case u.IsOperator:
-			res.Reason = "operator"
+			if st == "suspended" {
+				return ErrTeamReadOnly
+			}
 			return nil
-		case u.Status == UserPending:
-			uid = u.ID
-			if p.PasswordMatches == nil || !p.PasswordMatches(u.PasswordHash) {
-				var live int
-				if err := tx.GetContext(ctx, &live, `SELECT COUNT(*) FROM email_token
-WHERE user_id = ? AND purpose IN ('verify','verify_join') AND used_at IS NULL AND expires_at > ?`, uid, p.Now); err != nil {
-					return fmt.Errorf("platformstore: live join verify letters: %w", err)
-				}
-				if live > 0 {
-					res.Reason = "pending_password_mismatch"
+		}, func(tx *sqlx.Tx, u User, userErr error) error {
+			res = SignUpResult{}
+			if n, err := lettersSinceTx(ctx, tx, p.Email, p.Now.Add(-time.Hour)); err != nil {
+				return err
+			} else if n >= p.MaxLettersPerHour {
+				res.Reason = "letter_cap"
+				return nil
+			}
+			var uid int64
+			var err error
+			switch {
+			case errors.Is(userErr, ErrUserNotFound):
+				uid, _, err = insertUserTx(ctx, tx, p.Email, p.PasswordHash, UserPending, nil, false,
+					p.HandleBase, false, p.TermsVersion, p.FirstName, p.LastName, p.Now)
+				if errors.Is(err, ErrTokenInvalid) {
+					res.Reason = "race"
 					return nil
 				}
-			}
-			termsVersion, termsAt := termsColumns(p.TermsVersion, p.Now)
-			if _, err := tx.ExecContext(ctx, `UPDATE platform_user SET password_hash = ?, first_name = ?, last_name = ?,
+				if err != nil {
+					return err
+				}
+			case userErr != nil:
+				return userErr
+			case u.IsOperator:
+				res.Reason = "operator"
+				return nil
+			case u.Status == UserPending:
+				uid = u.ID
+				if p.PasswordMatches == nil || !p.PasswordMatches(u.PasswordHash) {
+					var live int
+					if err := tx.GetContext(ctx, &live, `SELECT COUNT(*) FROM email_token
+WHERE user_id = ? AND purpose IN ('verify','verify_join') AND used_at IS NULL AND expires_at > ?`, uid, p.Now); err != nil {
+						return fmt.Errorf("platformstore: live join verify letters: %w", err)
+					}
+					if live > 0 {
+						res.Reason = "pending_password_mismatch"
+						return nil
+					}
+				}
+				termsVersion, termsAt := termsColumns(p.TermsVersion, p.Now)
+				if _, err := tx.ExecContext(ctx, `UPDATE platform_user SET password_hash = ?, first_name = ?, last_name = ?,
 terms_version = COALESCE(?, terms_version), terms_accepted_at = COALESCE(?, terms_accepted_at) WHERE id = ?`,
-				p.PasswordHash, p.FirstName, p.LastName, termsVersion, termsAt, uid); err != nil {
-				return fmt.Errorf("platformstore: update pending join account: %w", err)
+					p.PasswordHash, p.FirstName, p.LastName, termsVersion, termsAt, uid); err != nil {
+					return fmt.Errorf("platformstore: update pending join account: %w", err)
+				}
+				if _, err := deletePendingTeamsTx(ctx, tx, `created_by = ? AND status = 'pending'`, uid); err != nil {
+					return fmt.Errorf("platformstore: drop pending teams for join: %w", err)
+				}
+			case u.Status == UserActive:
+				res.Reason = "existing_account"
+				return nil
+			default:
+				res.Reason = "disabled"
+				return nil
 			}
-			if _, err := deletePendingTeamsTx(ctx, tx, `created_by = ? AND status = 'pending'`, uid); err != nil {
-				return fmt.Errorf("platformstore: drop pending teams for join: %w", err)
-			}
-		case u.Status == UserActive:
-			res.Reason = "existing_account"
-			return nil
-		default:
-			res.Reason = "disabled"
-			return nil
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO platform_join_intent (user_id, team_id, gen, created_at)
+			if _, err := tx.ExecContext(ctx, `INSERT INTO platform_join_intent (user_id, team_id, gen, created_at)
 VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE team_id = VALUES(team_id), gen = VALUES(gen), created_at = VALUES(created_at)`,
-			uid, p.TeamID, link.Gen, p.Now); err != nil {
-			return fmt.Errorf("platformstore: save join intent: %w", err)
-		}
-		var team TeamBrief
-		if err := tx.GetContext(ctx, &team, `SELECT id, slug, name, status, COALESCE(created_by, 0) AS created_by
+				uid, p.TeamID, link.Gen, p.Now); err != nil {
+				return fmt.Errorf("platformstore: save join intent: %w", err)
+			}
+			var team TeamBrief
+			if err := tx.GetContext(ctx, &team, `SELECT id, slug, name, status, COALESCE(created_by, 0) AS created_by
 FROM team WHERE id = ?`, p.TeamID); err != nil {
-			return fmt.Errorf("platformstore: join team letter data: %w", err)
-		}
-		if err := sendLetterTx(ctx, tx, uid, &team, p.Email, p.Letter, p.Now); err != nil {
-			return err
-		}
-		res = SignUpResult{Created: true, UserID: uid, TeamID: p.TeamID}
-		return nil
-	})
+				return fmt.Errorf("platformstore: join team letter data: %w", err)
+			}
+			if err := sendLetterTx(ctx, tx, uid, &team, p.Email, p.Letter, p.Now); err != nil {
+				return err
+			}
+			res = SignUpResult{Created: true, UserID: uid, TeamID: p.TeamID}
+			return nil
+		})
 	return res, err
 }
 

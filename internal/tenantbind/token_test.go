@@ -110,6 +110,26 @@ func TestTokenTeamsModeOffStaysTeamOne(t *testing.T) {
 	}
 }
 
+func TestTokenUsesUncachedTeamStatus(t *testing.T) {
+	b, p := teamsBinder(t)
+	m, _ := patterntoken.NewMinter("test-pepper")
+	b.UseTokenTeams(m.TokenTeam)
+	tok := m.MintFor(7, patterntoken.ScopeFile, 3, 1)
+
+	deleted := acme
+	deleted.Status = tenant.StatusDeleted
+	p.live = map[int64]tenant.Team{7: deleted}
+	if code, seen := serveTokenReq(t, b, "/api/f/"+tok, ""); code != http.StatusNotFound || seen != 0 {
+		t.Fatalf("cached active, live deleted: %d team %d", code, seen)
+	}
+
+	p.dir.teams[7] = deleted // stale cached/directory value must not close a live team either
+	p.live[7] = acme
+	if code, seen := serveTokenReq(t, b, "/api/f/"+tok, ""); code != http.StatusOK || seen != 7 {
+		t.Fatalf("cached deleted, live active: %d team %d", code, seen)
+	}
+}
+
 type downDir struct{ mapDir }
 
 func (*downDir) ByID(context.Context, int64) (tenant.Team, error) {
@@ -122,6 +142,9 @@ type downPlane struct {
 }
 
 func (p downPlane) Directory() tenant.Directory { return p.d }
+func (p downPlane) TeamByIDUncached(ctx context.Context, id int64) (tenant.Team, error) {
+	return p.d.ByID(ctx, id)
+}
 
 func TestTokenControlPlaneDown(t *testing.T) {
 	b, p := teamsBinder(t)

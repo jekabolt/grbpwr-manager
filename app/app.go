@@ -495,6 +495,9 @@ func (a *App) Start(ctx context.Context) error {
 		)
 		return fmt.Errorf("cannot init bucket %v", err.Error())
 	}
+	if a.platform != nil {
+		a.b.(*bucket.Bucket).UseTeamLookup(a.platform.TeamByIDUncached)
+	}
 	// HEIC is optional: warn at boot if libheif can't be loaded so the gap is visible
 	// immediately, but do not fail startup — non-HEIC uploads and everything else
 	// still work.
