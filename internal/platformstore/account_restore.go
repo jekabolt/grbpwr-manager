@@ -104,9 +104,9 @@ func (s *Store) RestoreByLink(ctx context.Context, tokenHash string, now time.Ti
 		res    AccountRestore
 		closed []closedTeam
 	)
-	err := s.withLinkAfter(ctx, "restore", tokenHash, now, func(tx *sqlx.Tx, userID int64) error {
+	err := s.withLinkAfter(ctx, "restore", tokenHash, now, func(tx *sqlx.Tx, owner tokenOwner) error {
 		var err error
-		closed, err = lockClosedTeamsTx(ctx, tx, userID)
+		closed, err = lockClosedTeamsTx(ctx, tx, owner.UserID)
 		return err
 	}, func(tx *sqlx.Tx, _ tokenRow, u User) error {
 		var err error

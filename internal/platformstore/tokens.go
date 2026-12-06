@@ -69,21 +69,30 @@ func (s *Store) withLink(ctx context.Context, purpose, tokenHash string, now tim
 	return s.withLinkAfter(ctx, purpose, tokenHash, now, nil, fn)
 }
 
-// withLinkAfter is withLink with before run first in the transaction, with the token's user id, for
-// the locks that come before the account (lock order at DeleteTeam: team rows).
+// tokenOwner is a token's account and team, read without a lock before its transaction: neither
+// column of an email_token row ever changes after the insert, so the transaction can lock them
+// first, in lock order, and the locked row still names the same pair.
+type tokenOwner struct {
+	UserID int64         `db:"user_id"`
+	TeamID sql.NullInt64 `db:"team_id"`
+}
+
+// withLinkAfter is withLink with before run first in the transaction, with the token's account and
+// team, for the locks that come before the account (lock order at DeleteTeam: team rows).
 func (s *Store) withLinkAfter(ctx context.Context, purpose, tokenHash string, now time.Time,
-	before func(tx *sqlx.Tx, userID int64) error, fn func(tx *sqlx.Tx, t tokenRow, u User) error) error {
-	var uid int64
-	if err := s.db.GetContext(ctx, &uid, `SELECT user_id FROM email_token WHERE token_hash = ? AND purpose = ?`,
+	before func(tx *sqlx.Tx, owner tokenOwner) error, fn func(tx *sqlx.Tx, t tokenRow, u User) error) error {
+	var owner tokenOwner
+	if err := s.db.GetContext(ctx, &owner, `SELECT user_id, team_id FROM email_token WHERE token_hash = ? AND purpose = ?`,
 		tokenHash, purpose); err != nil {
 		if isNoRows(err) {
 			return ErrTokenInvalid
 		}
 		return fmt.Errorf("platformstore: find token: %w", err)
 	}
+	uid := owner.UserID
 	return s.inTx(ctx, func(tx *sqlx.Tx) error {
 		if before != nil {
-			if err := before(tx, uid); err != nil {
+			if err := before(tx, owner); err != nil {
 				return err
 			}
 		}
@@ -195,6 +204,31 @@ ORDER BY id DESC LIMIT 1 FOR UPDATE`, u.ID, a.Purpose, a.Now)
 	return nil
 }
 
+// lockVerifyTeamTx locks the team a verify letter names, first in the confirm's transaction (lock
+// order: the team row before the account and the token). The pending sweep takes the same team row
+// first and that team's tokens after it; a confirm that held its token while it waited for the team
+// closed a cycle with it (deadlock). A team that is gone locks nothing: verifyTx refuses it.
+func lockVerifyTeamTx(ctx context.Context, tx *sqlx.Tx, teamID sql.NullInt64) error {
+	if !teamID.Valid {
+		return nil
+	}
+	var id int64
+	err := tx.GetContext(ctx, &id, `SELECT id FROM team WHERE id = ? FOR UPDATE`, teamID.Int64)
+	if err != nil && !isNoRows(err) {
+		return fmt.Errorf("platformstore: lock verify team: %w", err)
+	}
+	return nil
+}
+
+// errVerifyTeamMoved: the newest live verify letter of the account names another team than the one
+// the confirm locked first (a new letter landed between the unlocked read and the lock); the
+// transaction rolls back, consume and counters with it, and the confirm starts over.
+var errVerifyTeamMoved = errors.New("platformstore: verify letter team moved")
+
+// verifyLockAttempts bounds those restarts; the last attempt runs without the pin and lets verifyTx
+// lock the team itself.
+const verifyLockAttempts = 3
+
 // VerifyResult is a confirmed sign-up: the workspace to hand the person to.
 type VerifyResult struct {
 	UserID   int64
@@ -299,7 +333,14 @@ WHERE is_operator = 1 AND status = 'active' AND email IS NOT NULL ORDER BY id`);
 func (s *Store) VerifyByLink(ctx context.Context, tokenHash string, now time.Time, handoff NewToken, rootSID string,
 	review Review) (VerifyResult, error) {
 	var res VerifyResult
-	err := s.withLink(ctx, "verify", tokenHash, now, func(tx *sqlx.Tx, t tokenRow, u User) error {
+	var pinned sql.NullInt64
+	err := s.withLinkAfter(ctx, "verify", tokenHash, now, func(tx *sqlx.Tx, owner tokenOwner) error {
+		pinned = owner.TeamID
+		return lockVerifyTeamTx(ctx, tx, owner.TeamID)
+	}, func(tx *sqlx.Tx, t tokenRow, u User) error {
+		if t.TeamID != pinned {
+			return ErrTokenInvalid // never: a token's team does not change
+		}
 		if err := clearCodeFailuresTx(ctx, tx, u.ID); err != nil {
 			return err
 		}
@@ -347,11 +388,31 @@ WHERE e.token_hash = ? AND e.purpose = 'verify' AND e.used_at IS NOT NULL AND e.
 func (s *Store) VerifyByCode(ctx context.Context, a CodeAttempt, handoff NewToken, rootSID string, review Review) (VerifyResult, error) {
 	var res VerifyResult
 	a.Purpose = "verify"
-	err := s.withCode(ctx, a, func(tx *sqlx.Tx, t tokenRow, u User) error {
-		r, err := verifyTx(ctx, tx, t, u, handoff, rootSID, review, a.Now)
-		res = r
-		return err
-	})
+	var err error
+	for attempt := 1; attempt <= verifyLockAttempts; attempt++ {
+		// The team of the letter the code will be checked against, read without a lock, is locked
+		// first (lockVerifyTeamTx); the locked newest letter must still name it.
+		var pinned sql.NullInt64
+		if perr := s.db.GetContext(ctx, &pinned, `SELECT e.team_id FROM email_token e JOIN platform_user u ON u.id = e.user_id
+WHERE u.email = ? AND e.purpose = ? AND e.used_at IS NULL AND e.expires_at > ? AND e.code_hash IS NOT NULL
+ORDER BY e.id DESC LIMIT 1`, a.Email, a.Purpose, a.Now); perr != nil && !isNoRows(perr) {
+			return VerifyResult{}, fmt.Errorf("platformstore: find verify letter: %w", perr)
+		}
+		last := attempt == verifyLockAttempts
+		err = s.withCodeAfter(ctx, a, func(tx *sqlx.Tx) error {
+			return lockVerifyTeamTx(ctx, tx, pinned)
+		}, func(tx *sqlx.Tx, t tokenRow, u User) error {
+			if t.TeamID != pinned && !last {
+				return errVerifyTeamMoved
+			}
+			r, err := verifyTx(ctx, tx, t, u, handoff, rootSID, review, a.Now)
+			res = r
+			return err
+		})
+		if !errors.Is(err, errVerifyTeamMoved) {
+			break
+		}
+	}
 	if err == nil {
 		s.dir.Invalidate(res.TeamID)
 	}

@@ -490,20 +490,28 @@ ORDER BY id LIMIT ?`, now.UTC(), tenant.TeamOneID, limit); err != nil {
 	return n, nil
 }
 
+// sweepLockedHook runs (tests only) in sweepPendingTeam right after the team row is locked.
+var sweepLockedHook func(teamID int64)
+
 func (s *Store) sweepPendingTeam(ctx context.Context, teamID int64, now time.Time) (bool, error) {
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("platformstore: sweep: begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	// SKIP LOCKED: a team row held right now (a confirm or a re-sign-up locks it first) is left for
+	// the next sweep instead of waited for; whoever holds it moves it out of pending or deletes it.
 	var slug string
 	err = tx.GetContext(ctx, &slug, `SELECT slug FROM team
-WHERE id = ? AND status = 'pending' AND pending_expires_at < ? FOR UPDATE`, teamID, now.UTC())
+WHERE id = ? AND status = 'pending' AND pending_expires_at < ? FOR UPDATE SKIP LOCKED`, teamID, now.UTC())
 	if err != nil {
 		if isNoRows(err) {
-			return false, nil // verified or replaced meanwhile
+			return false, nil // verified, replaced or being confirmed meanwhile
 		}
 		return false, fmt.Errorf("platformstore: sweep: read team: %w", err)
+	}
+	if sweepLockedHook != nil {
+		sweepLockedHook(teamID)
 	}
 	// Pending users of this team that belong to no other team.
 	var users []int64
