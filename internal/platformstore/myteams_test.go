@@ -113,8 +113,8 @@ func TestCreateTeam(t *testing.T) {
 		t.Fatalf("ann owns %d teams, want 6", n)
 	}
 
-	// Held addresses: a team's (any status), a live redirect, a pending team not yet expired.
-	// An expired redirect frees its address.
+	// Held addresses: a team's (any status), a live redirect, an expired redirect (a retired address
+	// is held for good), a pending team not yet expired.
 	for _, q := range []string{
 		`INSERT INTO team_slug_history (slug, team_id, retired_at, redirect_until) VALUES
  ('acme-old', 2, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3) + INTERVAL 1 DAY),
@@ -128,13 +128,10 @@ func TestCreateTeam(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, slug := range []string{"acme", "wait", "acme-old", "fresh"} {
+	for _, slug := range []string{"acme", "wait", "acme-old", "acme-ancient", "fresh"} {
 		if _, err := st.CreateTeam(ctx, newTeam(102, slug, now)); !errors.Is(err, platformstore.ErrSlugTaken) {
 			t.Errorf("held address %s: %v, want ErrSlugTaken", slug, err)
 		}
-	}
-	if _, err := st.CreateTeam(ctx, newTeam(102, "acme-ancient", now)); err != nil {
-		t.Fatalf("expired redirect: %v", err)
 	}
 	// The expired pending team that held "stale" goes with its logo; the fresh one keeps both.
 	if _, err := st.CreateTeam(ctx, newTeam(102, "stale", now)); err != nil {

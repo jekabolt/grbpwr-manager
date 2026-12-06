@@ -424,12 +424,13 @@ func sendLetterTx(ctx context.Context, tx *sqlx.Tx, userID int64, team *TeamBrie
 }
 
 // SlugTaken reports whether a workspace address is held: by a team that is not an expired pending
-// one, or by a retired slug still in its redirect window.
+// one, or by a retired slug. A retired slug (renamed or wiped team) stays held for good, after its
+// redirect window too: only an operator deleting its team_slug_history row frees it.
 func (s *Store) SlugTaken(ctx context.Context, slug string, now time.Time) (bool, error) {
 	var n int
 	if err := s.db.GetContext(ctx, &n, `SELECT
  (SELECT COUNT(*) FROM team WHERE slug = ? AND NOT (status = 'pending' AND pending_expires_at IS NOT NULL AND pending_expires_at < ?))
- + (SELECT COUNT(*) FROM team_slug_history WHERE slug = ? AND redirect_until > ?)`, slug, now, slug, now); err != nil {
+ + (SELECT COUNT(*) FROM team_slug_history WHERE slug = ?)`, slug, now, slug); err != nil {
 		return false, fmt.Errorf("platformstore: slug taken: %w", err)
 	}
 	return n > 0, nil
@@ -487,10 +488,11 @@ func (s *Store) SignUp(ctx context.Context, p SignUpParams) (SignUpResult, error
 			p.Slug, p.Now); err != nil {
 			return fmt.Errorf("platformstore: drop expired pending team: %w", err)
 		}
+		// A retired slug is held for good, past its redirect window (see SlugTaken).
 		var held int
 		if err := tx.GetContext(ctx, &held, `SELECT
- (SELECT COUNT(*) FROM team WHERE slug = ?) + (SELECT COUNT(*) FROM team_slug_history WHERE slug = ? AND redirect_until > ?)`,
-			p.Slug, p.Slug, p.Now); err != nil {
+ (SELECT COUNT(*) FROM team WHERE slug = ?) + (SELECT COUNT(*) FROM team_slug_history WHERE slug = ?)`,
+			p.Slug, p.Slug); err != nil {
 			return fmt.Errorf("platformstore: slug held: %w", err)
 		}
 		if held > 0 {

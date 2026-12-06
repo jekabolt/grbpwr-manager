@@ -243,8 +243,10 @@ func TestTeamWipeClaimAndFinish(t *testing.T) {
 	if taken, err := st.SlugTaken(ctx, "xgone", now.Add(89*24*time.Hour)); err != nil || !taken {
 		t.Fatalf("address free inside 90 days (%v %v)", taken, err)
 	}
-	if taken, _ := st.SlugTaken(ctx, "xgone", now.Add(91*24*time.Hour)); taken {
-		t.Fatal("address still held after 90 days")
+	// Past the redirect window the address is still held: a departed team's address is never taken
+	// again (only an operator deleting its history row frees it).
+	if taken, err := st.SlugTaken(ctx, "xgone", now.Add(91*24*time.Hour)); err != nil || !taken {
+		t.Fatalf("address free after the redirect window (%v %v)", taken, err)
 	}
 	_ = st.DB().Get(&n, `SELECT COUNT(*) FROM platform_audit WHERE team_id = 8 AND action IN ('team_wipe_start', 'team_wipe')`)
 	if n != 2 {
