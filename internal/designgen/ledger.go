@@ -30,15 +30,19 @@ import (
 // SUBMIT's row with PriceAccepted. A Job without a recorder (every test that predates the ledger, a
 // deployment without it) records nothing and behaves exactly as before.
 //
-// ⚠ NOTHING HERE MAY CHANGE WHAT A RUN DOES. Every method is fire-and-forget: the ledger swallows
-// its own failures (aiprov.Ledger), and no route reads anything back from it.
+// ⚠ NOTHING HERE MAY CHANGE WHAT A RUN DOES — FOR AN UNCAPPED TEAM. Finish and PriceAccepted are
+// fire-and-forget: the ledger swallows its own failures (aiprov.Ledger), and no route reads anything
+// back from it. Begin is the one exception (teams-guard lane 3): for a team with a monthly AI cap it
+// goes through aiprov.Ledger.Open, and its error — the month is at the cap, or the row could not be
+// written (fail closed) — means the request must not leave: the route returns it before the wire.
 
 // CallRecorder writes the ledger rows of ONE attempt's physical calls.
 type CallRecorder interface {
 	// Begin opens the row of one call — provider is the BILLING transport (the key whose account
 	// pays: a model routed through OpenRouter is "openrouter"), model the requested slug, callNo 1..N
-	// inside the attempt — and must be called BEFORE the request leaves.
-	Begin(ctx context.Context, provider, model string, callNo int, fallbackFrom string) *aiprov.CallHandle
+	// inside the attempt — and must be called BEFORE the request leaves. A non-nil error (a capped
+	// team at its cap, or its row unwritable) means the request must NOT leave.
+	Begin(ctx context.Context, provider, model string, callNo int, fallbackFrom string) (*aiprov.CallHandle, error)
 	// Finish closes that row with the call's outcome.
 	Finish(ctx context.Context, h *aiprov.CallHandle, end entity.AICallEnd)
 	// PriceAccepted finalises the `accepted` row of call callNo of THIS recorder's attempt — the
@@ -48,7 +52,7 @@ type CallRecorder interface {
 
 // callLedger is what the worker needs of *aiprov.Ledger (an interface so the seam stays testable).
 type callLedger interface {
-	Begin(ctx context.Context, s entity.AICallStart) *aiprov.CallHandle
+	Open(ctx context.Context, s entity.AICallStart) (*aiprov.CallHandle, error)
 	Finish(ctx context.Context, h *aiprov.CallHandle, e entity.AICallEnd)
 	PriceAccepted(ctx context.Context, runID, attemptNo, callNo int, e entity.AICallEnd)
 	Sweep(ctx context.Context, olderThan time.Duration) (int64, error)
@@ -124,9 +128,9 @@ type runRecorder struct {
 	adminID   *int
 }
 
-func (r runRecorder) Begin(ctx context.Context, provider, model string, callNo int, fallbackFrom string) *aiprov.CallHandle {
+func (r runRecorder) Begin(ctx context.Context, provider, model string, callNo int, fallbackFrom string) (*aiprov.CallHandle, error) {
 	runID, attemptNo := r.runID, r.attemptNo
-	return r.ledger.Begin(ctx, entity.AICallStart{
+	return r.ledger.Open(ctx, entity.AICallStart{
 		ProviderKey: provider, Model: model, Purpose: r.purpose,
 		Actor: r.actor, ActorAdminID: r.adminID,
 		RunID: &runID, AttemptNo: &attemptNo, CallNo: callNo, FallbackFrom: fallbackFrom,
@@ -163,9 +167,12 @@ func (w *Worker) recorderFor(run entity.DesignRun, attemptNo int) CallRecorder {
 
 // beginCall / finishCall / priceAccepted — the nil-safe halves a route calls. A Job without a
 // recorder records nothing.
-func (j *Job) beginCall(ctx context.Context, provider, model string, callNo int) *aiprov.CallHandle {
+//
+// beginCall's error is a refusal BEFORE THE WIRE (aiprov.ErrSpendCapReached / ErrSpendUnrecorded):
+// the route returns it without calling, and classify reads it as a failure that moved no money.
+func (j *Job) beginCall(ctx context.Context, provider, model string, callNo int) (*aiprov.CallHandle, error) {
 	if j == nil || j.Recorder == nil {
-		return nil
+		return nil, nil
 	}
 	return j.Recorder.Begin(ctx, provider, model, callNo, "")
 }

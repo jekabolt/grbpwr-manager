@@ -13,8 +13,11 @@
 // One team that cannot be read is logged (WARN ai_rollup_failed) and skipped; the others are rolled
 // up. Sequential, on the shared pool: one connection at a time.
 //
-// No per-team cap exists (owner 18.11). The spike check after each rollup is the detection: ERROR
-// ai_spend_spike, once per team per day, and the operator's lever is the team's `ai` switch.
+// The rollup is not the cap. Since teams-guard lane 3 every team but #1 has a monthly AI cap
+// (team_ai_cap, default TEAM_AI_CAP_USD = $20), enforced on the call path from the team's own ledger
+// (aiprov.Ledger.Open, internal/aicap) — never from these rolled-up rows, which lag by a tick. The
+// spike check after each rollup stays the detection: ERROR ai_spend_spike, once per team per day; the
+// operator's levers are the team's cap and its `ai` switch.
 package airollup
 
 import (

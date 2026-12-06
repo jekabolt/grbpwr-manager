@@ -94,6 +94,10 @@ type Config struct {
 	// StorageCapGB (TEAM_STORAGE_CAP_GB, X11): the storage cap of a team with no cap of its own, in GB;
 	// "0" / "off" = no cap. Kept as text, read through StorageCapDefault (default 20).
 	StorageCapGB string `mapstructure:"storage_cap_gb"`
+	// AICapUSD (TEAM_AI_CAP_USD, teams-guard lane 3): the monthly AI spend cap of a team with no cap
+	// of its own, in USD; "0" / "off" = no cap. Kept as text, read through AICapDefault (default 20).
+	// Team #1 is never on this default (internal/aicap).
+	AICapUSD string `mapstructure:"ai_cap_usd"`
 	// PurgeMode (PLATFORM_PURGE_MODE, D3): the day-30 loop — "off", "dry" (the default: log what is due,
 	// write nothing) or "on" (purge deleted accounts, wipe deleted teams). Unknown reads as dry.
 	PurgeMode string `mapstructure:"purge_mode"`

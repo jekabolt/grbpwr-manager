@@ -710,12 +710,21 @@ func (r *Router) call(ctx context.Context, purpose string, c candidate, model st
 ) (res *aiprov.ChatResult, ownDeadline bool, err error) {
 	actor := aiprov.ActorFrom(ctx)
 	runID, attemptNo := aiprov.RunFrom(ctx)
-	// THE ROW BEFORE THE CALL.
-	h := r.ledger.Begin(ctx, entity.AICallStart{
+	// THE ROW BEFORE THE CALL — and for a capped team the row is the permission (aiprov.Ledger.Open):
+	// a month at its cap, or a cap / month / row that cannot be read or written, refuses the call
+	// before it leaves. The refusal is not a CallError, so Chat reads it as terminal: no other
+	// candidate is tried (the cap is the team's, not the provider's). The admission ends unused.
+	h, gerr := r.ledger.Open(ctx, entity.AICallStart{
 		ProviderKey: c.ProviderKey, Model: model, Purpose: purpose,
 		Actor: actor.Username, ActorAdminID: actor.AdminID,
 		RunID: runID, AttemptNo: attemptNo, CallNo: callNo, FallbackFrom: fallbackFrom,
 	})
+	if gerr != nil {
+		if r.reg != nil {
+			r.reg.Release(c.ProviderKey, entity.AICapabilityChat, adm)
+		}
+		return nil, false, gerr
+	}
 
 	callCtx, cancel := context.WithTimeout(ctx, budget)
 	started := r.now()

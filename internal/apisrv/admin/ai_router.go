@@ -85,10 +85,15 @@ func (s *Server) aiOffRefusal(purpose, notConfiguredMsg string) error {
 	return aiRefusal(aiReasonNotConfigured, notConfiguredMsg, nil)
 }
 
-// aiUncalledRefusal answers the two failures of a Chat that CALLED NOBODY — the route emptied between
+// aiUncalledRefusal answers the failures of a Chat that CALLED NOBODY — the route emptied between
 // the door's Enabled check and the call: paused (router.ErrPaused) or not configured
-// (aiprov.ErrNotConfigured, the router's own or a keyless transport's). ok=false for everything else.
+// (aiprov.ErrNotConfigured, the router's own or a keyless transport's); or the team's monthly AI cap
+// refused the call before the wire (lane 3: RESOURCE_EXHAUSTED at the cap, UNAVAILABLE when the
+// call could not be booked). ok=false for everything else.
 func aiUncalledRefusal(err error, notConfiguredMsg string) (error, bool) {
+	if st := AICapStatus(err); st != nil {
+		return st, true
+	}
 	switch {
 	case errors.Is(err, router.ErrPaused):
 		return aiPausedRefusal(), true

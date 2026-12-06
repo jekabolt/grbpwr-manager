@@ -13,6 +13,7 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jekabolt/grbpwr-manager/internal/aicap"
 	"github.com/jekabolt/grbpwr-manager/internal/aiprov"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/feature"
@@ -218,6 +219,38 @@ func TestG9AIMoneyStaysInTheSpendingTeam(t *testing.T) {
 	require.True(t, got[2].CostUSD.Equal(decimal.RequireFromString("1.25")), "team 2: %+v", got)
 	require.Equal(t, int64(1), got[2].Calls)
 	require.Zero(t, got[1].Calls, "team #1 spent nothing")
+
+	// 4. teams-guard L3: the team's monthly AI cap, on real MySQL. The month is summed in the
+	// spending team's own database (team 2: $1.25, team #1: nothing) and the cap is read from the
+	// control plane (migration 0021). At its cap team 2's next call is refused before any row; team
+	// #1 is never capped by the installation default.
+	spent2, err := st.AI().SpendSince(ctx2, entity.BudgetDayKey(time.Now().UTC(), "UTC")[:7]+"-01")
+	require.NoError(t, err)
+	require.True(t, spent2.Equal(decimal.RequireFromString("1.25")), "team 2 month: %s", spent2)
+	ctx1 := tenant.With(ctx, one)
+	spent1, err := st.AI().SpendSince(ctx1, "2000-01-01")
+	require.NoError(t, err)
+	require.True(t, spent1.IsZero(), "team #1 month: %s", spent1)
+
+	require.NoError(t, cp.SetAICap(ctx, 2, decimal.RequireFromString("1.25")))
+	led.SetSpendCap(aicap.New(cp, decimal.NewFromInt(20), true).For)
+	rows2 := count(t, h2, `SELECT COUNT(*) FROM ai_usage_event`)
+	_, err = led.Open(ctx2, entity.AICallStart{ProviderKey: entity.AIProviderOpenRouter, Model: "m",
+		Purpose: entity.AIPurposeNoteMarkdown, Actor: entity.AIActorSystem})
+	require.ErrorIs(t, err, aiprov.ErrSpendCapReached)
+	require.Equal(t, rows2, count(t, h2, `SELECT COUNT(*) FROM ai_usage_event`), "a refused call opens no row")
+	h1c, err := led.Open(ctx1, entity.AICallStart{ProviderKey: entity.AIProviderOpenRouter, Model: "m",
+		Purpose: entity.AIPurposeNoteMarkdown, Actor: entity.AIActorSystem})
+	require.NoError(t, err, "team #1 (cap 0 in 0021) is not capped")
+	require.NotNil(t, h1c)
+
+	require.NoError(t, cp.SetAICap(ctx, 2, decimal.RequireFromString("5")))
+	led.SetSpendCap(aicap.New(cp, decimal.NewFromInt(20), true).For)
+	h2c, err := led.Open(ctx2, entity.AICallStart{ProviderKey: entity.AIProviderOpenRouter, Model: "m",
+		Purpose: entity.AIPurposeNoteMarkdown, Actor: entity.AIActorSystem})
+	require.NoError(t, err, "under a raised cap the call goes")
+	require.NotZero(t, h2c.ID)
+	require.Equal(t, rows2+1, count(t, h2, `SELECT COUNT(*) FROM ai_usage_event`))
 }
 
 func twoAs(t tenant.Team, status tenant.Status) tenant.Team {

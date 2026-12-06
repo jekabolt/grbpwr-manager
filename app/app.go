@@ -14,6 +14,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/config"
 	"github.com/jekabolt/grbpwr-manager/internal/acctposting"
 	"github.com/jekabolt/grbpwr-manager/internal/aftership"
+	"github.com/jekabolt/grbpwr-manager/internal/aicap"
 	"github.com/jekabolt/grbpwr-manager/internal/aiprov"
 	"github.com/jekabolt/grbpwr-manager/internal/aiprov/anthropic"
 	"github.com/jekabolt/grbpwr-manager/internal/aiprov/endpoints"
@@ -793,6 +794,18 @@ func (a *App) Start(ctx context.Context) error {
 	})
 	slog.Default().InfoContext(ctx, "ai ledger: every design provider call is booked to ai_usage_event",
 		slog.String("budget_timezone", a.aireg.BudgetTimezone()))
+	// ─── THE TEAM'S MONTHLY AI CAP (teams-guard lane 3) — teams mode only ───────────────────────
+	//
+	// Every paid call of a capped team is gated at its ledger row (aiprov.Ledger.Open): at the cap →
+	// refused before the wire; the row unwritable → refused (fail closed). Team #1 is capped only by
+	// an explicit cap of its own (internal/aicap). Without teams mode there is one team, the owner's,
+	// and no gate at all.
+	if a.platform != nil {
+		defCap, defLimited := a.c.Platform.AICapDefault()
+		aiLedger.SetSpendCap(aicap.New(a.platform, defCap, defLimited).For)
+		slog.Default().InfoContext(ctx, "ai cap: other teams' paid AI calls are capped per month",
+			slog.String("default_usd", defCap.StringFixed(2)), slog.Bool("default_on", defLimited))
+	}
 
 	// ─── THE AI ROUTER (B-18): the chat door of every AI feature but the operations draft ─────────
 	//
@@ -1002,6 +1015,8 @@ func (a *App) Start(ctx context.Context) error {
 			return err
 		}
 		a.wireDesignTeams() // teams mode on: one tick per active team with `ai` on (teams_ai.go)
+		// Lane 3: a team at its monthly AI cap opens no attempt.
+		a.dgw.SetAICapGate(aiLedger.CheckCap)
 		if bk, ok := a.b.(*bucket.Bucket); ok {
 			a.dgw.SetStorageGate(bk.StorageRoom) // X11: a full team never pays (no-op until the meter is on)
 			a.dgw.SetURLSigner(bk.SignFileURL)   // X13: References of a team's private files go out signed
@@ -1076,6 +1091,7 @@ func (a *App) Start(ctx context.Context) error {
 	if bk, ok := a.b.(*bucket.Bucket); ok {
 		adminS.SetStorageRoom(bk.StorageRoom) // X11: no-op until the meter is on (teams mode)
 	}
+	adminS.SetAICapCheck(aiLedger.CheckCap) // lane 3: a design run is refused at the door at the cap
 	if designThreedView != nil {
 		adminS.SetDesignThreedRoute(designThreedView)
 	}

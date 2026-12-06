@@ -51,6 +51,8 @@ type Worker struct {
 
 	// storageGate: the team's storage cap, asked before a fresh run pays (SetStorageGate, X11).
 	storageGate func(ctx context.Context) error
+	// aiCapGate: the team's monthly AI cap, asked before a fresh run pays (SetAICapGate, lane 3).
+	aiCapGate func(ctx context.Context) error
 
 	// urlSigner signs the provider's fetch urls of private team files (SetURLSigner, X13).
 	urlSigner func(ctx context.Context, rawURL string) string

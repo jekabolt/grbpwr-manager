@@ -1436,6 +1436,8 @@ func (s *Server) Start(ctx context.Context,
 				s.fileURLUnary(),
 				// Innermost: an upload over the team's storage cap is one code, not a 500.
 				storageFullUnary(),
+				// Innermost too: a call refused by the team's monthly AI cap is one code (lane 3).
+				aiCapUnary(),
 			),
 			grpc.ChainStreamInterceptor(
 				observability.StreamServerInterceptor(),

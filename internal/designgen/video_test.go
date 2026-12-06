@@ -109,7 +109,7 @@ func acceptedVideoRun(id int, locator string) entity.DesignRun {
 
 // submittedVideoRow — the submit's ledger row as Execute writes it: `accepted`, priced at $0.29 provider.
 func submittedVideoRow(job Job, locator string) {
-	h := job.beginCall(context.Background(), entity.AIProviderRunblob, "kling_2.5_turbo", 1)
+	h, _ := job.beginCall(context.Background(), entity.AIProviderRunblob, "kling_2.5_turbo", 1)
 	end := acceptedEnd(locator)
 	end.CostUSD, end.CostSource = decimal.NewNullDecimal(decimal.RequireFromString("0.29")), entity.AICostProvider
 	job.finishCall(context.Background(), h, end)

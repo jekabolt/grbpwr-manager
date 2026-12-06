@@ -213,7 +213,17 @@ func (p imageProvider) Execute(ctx context.Context, job Job) (*Outcome, error) {
 		}
 		// ONE LEDGER ROW PER PAID CALL, OPENED BEFORE IT LEAVES (B-07): a per_view flat of three
 		// views is three rows, call_no 1..3, under this one attempt. Nothing below reads it back.
-		h := job.beginCall(ctx, p.billing(), requested, i+1)
+		h, berr := job.beginCall(ctx, p.billing(), requested, i+1)
+		if berr != nil {
+			// REFUSED BEFORE THE WIRE (the team's AI cap, aiprov.Ledger.Open): this call never left.
+			// RecordFailure only RELEASES the admission (the refusal is not a CallError, so it never
+			// counts against the provider), and the pictures already bought come back with it, as a
+			// breaker refusal does.
+			p.endCall(adm, berr)
+			out.Price = decimal.NullDecimal{Decimal: cost, Valid: charged}
+			out.Usage = usageOrNil(usage)
+			return out, berr
+		}
 		res, err := p.t.Generate(ctx, orimages.Request{
 			// The per-run engine (params.image), else the route row's slug: every field empty on a run
 			// that named none under a route row that names none — today's request byte for byte.

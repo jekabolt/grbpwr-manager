@@ -1200,6 +1200,27 @@ const spendByActor = `
 	GROUP BY actor_admin_id, actor, purpose, provider_key, model
 	ORDER BY actor, actor_admin_id, purpose, provider_key, model`
 
+// spendSince — the priced spend of the team's ledger from a budget day on (the team cap's month).
+// NULL costs (dispatching, unpriced) are left out by SUM; COALESCE makes an empty month $0. It reads
+// through idx_ai_usage_day_provider. A plain autocommit read: a consistent non-locking read that holds
+// up no BeginCall.
+const spendSince = `
+	SELECT COALESCE(SUM(cost_usd), 0) AS usd
+	FROM ai_usage_event
+	WHERE day_local >= :from_day`
+
+// SpendSince sums the priced ledger rows with day_local >= fromDay (YYYY-MM-DD).
+func (s *Store) SpendSince(ctx context.Context, fromDay string) (decimal.Decimal, error) {
+	if _, err := time.Parse(dayLayout, fromDay); err != nil {
+		return decimal.Zero, fmt.Errorf("ai ledger: from day %q is not YYYY-MM-DD", fromDay)
+	}
+	var usd decimal.Decimal
+	if err := getNamed(ctx, s.DB, &usd, spendSince, map[string]any{"from_day": fromDay}); err != nil {
+		return decimal.Zero, fmt.Errorf("failed to sum ai spend since %s: %w", fromDay, err)
+	}
+	return usd, nil
+}
+
 // ourSpendRow is one provider's line of our ledger (spendByProvider).
 type ourSpendRow struct {
 	ProviderKey string              `db:"provider_key"`

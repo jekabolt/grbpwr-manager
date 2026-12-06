@@ -117,6 +117,13 @@ const (
 	// CodeStorageFull — the team is at its storage cap (lane X11): refused before any money, terminal
 	// (the person frees space or the operator raises the cap, then starts a new run).
 	CodeStorageFull = "storage_full"
+	// CodeAICapReached — the team's monthly AI spend is at its cap (teams-guard lane 3,
+	// aiprov.ErrSpendCapReached): refused before the wire, terminal (the operator raises the cap or
+	// the month turns, then a person starts a new run).
+	CodeAICapReached = "ai_cap_reached"
+	// CodeAISpendUnrecorded — a capped team's call could not be booked, so it was not made (fail
+	// closed, aiprov.ErrSpendUnrecorded): no money, retryable (the ledger's database came back).
+	CodeAISpendUnrecorded = "ai_spend_unrecorded"
 	// CodePatternNotSeamless — ПЛИТКА КУПЛЕНА И НЕ СТЫКУЕТСЯ САМА С СОБОЙ (K-13).
 	//
 	// ⚠ ЭТО КОД ДОСТАВЛЕННОЙ ПОПЫТКИ, А НЕ ПРОВАЛЕННОЙ, и в этом весь его смысл. Картинка получена
@@ -317,6 +324,13 @@ func classifyBySentinel(err error) verdict {
 	// ─── ours, X11: the team is at its storage cap. Asked before any attempt row: free, terminal.
 	case errors.Is(err, errTeamStorageFull):
 		return verdict{Retryable: false, Code: CodeStorageFull, State: entity.DesignAttemptFailed}
+	// ─── ours, teams-guard lane 3: the team's AI cap refused the call BEFORE THE WIRE (the route's
+	// beginCall, or the pre-flight). No money moved either way: at the cap is terminal, a booking
+	// that failed is weather.
+	case errors.Is(err, aiprov.ErrSpendCapReached):
+		return verdict{Retryable: false, Code: CodeAICapReached, State: entity.DesignAttemptFailed}
+	case errors.Is(err, aiprov.ErrSpendUnrecorded):
+		return verdict{Retryable: true, Code: CodeAISpendUnrecorded, State: entity.DesignAttemptFailed}
 	// ─── ours: the job was refused while it was being BUILT, before StartAttempt and therefore
 	// before any money. Terminal because the snapshot is frozen: the next pass assembles the very
 	// same pictures out of the very same params and meets the very same ceiling, so a retry buys

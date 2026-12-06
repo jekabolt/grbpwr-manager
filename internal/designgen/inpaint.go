@@ -373,7 +373,10 @@ func (p falFillProvider) Execute(ctx context.Context, job Job) (*Outcome, error)
 		return nil, err
 	}
 	// THE SUBMIT IS THE PAYMENT, SO IT OPENS THE LEDGER ROW (B-07) — see threedfal.go.
-	h := job.beginCall(ctx, entity.AIProviderFal, model, 1)
+	h, err := job.beginCall(ctx, entity.AIProviderFal, model, 1)
+	if err != nil {
+		return nil, err // refused before the wire: the team's AI cap (aiprov.Ledger.Open)
+	}
 	id, err := p.c.SubmitJSON(ctx, model, body)
 	if err != nil {
 		if out := chargedRouteOutcome(p.c, fal.RouteFill, job, err); out != nil {

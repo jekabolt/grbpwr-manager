@@ -588,6 +588,7 @@ func bindEnvVars() {
 	viper.BindEnv("platform.signup_approval", "PLATFORM_SIGNUP_APPROVAL")
 	viper.BindEnv("platform.operator_second_step", "PLATFORM_OPERATOR_SECOND_STEP")
 	viper.BindEnv("platform.storage_cap_gb", "TEAM_STORAGE_CAP_GB")
+	viper.BindEnv("platform.ai_cap_usd", "TEAM_AI_CAP_USD")
 	viper.BindEnv("platform.purge_mode", "PLATFORM_PURGE_MODE")
 	viper.BindEnv("platform.terms_version", "PLATFORM_TERMS_VERSION")
 	// X6: platform mail key and delivery events, sign-up abuse limits (all optional).

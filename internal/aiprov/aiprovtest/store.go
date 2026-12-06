@@ -20,6 +20,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/shopspring/decimal"
+
 	"github.com/jekabolt/grbpwr-manager/internal/dependency"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 )
@@ -38,7 +40,7 @@ type Row struct {
 // Write is one ledger write the fake received, with the context it ran on — so a test can prove
 // a write ran beyond the caller's cancellation and under a deadline.
 type Write struct {
-	Verb     string // begin | finish | price | sweep
+	Verb     string // begin | finish | price | sweep | spend
 	CtxErr   error  // ctx.Err() at the moment of the write
 	Deadline time.Time
 	HasDL    bool
@@ -55,6 +57,7 @@ type Store struct {
 	FinishErr error
 	PriceErr  error
 	SweepErr  error
+	SpendErr  error
 	// Now is the finished_at clock; nil = time.Now.
 	Now func() time.Time
 }
@@ -104,6 +107,26 @@ func (s *Store) now() time.Time {
 }
 
 // ───────────────────────── ledger ─────────────────────────
+
+// SpendSince sums the priced rows (End.CostUSD valid) with DayLocal >= fromDay, as store/ai does.
+func (s *Store) SpendSince(ctx context.Context, fromDay string) (decimal.Decimal, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.note(ctx, "spend")
+	if s.SpendErr != nil {
+		return decimal.Zero, s.SpendErr
+	}
+	if _, err := time.Parse("2006-01-02", fromDay); err != nil {
+		return decimal.Zero, fmt.Errorf("ai ledger: from day %q is not YYYY-MM-DD", fromDay)
+	}
+	sum := decimal.Zero
+	for _, r := range s.rows {
+		if r.Start.DayLocal >= fromDay && r.End.CostUSD.Valid {
+			sum = sum.Add(r.End.CostUSD.Decimal)
+		}
+	}
+	return sum, nil
+}
 
 func (s *Store) BeginCall(ctx context.Context, st entity.AICallStart) (int64, error) {
 	s.mu.Lock()
