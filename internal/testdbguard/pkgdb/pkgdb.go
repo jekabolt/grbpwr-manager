@@ -9,9 +9,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
-	"sync"
 
-	_ "github.com/go-sql-driver/mysql"
 	"github.com/jekabolt/grbpwr-manager/internal/testdbguard"
 )
 
@@ -32,31 +30,14 @@ func Name(base, pkg string) (string, error) {
 	return name, nil
 }
 
-var (
-	mu    sync.Mutex
-	ready = map[string]result{}
-)
+// Open is sql.Open, handed in by the calling _test.go file: raw DB handles stay in test files
+// (tools/tenantgate G2), and the caller keeps the once-per-binary state in its own sync.Once.
+type Open func(driverName, dataSourceName string) (*sql.DB, error)
 
-type result struct {
-	dsn string
-	err error
-}
-
-// DSN drops and creates <base>_<pkg>_test once per test binary and returns its DSN
-// (parseTime, multiStatements). Both the shared and the package database pass the testdbguard check
-// before anything is dropped.
-func DSN(pkg string) (string, error) {
-	mu.Lock()
-	defer mu.Unlock()
-	if r, ok := ready[pkg]; ok {
-		return r.dsn, r.err
-	}
-	dsn, err := create(pkg)
-	ready[pkg] = result{dsn, err}
-	return dsn, err
-}
-
-func create(pkg string) (string, error) {
+// DSN drops and creates <base>_<pkg>_test and returns its DSN (parseTime, multiStatements). Call it
+// once per test binary. Both the shared and the package database pass the testdbguard check before
+// anything is dropped.
+func DSN(open Open, pkg string) (string, error) {
 	host, port := os.Getenv("MYSQL_HOST"), os.Getenv("MYSQL_PORT")
 	user, pass, base := os.Getenv("MYSQL_USER"), os.Getenv("MYSQL_PASSWORD"), os.Getenv("MYSQL_DATABASE")
 	if host == "" || port == "" || user == "" || base == "" {
@@ -76,7 +57,7 @@ func create(pkg string) (string, error) {
 	if err := testdbguard.CheckMySQLDSN(dsn); err != nil {
 		return "", err
 	}
-	server, err := sql.Open("mysql", dsnFor(base))
+	server, err := open("mysql", dsnFor(base))
 	if err != nil {
 		return "", err
 	}

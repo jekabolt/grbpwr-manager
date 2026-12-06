@@ -16,7 +16,6 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/dependency"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/store"
-	"github.com/jekabolt/grbpwr-manager/internal/testdbguard"
 	"github.com/jekabolt/grbpwr-manager/internal/testdbguard/pkgdb"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
@@ -43,16 +42,14 @@ func conversionRepository(t *testing.T) (dependency.Repository, *sql.DB) {
 	if host == "" || port == "" || user == "" || name == "" {
 		t.Skip("MYSQL_* for the disposable database are not set")
 	}
-	// A database of its own (grbpwr_inventory_test): store packages run in parallel, no -p 1.
-	dsn, err := pkgdb.DSN("inventory")
-	if err != nil {
-		t.Fatalf("inventory DB tests: %v", err)
-	}
-	if err := testdbguard.CheckMySQLDSN(dsn); err != nil {
-		t.Fatalf("material conversion DB tests refuse to open MySQL: %v", err)
-	}
 	conversionDBOnce.Do(func() {
 		ctx := context.Background()
+		// A database of its own (grbpwr_inventory_test): store packages run in parallel, no -p 1.
+		dsn, err := pkgdb.DSN(sql.Open, "inventory")
+		if err != nil {
+			conversionDBErr = err
+			return
+		}
 		conversionRaw, conversionDBErr = sql.Open("mysql", dsn)
 		if conversionDBErr != nil {
 			return

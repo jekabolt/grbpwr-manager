@@ -19,7 +19,6 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/libraryzip"
 	"github.com/jekabolt/grbpwr-manager/internal/store"
-	"github.com/jekabolt/grbpwr-manager/internal/testdbguard"
 	"github.com/jekabolt/grbpwr-manager/internal/testdbguard/pkgdb"
 	"github.com/stretchr/testify/require"
 )
@@ -45,16 +44,14 @@ func libraryDB(t *testing.T) (dependency.Repository, *sql.DB) {
 	if host == "" || port == "" || user == "" || name == "" {
 		t.Skip("MYSQL_* of the disposable container are not set")
 	}
-	// A database of its own (grbpwr_library_test): store packages run in parallel, no -p 1.
-	dsn, err := pkgdb.DSN("library")
-	if err != nil {
-		t.Fatalf("library DB tests: %v", err)
-	}
-	if err := testdbguard.CheckMySQLDSN(dsn); err != nil {
-		t.Fatalf("library DB tests refuse to open MySQL: %v", err)
-	}
 	dbOnce.Do(func() {
 		ctx := context.Background()
+		// A database of its own (grbpwr_library_test): store packages run in parallel, no -p 1.
+		dsn, err := pkgdb.DSN(sql.Open, "library")
+		if err != nil {
+			dbErr = err
+			return
+		}
 		if dbRaw, dbErr = sql.Open("mysql", dsn); dbErr != nil {
 			return
 		}

@@ -22,7 +22,6 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/store"
 	"github.com/jekabolt/grbpwr-manager/internal/store/design"
-	"github.com/jekabolt/grbpwr-manager/internal/testdbguard"
 	"github.com/jekabolt/grbpwr-manager/internal/testdbguard/pkgdb"
 	"github.com/jmoiron/sqlx"
 	"github.com/shopspring/decimal"
@@ -66,16 +65,14 @@ func probeRepository(t *testing.T) (dependency.Repository, *sql.DB) {
 	if host == "" || port == "" || user == "" || name == "" {
 		t.Skip("MYSQL_* of the disposable container are not set")
 	}
-	// A database of its own (grbpwr_design_test): store packages run in parallel, no -p 1.
-	dsn, err := pkgdb.DSN("design")
-	if err != nil {
-		t.Fatalf("design DB tests: %v", err)
-	}
-	if err := testdbguard.CheckMySQLDSN(dsn); err != nil {
-		t.Fatalf("design DB probes refuse to open MySQL: %v", err)
-	}
 	probeOnce.Do(func() {
 		ctx := context.Background()
+		// A database of its own (grbpwr_design_test): store packages run in parallel, no -p 1.
+		dsn, err := pkgdb.DSN(sql.Open, "design")
+		if err != nil {
+			probeErr = err
+			return
+		}
 		probeRaw, probeErr = sql.Open("mysql", dsn)
 		if probeErr != nil {
 			return
