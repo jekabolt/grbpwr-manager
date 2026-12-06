@@ -18,6 +18,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/saferun"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	resend "github.com/jekabolt/grbpwr-manager/openapi/gen/resend"
+	"golang.org/x/time/rate"
 )
 
 // The shop lane: a team shop's customer letters (sign-in codes, order letters) over the platform
@@ -43,6 +44,9 @@ const (
 	defaultShopSignInTTL = 10 * time.Minute
 	// defaultShopWorkerInterval stands in for an unset mailer worker interval (a ticker needs > 0).
 	defaultShopWorkerInterval = 5 * time.Second
+	// shopTeamIdle: a team's per-team state (hold, cooldown, owner sweep, send limiter) unused this
+	// long is dropped; a missing entry reads the same as a fresh one.
+	shopTeamIdle = 30 * time.Minute
 )
 
 // shopKinds are the only kinds the shop lane queues and drains.
@@ -127,10 +131,21 @@ type ShopMailer struct {
 	// owed: a team with letter owners not recorded yet (sweepOwners); swept: its last sweep.
 	owed  map[int64]bool
 	swept map[int64]time.Time
+	// sends: each team's own share of the Resend budget (teamRate, burst 1), taken before the
+	// shared token, so one busy shop cannot use up the key's rate the other shops share.
+	sends    map[int64]*shopTeamSends
+	teamRate rate.Limit
+	pruned   time.Time
 
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+}
+
+// shopTeamSends is one team's send limiter and when it was last used.
+type shopTeamSends struct {
+	lim  *rate.Limiter
+	used time.Time
 }
 
 // shopHold is one team's backoff after failed ticks; other teams go on.
@@ -183,7 +198,10 @@ func NewShop(c ShopConfig, repo dependency.Mail, resolve ShopResolver, loop Shop
 		cools:   map[int64]time.Time{},
 		owed:    map[int64]bool{},
 		swept:   map[int64]time.Time{},
+		sends:   map[int64]*shopTeamSends{},
 	}
+	// Half the key's rate per team: with two or more busy shops none takes the whole budget.
+	s.teamRate = rate.Limit(inner.c.ResendRequestsPerSecond / 2)
 	s.c.WorkerInterval = inner.c.WorkerInterval
 	if s.c.WorkerInterval <= 0 {
 		s.c.WorkerInterval = defaultShopWorkerInterval
@@ -347,6 +365,7 @@ func (s *ShopMailer) Stop() error {
 // a success when every team it visited went through.
 func (s *ShopMailer) runOnce(ctx context.Context) bool {
 	defer saferun.Recover(ctx, "shopmail")
+	s.pruneTeams(time.Now())
 	var mu sync.Mutex
 	var firstErr error
 	ran := s.loop(ctx, func(teamCtx context.Context) bool {
@@ -435,7 +454,7 @@ func (s *ShopMailer) lane(teamID int64, openedAt time.Time) *outboxLane {
 		maxAttempts: s.c.MaxSendAttempts,
 		retryBase:   s.c.RetryBaseInterval,
 		retryMax:    s.c.RetryMaxInterval,
-		acquire:     s.acquire,
+		acquire:     s.teamAcquire(teamID),
 		cooldown:    func(d time.Duration) { s.coolTeam(teamID, d, time.Now()) },
 		prepare:     s.prepareRow(teamID, openedAt),
 		gate:        s.dispatchGate(teamID),
@@ -627,4 +646,63 @@ func (s *ShopMailer) settle(teamID int64, err error, now time.Time) {
 	h.failures++
 	h.until = now.Add(backoffDelay(h.failures))
 	s.holds[teamID] = h
+}
+
+// teamAcquire waits for the team's own send token, then for the shared Resend token.
+func (s *ShopMailer) teamAcquire(teamID int64) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if err := s.teamSends(teamID, time.Now()).Wait(ctx); err != nil {
+			return err
+		}
+		return s.acquire(ctx)
+	}
+}
+
+func (s *ShopMailer) teamSends(teamID int64, now time.Time) *rate.Limiter {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.sends[teamID]
+	if !ok {
+		t = &shopTeamSends{lim: rate.NewLimiter(s.teamRate, 1)}
+		s.sends[teamID] = t
+	}
+	t.used = now
+	return t.lim
+}
+
+// pruneTeams drops per-team state that no longer changes anything: holds and cooldowns long past,
+// owner sweeps that are due anyway, limiters unused for shopTeamIdle (a removed or quiet team's
+// entries would otherwise stay for the life of the process). At most once a minute.
+func (s *ShopMailer) pruneTeams(now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if now.Before(s.pruned.Add(time.Minute)) {
+		return
+	}
+	s.pruned = now
+	for id, h := range s.holds {
+		if now.After(h.until.Add(shopTeamIdle)) {
+			delete(s.holds, id)
+		}
+	}
+	for id, until := range s.cools {
+		if !now.Before(until) {
+			delete(s.cools, id)
+		}
+	}
+	for id, owed := range s.owed {
+		if !owed {
+			delete(s.owed, id)
+		}
+	}
+	for id, at := range s.swept {
+		if !now.Before(at.Add(shopOwnerSweepEvery)) {
+			delete(s.swept, id)
+		}
+	}
+	for id, t := range s.sends {
+		if now.After(t.used.Add(shopTeamIdle)) {
+			delete(s.sends, id)
+		}
+	}
 }

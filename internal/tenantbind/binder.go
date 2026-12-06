@@ -26,6 +26,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/feature"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
+	"github.com/jekabolt/grbpwr-manager/internal/ttlsweep"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -40,6 +41,23 @@ const sessionCacheTTL = time.Second
 
 // sessionCacheMax bounds the session cache; expired entries are swept when it is reached.
 const sessionCacheMax = 20000
+
+// sweepLocked drops the expired entries of every cache of the binder when a sweep is due (once a
+// minute, or at once when the per-team / per-user caches reach shopCacheMax). Caller holds cacheMu.
+func (b *Binder) sweepLocked(now time.Time) {
+	size := max(len(b.features), len(b.operators), len(b.shopStates))
+	if !b.sweep.Due(now, size, shopCacheMax) {
+		return
+	}
+	gone := func(t time.Time) bool { return !now.Before(t) }
+	b.features = ttlsweep.Sweep(b.features, func(e featureEntry) bool { return gone(e.expires) }, shopCacheMax)
+	b.operators = ttlsweep.Sweep(b.operators, func(e boolEntry) bool { return gone(e.expires) }, shopCacheMax)
+	b.shopStates = ttlsweep.Sweep(b.shopStates, func(e shopStateEntry) bool { return gone(e.expires) }, shopCacheMax)
+	b.shopHosts = ttlsweep.Sweep(b.shopHosts, func(e shopHostEntry) bool { return gone(e.expires) }, shopCacheMax)
+	b.sessions = ttlsweep.Sweep(b.sessions, func(e boolEntry) bool { return gone(e.expires) }, sessionCacheMax)
+	b.members = ttlsweep.Sweep(b.members, func(e memberEntry) bool { return gone(e.expires) }, sessionCacheMax)
+	b.credGens = ttlsweep.Sweep(b.credGens, func(e credGenEntry) bool { return gone(e.expires) }, sessionCacheMax)
+}
 
 // controlPlane is what the binder reads from the control plane (platformstore.Store in prod, a
 // fake in tests).
@@ -125,6 +143,9 @@ type Binder struct {
 	// shopHosts / shopStates cache the shop lookups (shop.go; cacheTTL, InvalidateShop drops them).
 	shopHosts  map[string]shopHostEntry
 	shopStates map[int64]shopStateEntry
+	// sweep: every cache above drops its expired entries at most once a minute (sweepLocked), so a
+	// key that is never asked for again (a deleted team, a user who left) does not stay for good.
+	sweep ttlsweep.Clock
 	// shopFlight folds concurrent control-plane lookups of one host into one query (a burst of
 	// requests for an uncached host, or a flood of made-up hosts, costs one query each at most).
 	shopFlight singleflight.Group
@@ -366,6 +387,7 @@ func (b *Binder) teamSession(ctx context.Context, sid string, uid, tid int64) (M
 			}
 		}
 		b.members[sid] = e
+		b.sweepLocked(now)
 		b.cacheMu.Unlock()
 	}
 	return e.m, nil
@@ -411,6 +433,7 @@ func (b *Binder) LegacyCredGen(ctx context.Context, handle string, atLeast int64
 			b.credGens = map[string]credGenEntry{}
 		}
 		b.credGens[key] = credGenEntry{gen: gen, expires: now.Add(sessionCacheTTL)}
+		b.sweepLocked(now)
 	}
 	b.cacheMu.Unlock()
 	return gen, nil
@@ -525,6 +548,7 @@ func (b *Binder) SessionActive(ctx context.Context, sid string) (bool, error) {
 		}
 	}
 	b.sessions[sid] = boolEntry{ok: ok, expires: now.Add(sessionCacheTTL)}
+	b.sweepLocked(now)
 	b.cacheMu.Unlock()
 	return ok, nil
 }
@@ -547,6 +571,7 @@ func (b *Binder) Operator(ctx context.Context, userID int64) (bool, error) {
 		return false, err
 	}
 	b.cacheMu.Lock()
+	b.sweepLocked(now)
 	b.operators[userID] = boolEntry{ok: ok, expires: now.Add(cacheTTL)}
 	b.cacheMu.Unlock()
 	return ok, nil
@@ -589,6 +614,7 @@ func (b *Binder) Features(ctx context.Context, t tenant.Team) (map[feature.Key]b
 	}
 	eff := feature.Effective(t.ID, profile, overrides)
 	b.cacheMu.Lock()
+	b.sweepLocked(now)
 	b.features[t.ID] = featureEntry{eff: eff, expires: now.Add(cacheTTL)}
 	b.cacheMu.Unlock()
 	return eff, nil

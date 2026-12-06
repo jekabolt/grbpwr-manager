@@ -10,11 +10,15 @@ import (
 	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
+	"github.com/jekabolt/grbpwr-manager/internal/ttlsweep"
 	"github.com/jmoiron/sqlx"
 )
 
 // directoryTTL bounds how stale a cached team may be when nobody called Invalidate.
 const directoryTTL = 15 * time.Second
+
+// directoryCacheMax caps each of the two maps; expired entries are swept at most once a minute.
+const directoryCacheMax = 10000
 
 type cachedTeam struct {
 	team tenant.Team
@@ -29,6 +33,8 @@ type directory struct {
 	mu     sync.Mutex
 	byID   map[int64]cachedTeam
 	bySlug map[string]cachedTeam
+	// sweep drops entries past directoryTTL (a deleted team, a retired slug nobody asks for again).
+	sweep ttlsweep.Clock
 }
 
 var _ tenant.Directory = (*directory)(nil)
@@ -83,7 +89,13 @@ func (d *directory) cached(m map[int64]cachedTeam, id int64) (tenant.Team, bool)
 func (d *directory) remember(slug string, t tenant.Team) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	c := cachedTeam{team: t, at: d.now()}
+	now := d.now()
+	if d.sweep.Due(now, max(len(d.byID), len(d.bySlug)), directoryCacheMax) {
+		gone := func(c cachedTeam) bool { return now.Sub(c.at) > directoryTTL }
+		d.byID = ttlsweep.Sweep(d.byID, gone, directoryCacheMax)
+		d.bySlug = ttlsweep.Sweep(d.bySlug, gone, directoryCacheMax)
+	}
+	c := cachedTeam{team: t, at: now}
 	d.byID[t.ID] = c
 	d.bySlug[slug] = c
 }

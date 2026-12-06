@@ -24,6 +24,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/ratelimit"
 	"github.com/jekabolt/grbpwr-manager/internal/rbac"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
+	"github.com/jekabolt/grbpwr-manager/internal/ttlsweep"
 	"github.com/jekabolt/grbpwr-manager/proto/gen/auth"
 	"golang.org/x/sync/singleflight"
 	"google.golang.org/grpc/codes"
@@ -93,7 +94,13 @@ type Server struct {
 	adminStateFlight     singleflight.Group
 	adminStateTTL        time.Duration
 	adminStateStaleTTL   time.Duration
+	// adminSweep (under adminStateMu) drops adminStates past their stale window and adminIDs past
+	// their TTL at most once a minute: a (team, username) nobody signs in with again is forgotten.
+	adminSweep ttlsweep.Clock
 }
+
+// adminCacheMax caps adminStates; above it the map is dropped (misses, never a wrong answer).
+const adminCacheMax = 50000
 
 // adminIDCacheTTL is how long one username → admin id answer — or one failed lookup — is reused.
 // The id only labels AI ledger rows beside the username (which stays the primary actor key), so a
@@ -793,8 +800,26 @@ func (s *Server) storeAdminAccountState(key, username string, generation uint64,
 	if s.adminStates == nil {
 		s.adminStates = make(map[string]adminAccountStateEntry)
 	}
+	s.sweepAdminCachesLocked(s.clockNow())
 	s.adminStates[key] = state
 	return true
+}
+
+// sweepAdminCachesLocked forgets account states past their stale window (no longer usable even as a
+// fallback) and admin ids past their TTL, when a sweep is due. Caller holds adminStateMu.
+func (s *Server) sweepAdminCachesLocked(now time.Time) {
+	if !s.adminSweep.Due(now, len(s.adminStates), adminCacheMax) {
+		return
+	}
+	s.adminStates = ttlsweep.Sweep(s.adminStates, func(e adminAccountStateEntry) bool {
+		return !now.Before(e.staleUntil) && !now.Before(e.expires)
+	}, adminCacheMax)
+	s.adminIDs.Range(func(k, v any) bool {
+		if e, ok := v.(adminIDEntry); ok && !now.Before(e.expires) {
+			s.adminIDs.CompareAndDelete(k, v)
+		}
+		return true
+	})
 }
 
 func (s *Server) lookupAdminAccountState(ctx context.Context, key, username string) (adminAccountStateEntry, error) {
@@ -952,6 +977,9 @@ func (s *Server) lookupAdminID(ctx context.Context, username string) *int {
 		id = &v
 	}
 	s.adminIDs.Store(key, adminIDEntry{id: id, expires: s.clockNow().Add(s.adminIDTTL)})
+	s.adminStateMu.Lock()
+	s.sweepAdminCachesLocked(s.clockNow())
+	s.adminStateMu.Unlock()
 	return copyIntPtr(id)
 }
 
