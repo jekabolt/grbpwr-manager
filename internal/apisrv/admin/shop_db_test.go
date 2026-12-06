@@ -35,6 +35,11 @@ func TestShopScreenFlow(t *testing.T) {
 		_, err := w.s.customHost(1, h)
 		require.ErrorIs(t, err, shop.ErrBadHost, h)
 	}
+	// An exact reserved apex under team #1's domain stays refused for it as well.
+	w.s.shopW.Reserved = append(w.s.shopW.Reserved, "grbpwr.com")
+	_, err = w.s.customHost(1, "grbpwr.com")
+	require.ErrorIs(t, err, shop.ErrBadHost)
+	w.s.shopW.Reserved = w.s.shopW.Reserved[:1]
 	proof, err := shop.NewTXTProof("test-pepper-for-the-host-proof")
 	require.NoError(t, err)
 	txt := map[string][]string{}

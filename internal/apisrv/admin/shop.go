@@ -350,8 +350,10 @@ func (s *Server) customHost(teamID int64, raw string) (string, error) {
 		own = append(own, s.shopW.Reserved...)
 		teamOne = s.shopW.TeamOne
 	}
-	var refused []string
-	for _, d := range append(append([]string{}, own...), shop.RegistrableDomains(own...)...) {
+	// The exact hosts always bind; only a registrable domain derived from them (grbpwr.com from
+	// admin.grbpwr.com) is lifted for team #1 under its own domains.
+	refused := append([]string{}, own...)
+	for _, d := range shop.RegistrableDomains(own...) {
 		if teamID == tenant.TeamOneID && teamOneDomain(d, teamOne) {
 			continue
 		}

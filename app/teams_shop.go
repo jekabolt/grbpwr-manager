@@ -109,7 +109,9 @@ func (a *App) wireShops(ctx context.Context, b *tenantbind.Binder, adminS *admin
 	// is gone on a no-shop installation.
 	pay := a.newShopPay(ctx, b, adminS, frontendS != nil) // X18-L3, teams_shop_pay.go
 	adminS.SetShops(admin.ShopWiring{Domains: domains, Invalidate: invalidate, Revalidator: re,
-		Reserved:        append(append(own, "lekalo.studio"), shop.RegistrableDomains(own...)...),
+		// Exact hosts only: the shop screen derives their registrable domains itself, so team #1 can
+		// still attach under grbpwr.com while admin.grbpwr.com stays refused.
+		Reserved:        append(own, "lekalo.studio"),
 		TeamOne:         []string{"grbpwr.com"},
 		Payments:        shopPayments(pay),
 		NoPrimary:       adminHosts,
