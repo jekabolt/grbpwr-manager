@@ -25,7 +25,7 @@ func TestDirectoryCacheSweepsExpiredTeams(t *testing.T) {
 	if len(d.byID) != 1 || len(d.bySlug) != 1 {
 		t.Fatalf("after the sweep: %d by id, %d by slug; want only the fresh team", len(d.byID), len(d.bySlug))
 	}
-	if _, ok := d.cached(d.byID, 99); !ok {
+	if _, ok := d.cached(99); !ok {
 		t.Fatal("the fresh team is not cached")
 	}
 }

@@ -228,6 +228,10 @@ func (r *teamRegistry) load(ctx context.Context, tid int64) (*teamSnap, error) {
 	c := &loadCall{done: make(chan struct{})}
 	r.inflight[tid] = c
 	loader := r.loader
+	var gen0 uint64
+	if s := r.teams[tid]; s != nil {
+		gen0 = s.gen.Load()
+	}
 	r.mu.Unlock()
 
 	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), loadTimeout)
@@ -249,8 +253,14 @@ func (r *teamRegistry) load(ctx context.Context, tid int64) (*teamSnap, error) {
 		if s == nil {
 			s = newTeamSnap()
 		}
-		s.applyFull(data)
-		s.setRetry(data.Partial, r.now().Add(r.partialRetry))
+		if s.loaded.Load() && s.gen.Load() != gen0 {
+			// A setter updated the snapshot while this reload ran: its data may be older than that
+			// update. Keep the snapshot and load again after the retry window.
+			s.markPartial(r.now().Add(r.partialRetry))
+		} else {
+			s.applyFull(data)
+			s.setRetry(data.Partial, r.now().Add(r.partialRetry))
+		}
 		s.loaded.Store(true)
 		s.touch(r.now())
 		r.teams[tid] = s
@@ -410,6 +420,10 @@ type teamSnap struct {
 	lastUsed atomic.Int64
 	// retryAt (unix nanos) is when a partial snapshot is loaded again; 0 = complete.
 	retryAt atomic.Int64
+	// gen counts targeted updates (every setter bumps it under mu). A reload captures it first and
+	// drops its result if a setter changed the snapshot meanwhile, so a slow retry never overwrites
+	// a newer admin update with the older value it read.
+	gen atomic.Uint64
 }
 
 // retryDue: the snapshot is partial and its retry window has passed.

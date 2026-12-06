@@ -76,10 +76,12 @@ func (r teamRow) team() tenant.Team {
 
 const teamColumns = `id, slug, name, db_name, file_key, profile, status, schema_version, schema_min_code`
 
-func (d *directory) cached(m map[int64]cachedTeam, id int64) (tenant.Team, bool) {
+// cached reads d.byID under d.mu: a sweep in remember replaces the map, so the field must not be
+// read before the lock is held.
+func (d *directory) cached(id int64) (tenant.Team, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	c, ok := m[id]
+	c, ok := d.byID[id]
 	if !ok || d.now().Sub(c.at) > directoryTTL {
 		return tenant.Team{}, false
 	}
@@ -105,7 +107,7 @@ func (d *directory) ByID(ctx context.Context, id int64) (tenant.Team, error) {
 	if id <= 0 {
 		return tenant.Team{}, tenant.ErrNotFound
 	}
-	if t, ok := d.cached(d.byID, id); ok {
+	if t, ok := d.cached(id); ok {
 		return t, nil
 	}
 	var r teamRow

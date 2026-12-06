@@ -43,6 +43,7 @@ func SetDictionaryRevisions(ctx context.Context, revs map[entity.DictionaryNames
 		return
 	}
 	s.mu.Lock()
+	s.gen.Add(1)
 	defer s.mu.Unlock()
 	s.revisions = copyRevisions(revs)
 }
@@ -103,6 +104,7 @@ func EnsureDictionaryFresh(ctx context.Context, revSrc DictionaryRevisionSource,
 		return false, fmt.Errorf("reload dictionary: %w", err)
 	}
 	s.mu.Lock()
+	s.gen.Add(1)
 	s.setDictLocked(dInfo)
 	if dInfo.ModelPhotoTechCardID > 0 {
 		s.modelPhotoTechCardID = dInfo.ModelPhotoTechCardID

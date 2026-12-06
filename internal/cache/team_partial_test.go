@@ -135,3 +135,51 @@ func TestMarkPartialTeamOne(t *testing.T) {
 	require.Equal(t, 47.0, GetTargetMarginPct(ctx))
 	require.Equal(t, 1, fl.callsOf(tenant.TeamOneID))
 }
+
+// A partial retry that read the old values must not overwrite an admin update committed while it
+// ran: the setter's value stays and the snapshot is loaded again after the window.
+func TestPartialRetryKeepsConcurrentUpdate(t *testing.T) {
+	resetForTest(t)
+	SetStrict(true)
+	advance := clockForTest(t)
+	fl := newFakeLoader()
+	partial := teamDict("bravo")
+	partial.TargetMarginPct = 0
+	partial.Partial = true
+	fl.data[2] = partial
+	SetLoader(fl.load)
+	b := teamCtx(2)
+	require.Equal(t, entity.DefaultAlertThresholds().TargetMarginPct, GetTargetMarginPct(b))
+
+	stale := teamDict("bravo")
+	stale.TargetMarginPct = 40 // what the retry read before the update
+	fl.mu.Lock()
+	fl.data[2] = stale
+	fl.gate = make(chan struct{})
+	fl.mu.Unlock()
+	advance(defaultPartialRetry + time.Second)
+
+	done := make(chan struct{})
+	go func() { defer close(done); _ = GetTargetMarginPct(b) }()
+	require.Eventually(t, func() bool {
+		registry.mu.Lock()
+		defer registry.mu.Unlock()
+		_, ok := registry.inflight[2]
+		return ok
+	}, 2*time.Second, time.Millisecond)
+
+	SetTargetMarginPct(b, 70)
+	close(fl.gate)
+	<-done
+	require.Equal(t, 70.0, GetTargetMarginPct(b), "the slower retry must not overwrite the update")
+
+	fl.mu.Lock()
+	fl.gate = nil
+	fresh := teamDict("bravo")
+	fresh.TargetMarginPct = 70
+	fl.data[2] = fresh
+	fl.mu.Unlock()
+	advance(defaultPartialRetry + time.Second)
+	require.Equal(t, 70.0, GetTargetMarginPct(b))
+	require.Equal(t, 3, fl.callsOf(2), "the dropped retry is tried again after the window")
+}

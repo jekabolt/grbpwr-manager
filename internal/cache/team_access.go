@@ -32,6 +32,7 @@ func RefreshDictionary(ctx context.Context, dInfo *entity.DictionaryInfo) {
 		return
 	}
 	s.mu.Lock()
+	s.gen.Add(1)
 	s.setDictLocked(dInfo)
 	// The system card id never changes once seeded; a partial DictionaryInfo (0) keeps the known id.
 	if dInfo.ModelPhotoTechCardID > 0 {
@@ -175,6 +176,7 @@ func SetModelPhotoTechCardID(ctx context.Context, id int) {
 		return
 	}
 	s.mu.Lock()
+	s.gen.Add(1)
 	defer s.mu.Unlock()
 	s.modelPhotoTechCardID = id
 }
@@ -194,6 +196,7 @@ func UpdatePromos(ctx context.Context, promos []entity.PromoCode) {
 		return
 	}
 	s.mu.Lock()
+	s.gen.Add(1)
 	defer s.mu.Unlock()
 	s.promos = make(map[string]entity.PromoCode, len(promos))
 	for _, p := range promos {
@@ -208,6 +211,7 @@ func AddPromo(ctx context.Context, p entity.PromoCode) {
 		return
 	}
 	s.mu.Lock()
+	s.gen.Add(1)
 	defer s.mu.Unlock()
 	s.promos[p.Code] = p
 }
@@ -234,6 +238,7 @@ func DeletePromo(ctx context.Context, code string) {
 		return
 	}
 	s.mu.Lock()
+	s.gen.Add(1)
 	defer s.mu.Unlock()
 	delete(s.promos, code)
 }
@@ -249,6 +254,7 @@ func setPromoAllowed(ctx context.Context, code string, allowed bool) {
 		return
 	}
 	s.mu.Lock()
+	s.gen.Add(1)
 	defer s.mu.Unlock()
 	if p, ok := s.promos[code]; ok {
 		p.Allowed = allowed
@@ -276,6 +282,7 @@ func UpdateShipmentCarriers(ctx context.Context, scs []entity.ShipmentCarrier) {
 		return
 	}
 	s.mu.Lock()
+	s.gen.Add(1)
 	defer s.mu.Unlock()
 	s.carriers = make(map[int]entity.ShipmentCarrier, len(scs))
 	for _, sc := range scs {
@@ -323,6 +330,7 @@ func UpdateShipmentCarrierAllowance(ctx context.Context, carrier string, allowed
 		return
 	}
 	s.mu.Lock()
+	s.gen.Add(1)
 	defer s.mu.Unlock()
 	for _, sc := range s.carriers {
 		if sc.Carrier == carrier {
@@ -341,6 +349,7 @@ func UpdateShipmentCarrierCost(ctx context.Context, carrier string, price decima
 		return
 	}
 	s.mu.Lock()
+	s.gen.Add(1)
 	defer s.mu.Unlock()
 	for _, sc := range s.carriers {
 		if sc.Carrier == carrier {
@@ -402,6 +411,7 @@ func UpdatePaymentMethodAllowance(ctx context.Context, method entity.PaymentMeth
 		return
 	}
 	s.mu.Lock()
+	s.gen.Add(1)
 	defer s.mu.Unlock()
 	pm, ok := s.payByName[method]
 	if !ok {
@@ -420,6 +430,7 @@ func RefreshEntityPaymentMethods(ctx context.Context) {
 		return
 	}
 	s.mu.Lock()
+	s.gen.Add(1)
 	defer s.mu.Unlock()
 	// Build a fresh slice rather than reusing the backing array, so concurrent
 	// readers holding a previously returned slice never observe in-place mutation.
@@ -472,6 +483,7 @@ func UpdateHero(ctx context.Context, hf *entity.HeroFullWithTranslations) {
 		return
 	}
 	s.mu.Lock()
+	s.gen.Add(1)
 	defer s.mu.Unlock()
 	s.hero = hf
 }
@@ -506,6 +518,7 @@ func SetBackgroundHeroColor(ctx context.Context, color string) {
 		return
 	}
 	s.mu.Lock()
+	s.gen.Add(1)
 	defer s.mu.Unlock()
 	s.heroBg = color
 }
@@ -517,6 +530,7 @@ func SetAnnounce(ctx context.Context, link string, translations []entity.Announc
 		return
 	}
 	s.mu.Lock()
+	s.gen.Add(1)
 	defer s.mu.Unlock()
 	s.announce = &entity.AnnounceWithTranslations{
 		Link:         link,
@@ -542,6 +556,7 @@ func UpdateComplimentaryShippingPrices(ctx context.Context, prices map[string]de
 		return
 	}
 	s.mu.Lock()
+	s.gen.Add(1)
 	defer s.mu.Unlock()
 	s.complimentary = prices
 }
@@ -574,6 +589,7 @@ func SetTargetMarginPct(ctx context.Context, v float64) {
 		return
 	}
 	s.mu.Lock()
+	s.gen.Add(1)
 	defer s.mu.Unlock()
 	s.targetMargin = v
 }
