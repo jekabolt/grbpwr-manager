@@ -187,6 +187,9 @@ ORDER BY id DESC LIMIT 1 FOR UPDATE`, u.ID, a.Purpose, a.Now)
 		return err
 	}
 	if wrong {
+		if err := cleanAuthAttempts(ctx, s.db, a.Now); err != nil {
+			return err
+		}
 		return ErrTokenInvalid
 	}
 	return nil

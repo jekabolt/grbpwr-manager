@@ -14,6 +14,9 @@ const (
 	SessionTeam    = "team"
 	SessionConsole = "console"
 	SessionRoot    = "root"
+	// MaxSessionsPerUser bounds both live and revoked session rows. Opening another session keeps
+	// that new row and the newest older rows, so successful-sign-in traffic cannot grow the table.
+	MaxSessionsPerUser = 100
 )
 
 // MemberTeam is one team a user is an active member of, as the root host lists it after sign-in.
@@ -32,7 +35,9 @@ type MemberTeam struct {
 // inserted only while it is unchanged, so a sign-in that checked the old password cannot open a
 // session after a password change committed (ErrCredentialsChanged).
 func (s *Store) CreateSession(ctx context.Context, sid string, userID, teamID int64, aud string, credGen int64, now time.Time) error {
-	return createSession(ctx, s.db, sid, userID, teamID, aud, credGen, now)
+	return s.inTx(ctx, func(tx *sqlx.Tx) error {
+		return createSession(ctx, tx, sid, userID, teamID, aud, credGen, now)
+	})
 }
 
 func createSession(ctx context.Context, e sqlx.ExecerContext, sid string, userID, teamID int64, aud string, credGen int64, now time.Time) error {
@@ -62,6 +67,15 @@ SELECT ?, id, ?, ?, ?, ?, ?, ?, ? FROM platform_user WHERE id = ? AND credential
 		return fmt.Errorf("platformstore: create session: %w", err)
 	} else if n == 0 {
 		return ErrCredentialsChanged
+	}
+	if _, err := e.ExecContext(ctx, `DELETE FROM user_session
+WHERE user_id = ? AND sid <> ? AND sid NOT IN (
+  SELECT sid FROM (
+    SELECT sid FROM user_session WHERE user_id = ? AND sid <> ?
+    ORDER BY created_at DESC, sid DESC LIMIT `+fmt.Sprint(MaxSessionsPerUser-1)+`
+  ) AS newest_sessions
+)`, userID, sid, userID, sid); err != nil {
+		return fmt.Errorf("platformstore: cap user sessions: %w", err)
 	}
 	return nil
 }

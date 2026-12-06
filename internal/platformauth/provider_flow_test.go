@@ -118,6 +118,39 @@ func TestProviderSignInToNewTeam(t *testing.T) {
 	wantCode(t, err, codes.Unauthenticated, "hand-off after 30 days")
 }
 
+func TestRevokedTokenCannotSignOutFreshSessions(t *testing.T) {
+	f := newFlow(t)
+	const email = "revoked-signout@example.test"
+	ctx := ctxFrom("10.7.0.9", "")
+	signIn := func() string {
+		t.Helper()
+		code, key := f.svc.CompleteProviderSignIn(ctx, platformstore.ProviderSignIn{
+			Provider: platformstore.ProviderGoogle, Subject: "revoked-signout-google", Email: email,
+			EmailVerified: true, EmailAuthoritative: true,
+		})
+		if code == "" || key != "" {
+			t.Fatalf("provider completion = code %d bytes, key %q", len(code), key)
+		}
+		ex, err := f.svc.ExchangeSignInCode(ctx, &auth.ExchangeSignInCodeRequest{Code: code})
+		if err != nil || ex.GetToken() == "" {
+			t.Fatalf("provider exchange = %v, %v", ex, err)
+		}
+		return ex.GetToken()
+	}
+
+	stale := signIn()
+	if _, err := f.svc.SignOut(ctx, stale, false); err != nil {
+		t.Fatal(err)
+	}
+	fresh := signIn()
+	if _, err := f.svc.SignOut(ctx, stale, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.ListMyTeams(ctx, fresh, &auth.ListMyTeamsRequest{}); err != nil {
+		t.Fatalf("revoked token signed the fresh session out: %v", err)
+	}
+}
+
 // With approval on, a new team waits in review and the operators get the request; an operator's
 // account is refused a provider sign-in.
 func TestCreateTeamUnderApproval(t *testing.T) {

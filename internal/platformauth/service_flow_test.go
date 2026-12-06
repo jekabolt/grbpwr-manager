@@ -257,6 +257,67 @@ func TestPasswordAttemptsPersistAcrossServiceRestart(t *testing.T) {
 	wantCode(t, err, codes.Unauthenticated, "same account from another source")
 }
 
+func TestSignInCoarseSourceLimitStopsLoginRotation(t *testing.T) {
+	f := newFlow(t)
+	ctx := ctxFrom("192.0.2.42", "")
+	for i := 1; i <= 10; i++ {
+		_, err := f.svc.SignIn(ctx, &auth.SignInRequest{
+			Login: fmt.Sprintf("fabricated-%d", i), Password: "wrong-password",
+			Target: auth.SignInTarget_SIGN_IN_TARGET_ROOT,
+		})
+		wantCode(t, err, codes.Unauthenticated, fmt.Sprintf("rotated login %d", i))
+	}
+	_, err := f.svc.SignIn(ctx, &auth.SignInRequest{
+		Login: "fabricated-11", Password: "wrong-password", Target: auth.SignInTarget_SIGN_IN_TARGET_ROOT,
+	})
+	wantCode(t, err, codes.ResourceExhausted, "eleventh rotated login")
+}
+
+func TestCodeCoarseSourceLimitStopsAccountRotation(t *testing.T) {
+	f := newFlow(t)
+	ctx := ctxFrom("192.0.2.43", "")
+	for i := 1; i <= MaxCodeTriesPerIPHr+1; i++ {
+		_, err := f.svc.VerifyEmail(ctx, &auth.VerifyEmailRequest{
+			Email: fmt.Sprintf("missing-%d@example.test", i), Code: "000000",
+		})
+		wantCode(t, err, codes.InvalidArgument, fmt.Sprintf("rotated code account %d", i))
+	}
+	if got := f.count(`SELECT COUNT(*) FROM auth_attempt`); got != MaxCodeTriesPerIPHr {
+		t.Fatalf("persistent code buckets = %d, want only the %d coarse-limit admissions", got, MaxCodeTriesPerIPHr)
+	}
+}
+
+func TestPasswordResetRequestSourceLimitKeepsGenericResponse(t *testing.T) {
+	f := newFlow(t)
+	const known = "reset-limit@example.test"
+	if _, err := f.st.DB().Exec(`INSERT INTO platform_user (email, handle, password_hash, status, email_verified_at)
+VALUES (?, 'reset-limit', '!x', 'active', ?)`, known, f.clock); err != nil {
+		t.Fatal(err)
+	}
+	ctx := ctxFrom("192.0.2.44", "")
+	for i := 1; i <= MaxResetRequestsPerIPMin; i++ {
+		resp, err := f.svc.RequestPasswordReset(ctx, &auth.RequestPasswordResetRequest{
+			Email: fmt.Sprintf("reset-missing-%d@example.test", i),
+		})
+		if err != nil || resp == nil {
+			t.Fatalf("reset request %d = %v, %v", i, resp, err)
+		}
+	}
+	resp, err := f.svc.RequestPasswordReset(ctx, &auth.RequestPasswordResetRequest{Email: known})
+	if err != nil || resp == nil {
+		t.Fatalf("limited reset response = %v, %v", resp, err)
+	}
+	if got := f.count(`SELECT COUNT(*) FROM platform_email WHERE to_email = ? AND template = 'reset'`, known); got != 0 {
+		t.Fatalf("limited source queued %d reset letters", got)
+	}
+	if _, err := f.svc.RequestPasswordReset(ctxFrom("192.0.2.45", ""), &auth.RequestPasswordResetRequest{Email: known}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.count(`SELECT COUNT(*) FROM platform_email WHERE to_email = ? AND template = 'reset'`, known); got != 1 {
+		t.Fatalf("independent source queued %d reset letters, want 1", got)
+	}
+}
+
 func wantCode(t *testing.T, err error, c codes.Code, what string) {
 	t.Helper()
 	if status.Code(err) != c {

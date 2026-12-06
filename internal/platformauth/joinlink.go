@@ -121,7 +121,10 @@ func (s *Service) ConfirmJoinCode(ctx context.Context, req *auth.ConfirmJoinCode
 	if err := s.usable(); err != nil {
 		return nil, err
 	}
-	email, code := s.codeInput(req.GetEmail(), req.GetCode())
+	email, code, ierr := s.codeInput(ctx, req.GetEmail(), req.GetCode())
+	if ierr != nil {
+		return nil, ierr
+	}
 	team, ok := tenant.From(ctx)
 	if !ok || team.ID <= 0 {
 		return nil, status.Error(codes.NotFound, "link_invalid")

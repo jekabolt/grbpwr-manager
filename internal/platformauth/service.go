@@ -97,7 +97,7 @@ type Service struct {
 
 	options SignInOptions
 
-	codeIP, signUpIP, signInIP, signInLogin, slugIP, resetIP *ratelimit.Limiter
+	codeIP, signUpIP, signInIP, signInLogin, slugIP, resetIP, resetRequestIP *ratelimit.Limiter
 	// joinIP: join-link sign-ups and JoinTeam per IP (MaxJoinsPerIPHr), apart from signUpIP.
 	joinIP *ratelimit.Limiter
 	// restoreIP: restore letters and link restores per IP; accountDelete: delete tries per account.
@@ -147,20 +147,21 @@ func New(d Deps) (*Service, error) {
 		d.TermsVersion = DefaultTermsVersion
 	}
 	s := &Service{
-		d:           d,
-		base:        strings.ToLower(strings.Trim(strings.TrimSpace(d.Config.BaseDomain), "./")),
-		pepper:      d.Config.TokenPepper,
-		codeIP:      ratelimit.NewLimiter(time.Hour, MaxCodeTriesPerIPHr),
-		signUpIP:    ratelimit.NewLimiter(time.Hour, MaxSignUpsPerIPHr),
-		joinIP:      ratelimit.NewLimiter(time.Hour, MaxJoinsPerIPHr),
-		signInIP:    ratelimit.NewLimiter(time.Minute, 10),
-		signInLogin: ratelimit.NewLimiter(time.Minute, 5),
-		slugIP:      ratelimit.NewLimiter(time.Minute, 60),
-		resetIP:     ratelimit.NewLimiter(time.Minute, 10),
-		restoreIP:   ratelimit.NewLimiter(time.Minute, 10),
-		createTeam:  ratelimit.NewLimiter(time.Hour, MaxCreateTeamsPerHr),
-		logoSet:     ratelimit.NewLimiter(time.Hour, MaxLogoSetsPerHr),
-		logoSlots:   make(chan struct{}, MaxLogoDecodes),
+		d:              d,
+		base:           strings.ToLower(strings.Trim(strings.TrimSpace(d.Config.BaseDomain), "./")),
+		pepper:         d.Config.TokenPepper,
+		codeIP:         ratelimit.NewLimiter(time.Hour, MaxCodeTriesPerIPHr),
+		signUpIP:       ratelimit.NewLimiter(time.Hour, MaxSignUpsPerIPHr),
+		joinIP:         ratelimit.NewLimiter(time.Hour, MaxJoinsPerIPHr),
+		signInIP:       ratelimit.NewLimiter(time.Minute, 10),
+		signInLogin:    ratelimit.NewLimiter(time.Minute, 5),
+		slugIP:         ratelimit.NewLimiter(time.Minute, 60),
+		resetIP:        ratelimit.NewLimiter(time.Minute, 10),
+		resetRequestIP: ratelimit.NewLimiter(time.Minute, MaxResetRequestsPerIPMin),
+		restoreIP:      ratelimit.NewLimiter(time.Minute, 10),
+		createTeam:     ratelimit.NewLimiter(time.Hour, MaxCreateTeamsPerHr),
+		logoSet:        ratelimit.NewLimiter(time.Hour, MaxLogoSetsPerHr),
+		logoSlots:      make(chan struct{}, MaxLogoDecodes),
 
 		accountDelete: ratelimit.NewLimiter(time.Hour, MaxAccountDeletesPerHr),
 
@@ -201,7 +202,7 @@ func (s *Service) Ready() error { return s.ready }
 
 // Close stops the limiters' cleanup goroutines.
 func (s *Service) Close() {
-	for _, l := range []*ratelimit.Limiter{s.codeIP, s.signUpIP, s.joinIP, s.signInIP, s.signInLogin, s.slugIP, s.resetIP, s.createTeam, s.logoSet,
+	for _, l := range []*ratelimit.Limiter{s.codeIP, s.signUpIP, s.joinIP, s.signInIP, s.signInLogin, s.slugIP, s.resetIP, s.resetRequestIP, s.createTeam, s.logoSet,
 		s.profileRead, s.profileWrite, s.avatarSet, s.sessionRead, s.sessionWrite, s.passwordChange, s.googleLink,
 		s.restoreIP, s.accountDelete} {
 		l.Stop()
@@ -298,13 +299,17 @@ func (s *Service) attempt(purpose, email, code string, now time.Time) platformst
 
 // codeInput reads the code path's (email, code). A malformed pair still runs the full check against
 // an impossible code, so it costs and counts like a wrong one.
-func (s *Service) codeInput(rawEmail, rawCode string) (email, code string) {
+func (s *Service) codeInput(ctx context.Context, rawEmail, rawCode string) (email, code string, err error) {
+	if !s.codeIP.Allow(middleware.GetClientIP(ctx)) {
+		_ = CodeHash(s.pepper, "", 0, rawCode)
+		return "", "", errCode()
+	}
 	email, _ = NormalizeEmail(rawEmail)
 	code, ok := NormalizeCode(rawCode)
 	if !ok {
 		code = "x" // never matches a six-digit code's hash
 	}
-	return email, code
+	return email, code, nil
 }
 
 func passwordAttemptPolicy() platformstore.AuthAttemptPolicy {
@@ -329,15 +334,10 @@ func attemptAccount(raw, normalized string) string {
 	return strings.ToLower(strings.TrimSpace(raw))
 }
 
-func (s *Service) passwordAttempt(ctx context.Context, account string) (string, bool, error) {
+func (s *Service) reservePasswordAttempt(ctx context.Context, account string) (string, bool, error) {
 	key := AuthAttemptKey("password", account, middleware.GetClientIP(ctx))
-	blocked, err := s.d.Store.AuthAttemptBlocked(ctx, key, s.now(), passwordAttemptPolicy())
-	return key, blocked, err
-}
-
-func (s *Service) passwordFailed(ctx context.Context, key string) error {
-	_, err := s.d.Store.RecordAuthFailure(ctx, key, s.now(), passwordAttemptPolicy())
-	return err
+	allowed, err := s.d.Store.ReserveAuthAttempt(ctx, key, s.now(), passwordAttemptPolicy())
+	return key, allowed, err
 }
 
 // handoffToken is a fresh hand-off for a team, valid ttl.
@@ -535,7 +535,10 @@ func (s *Service) VerifyEmail(ctx context.Context, req *auth.VerifyEmailRequest)
 	if tok := strings.TrimSpace(req.GetToken()); tok != "" {
 		res, err = s.d.Store.VerifyByLink(ctx, HashToken(tok), now, nt, sid, s.review())
 	} else {
-		email, c := s.codeInput(req.GetEmail(), req.GetCode())
+		email, c, ierr := s.codeInput(ctx, req.GetEmail(), req.GetCode())
+		if ierr != nil {
+			return nil, ierr
+		}
 		res, err = s.d.Store.VerifyByCode(ctx,
 			s.codeAttempt(ctx, PurposeVerify, attemptAccount(req.GetEmail(), email), email, c, now), nt, sid, s.review())
 	}
@@ -591,21 +594,20 @@ func (s *Service) SignIn(ctx context.Context, req *auth.SignInRequest) (*auth.Si
 	if target == auth.SignInTarget_SIGN_IN_TARGET_UNKNOWN {
 		return nil, errBad("target is required")
 	}
+	if !s.signInIP.Allow(middleware.GetClientIP(ctx)) {
+		return nil, errBusy()
+	}
 	// "@name" is a handle or an @username typed with its at sign; an email never starts with one.
 	login := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(req.GetLogin())), "@")
-	attemptKey, blocked, err := s.passwordAttempt(ctx, login)
+	attemptKey, allowed, err := s.reservePasswordAttempt(ctx, login)
 	if err != nil {
-		s.log(ctx, "sign-in attempt lookup", err)
+		s.log(ctx, "sign-in attempt reservation", err)
 		return nil, errInternal()
 	}
-	if blocked {
+	if !allowed {
 		return nil, errBusy()
 	}
 	fail := func() (*auth.SignInResponse, error) {
-		if err := s.passwordFailed(ctx, attemptKey); err != nil {
-			s.log(ctx, "sign-in attempt", err)
-			return nil, errInternal()
-		}
 		return nil, errAuth()
 	}
 	if len(req.GetPassword()) > MaxPasswordLen || login == "" {
@@ -989,9 +991,15 @@ func (s *Service) SignOut(ctx context.Context, token string, _ bool) (*auth.Sign
 	if claims.UserID <= 0 {
 		return &auth.SignOutResponse{}, nil
 	}
-	out, err := s.d.Store.SignOutAccount(ctx, claims.UserID, s.now())
+	out, err := s.d.Store.SignOutAccount(ctx, platformstore.AccountSignOut{
+		UserID: claims.UserID, SID: claims.SessionID, TeamID: claims.TeamID,
+		Audience: claims.Audience, Operator: claims.Operator,
+	}, s.now())
 	if err != nil {
 		s.log(ctx, "sign-out", err)
+		return &auth.SignOutResponse{}, nil
+	}
+	if !out.Valid {
 		return &auth.SignOutResponse{}, nil
 	}
 	if s.d.Hooks.CredentialsRevoked != nil {
@@ -1008,6 +1016,9 @@ func (s *Service) SignOut(ctx context.Context, token string, _ bool) (*auth.Sign
 func (s *Service) RequestPasswordReset(ctx context.Context, req *auth.RequestPasswordResetRequest) (*auth.RequestPasswordResetResponse, error) {
 	if err := s.usable(); err != nil {
 		return nil, err
+	}
+	if !s.resetRequestIP.Allow(middleware.GetClientIP(ctx)) {
+		return &auth.RequestPasswordResetResponse{}, nil
 	}
 	email, err := NormalizeEmail(req.GetEmail())
 	if err != nil {
@@ -1064,7 +1075,10 @@ func (s *Service) ResetPassword(ctx context.Context, req *auth.ResetPasswordRequ
 		tokHash = HashToken(tok)
 		live, err = s.d.Store.ResetLinkLive(ctx, tokHash, now)
 	} else {
-		email, c := s.codeInput(req.GetEmail(), req.GetCode())
+		email, c, ierr := s.codeInput(ctx, req.GetEmail(), req.GetCode())
+		if ierr != nil {
+			return nil, ierr
+		}
 		a = s.codeAttempt(ctx, PurposeReset, attemptAccount(req.GetEmail(), email), email, c, now)
 		live, err = s.d.Store.ResetCodeMatches(ctx, a)
 	}

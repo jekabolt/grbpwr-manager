@@ -275,31 +275,34 @@ func (s *Server) Login(ctx context.Context, req *auth.LoginRequest) (*auth.Login
 	policy := platformstore.AuthAttemptPolicy{Window: platformauth.PasswordFailureWindow,
 		MaxFailures: platformauth.MaxPasswordFailures, BlockFor: platformauth.PasswordFailureWindow}
 
-	// Teams mode shares attempts through the control-plane database; single-tenant mode keeps the
-	// legacy in-process guard because it has no control plane to persist them in.
+	// The coarse source bucket bounds rotating fabricated usernames before any database or PBKDF2
+	// work. In single-tenant mode the existing username bucket remains the second in-process guard;
+	// teams mode uses the persistent (username, source) reservation below instead.
+	limitUser := username
 	if s.platform.store != nil {
-		blocked, err := s.platform.store.AuthAttemptBlocked(ctx, attemptKey, s.clockNow(), policy)
-		if err != nil {
-			slog.Default().ErrorContext(ctx, "login attempt lookup failed", slog.String("err", err.Error()))
-			return nil, status.Error(codes.Unavailable, "sign-in unavailable, try again")
-		}
-		if blocked {
-			return nil, status.Error(codes.ResourceExhausted, "too many attempts, please try again later")
-		}
-	} else if err := s.rateLimiter.check(ip, username); err != nil {
+		limitUser = ""
+	}
+	if err := s.rateLimiter.check(ip, limitUser); err != nil {
 		slog.Default().WarnContext(ctx, "login attempt throttled",
 			slog.String("ip", ip),
 			slog.String("username", username),
 		)
 		return nil, err
 	}
-	fail := func() (*auth.LoginResponse, error) {
-		if s.platform.store != nil {
-			if _, err := s.platform.store.RecordAuthFailure(ctx, attemptKey, s.clockNow(), policy); err != nil {
-				slog.Default().ErrorContext(ctx, "login attempt write failed", slog.String("err", err.Error()))
-				return nil, status.Error(codes.Unavailable, "sign-in unavailable, try again")
-			}
+
+	// Teams mode shares attempt reservations through the control-plane database. The slot is taken
+	// under its row lock before password work, so parallel guesses cannot all pass the threshold.
+	if s.platform.store != nil {
+		allowed, err := s.platform.store.ReserveAuthAttempt(ctx, attemptKey, s.clockNow(), policy)
+		if err != nil {
+			slog.Default().ErrorContext(ctx, "login attempt reservation failed", slog.String("err", err.Error()))
+			return nil, status.Error(codes.Unavailable, "sign-in unavailable, try again")
 		}
+		if !allowed {
+			return nil, status.Error(codes.ResourceExhausted, "too many attempts, please try again later")
+		}
+	}
+	fail := func() (*auth.LoginResponse, error) {
 		return nil, status.Error(codes.Unauthenticated, "not authenticated")
 	}
 

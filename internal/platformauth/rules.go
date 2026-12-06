@@ -37,6 +37,9 @@ const (
 	MaxCodeTriesPerIPHr  = 30
 	MaxLettersPerEmailHr = 3
 	MaxSignUpsPerIPHr    = 5
+	// MaxResetRequestsPerIPMin bounds the public, generic password-reset request path before its
+	// timing-equalizing PBKDF2 check.
+	MaxResetRequestsPerIPMin = 10
 	// MaxJoinsPerIPHr bounds join-link sign-ups and JoinTeam per client IP: a studio office is one
 	// address, so the join path has its own budget and never eats the workspace sign-up one.
 	MaxJoinsPerIPHr = 30

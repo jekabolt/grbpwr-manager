@@ -52,9 +52,13 @@ func authAttemptBlockedTx(ctx context.Context, tx sqlx.QueryerContext, key strin
 	return until.Valid && now.Before(until.Time), nil
 }
 
+// The seed is INSERT … ON DUPLICATE KEY UPDATE, not INSERT IGNORE: IGNORE takes a shared lock on an
+// existing row, so two parallel guesses both hold it and deadlock on the FOR UPDATE that follows;
+// the no-op update takes the exclusive lock at once and the second guess simply waits.
 func lockAuthAttemptBlockedTx(ctx context.Context, tx *sqlx.Tx, key string, now time.Time) (bool, error) {
-	if _, err := tx.ExecContext(ctx, `INSERT IGNORE INTO auth_attempt
-(attempt_key, window_started_at, attempt_count, blocked_until, updated_at) VALUES (?, ?, 0, NULL, ?)`, key, now, now); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO auth_attempt
+(attempt_key, window_started_at, attempt_count, blocked_until, updated_at) VALUES (?, ?, 0, NULL, ?)
+ON DUPLICATE KEY UPDATE attempt_key = attempt_key`, key, now, now); err != nil {
 		return false, fmt.Errorf("platformstore: seed auth attempt: %w", err)
 	}
 	var until sql.NullTime
@@ -63,6 +67,53 @@ func lockAuthAttemptBlockedTx(ctx context.Context, tx *sqlx.Tx, key string, now 
 		return false, fmt.Errorf("platformstore: lock auth attempt: %w", err)
 	}
 	return until.Valid && now.Before(until.Time), nil
+}
+
+// ReserveAuthAttempt atomically reserves one credential check. At most MaxFailures reservations
+// in one window return allowed=true: the reservation that reaches the threshold is allowed to run,
+// while every later request is refused before its expensive password check. A successful check must
+// call ClearAuthAttempt.
+func (s *Store) ReserveAuthAttempt(ctx context.Context, key string, now time.Time, p AuthAttemptPolicy) (allowed bool, err error) {
+	if err := validAttempt(key, p); err != nil {
+		return false, err
+	}
+	now = now.UTC().Truncate(time.Millisecond)
+	err = s.inTx(ctx, func(tx *sqlx.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO auth_attempt
+(attempt_key, window_started_at, attempt_count, blocked_until, updated_at) VALUES (?, ?, 0, NULL, ?)
+ON DUPLICATE KEY UPDATE attempt_key = attempt_key`, key, now, now); err != nil {
+			return fmt.Errorf("platformstore: seed auth attempt: %w", err)
+		}
+		var row authAttemptRow
+		if err := tx.GetContext(ctx, &row, `SELECT window_started_at, attempt_count, blocked_until
+FROM auth_attempt WHERE attempt_key = ? FOR UPDATE`, key); err != nil {
+			return fmt.Errorf("platformstore: lock auth attempt: %w", err)
+		}
+		if row.BlockedUntil.Valid && now.Before(row.BlockedUntil.Time) {
+			return nil
+		}
+		if row.BlockedUntil.Valid || !now.Before(row.WindowStarted.Add(p.Window)) {
+			row.WindowStarted, row.Count, row.BlockedUntil = now, 0, sql.NullTime{}
+		}
+		row.Count++
+		var until any
+		if row.Count >= p.MaxFailures {
+			until = now.Add(p.BlockFor)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE auth_attempt SET window_started_at = ?, attempt_count = ?,
+blocked_until = ?, updated_at = ? WHERE attempt_key = ?`, row.WindowStarted, row.Count, until, now, key); err != nil {
+			return fmt.Errorf("platformstore: reserve auth attempt: %w", err)
+		}
+		allowed = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if err := cleanAuthAttempts(ctx, s.db, now); err != nil {
+		return allowed, err
+	}
+	return allowed, nil
 }
 
 // AuthAttemptBlocked reports whether key is currently blocked. Expired rows are treated as open;
@@ -90,14 +141,21 @@ func (s *Store) RecordAuthFailure(ctx context.Context, key string, now time.Time
 	if err != nil {
 		return false, err
 	}
-	// Authentication traffic is low; one bounded indexed cleanup after a failure is cheaper and
-	// more reliable than another worker whose own lifecycle could leave rows behind.
-	_, cleanupErr := s.db.ExecContext(ctx, `DELETE FROM auth_attempt WHERE updated_at < ?
-AND (blocked_until IS NULL OR blocked_until <= ?) LIMIT 100`, now.Add(-authAttemptRetention), now)
-	if cleanupErr != nil {
-		return blocked, fmt.Errorf("platformstore: clean auth attempts: %w", cleanupErr)
+	if err := cleanAuthAttempts(ctx, s.db, now); err != nil {
+		return blocked, err
 	}
 	return blocked, nil
+}
+
+// cleanAuthAttempts bounds opportunistic cleanup work. It is called after every committed failure
+// or password reservation, including failures recorded inside code-verification transactions.
+func cleanAuthAttempts(ctx context.Context, e sqlx.ExecerContext, now time.Time) error {
+	_, err := e.ExecContext(ctx, `DELETE FROM auth_attempt WHERE updated_at < ?
+AND (blocked_until IS NULL OR blocked_until <= ?) LIMIT 100`, now.Add(-authAttemptRetention), now)
+	if err != nil {
+		return fmt.Errorf("platformstore: clean auth attempts: %w", err)
+	}
+	return nil
 }
 
 // ClearAuthAttempt forgets failures after a successful credential check.
@@ -119,8 +177,9 @@ func clearAuthAttemptTx(ctx context.Context, tx *sqlx.Tx, key string) error {
 }
 
 func recordAuthFailureTx(ctx context.Context, tx *sqlx.Tx, key string, now time.Time, p AuthAttemptPolicy) (bool, error) {
-	if _, err := tx.ExecContext(ctx, `INSERT IGNORE INTO auth_attempt
-(attempt_key, window_started_at, attempt_count, blocked_until, updated_at) VALUES (?, ?, 0, NULL, ?)`, key, now, now); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO auth_attempt
+(attempt_key, window_started_at, attempt_count, blocked_until, updated_at) VALUES (?, ?, 0, NULL, ?)
+ON DUPLICATE KEY UPDATE attempt_key = attempt_key`, key, now, now); err != nil {
 		return false, fmt.Errorf("platformstore: seed auth attempt: %w", err)
 	}
 	var row authAttemptRow

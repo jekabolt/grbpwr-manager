@@ -219,7 +219,10 @@ func (s *Service) RestoreAccount(ctx context.Context, req *auth.RestoreAccountRe
 		}
 		// The IP bucket and the code's shape first; an unknown login costs the same HMAC and answers
 		// the same.
-		_, c := s.codeInput(email, req.GetCode())
+		_, c, ierr := s.codeInput(ctx, email, req.GetCode())
+		if ierr != nil {
+			return nil, ierr
+		}
 		account := attemptAccount(req.GetLogin(), "")
 		if found {
 			account = "u:" + strconv.FormatInt(u.ID, 10)
