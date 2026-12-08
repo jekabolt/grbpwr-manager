@@ -17,6 +17,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/aiprov/keyring"
 	"github.com/jekabolt/grbpwr-manager/internal/dependency"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
 
@@ -141,6 +142,9 @@ func (f *fakeStore) SweepDispatching(context.Context, time.Time) (int64, error) 
 }
 func (f *fakeStore) SpendReport(context.Context, string, string) (*entity.AISpendReport, error) {
 	return nil, errNotUsed
+}
+func (f *fakeStore) SpendSince(context.Context, string) (decimal.Decimal, error) {
+	return decimal.Zero, errNotUsed
 }
 func (f *fakeStore) UpsertCostDaily(context.Context, []entity.AICostDaily) error { return errNotUsed }
 func (f *fakeStore) GetUsageSnapshot(context.Context, string) (*entity.AIUsageSnapshot, error) {

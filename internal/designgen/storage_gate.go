@@ -20,3 +20,17 @@ func (w *Worker) storageCheck(ctx context.Context) error {
 	}
 	return nil
 }
+
+// SetAICapGate hangs the team's monthly AI cap on the worker (teams-guard lane 3): gate is
+// aiprov.Ledger.CheckCap — non-nil when the team in ctx is at its cap (aiprov.ErrSpendCapReached) or
+// its month cannot be read (aiprov.ErrSpendUnrecorded, fail closed). Asked in the pre-flight of a
+// fresh run, before any attempt row; every paid call is gated again at its own row (beginCall). A
+// bought job being collected is never stopped. nil = no gate. Call before Start.
+func (w *Worker) SetAICapGate(gate func(ctx context.Context) error) { w.aiCapGate = gate }
+
+func (w *Worker) aiCapCheck(ctx context.Context) error {
+	if w.aiCapGate == nil {
+		return nil
+	}
+	return w.aiCapGate(ctx)
+}

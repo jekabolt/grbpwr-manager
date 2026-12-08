@@ -109,7 +109,10 @@ func (p falThreedProvider) execute(ctx context.Context, job Job, opts threedOpti
 	}
 	// THE SUBMIT IS THE PAYMENT, SO IT OPENS THE LEDGER ROW (B-07): `accepted` with the locator on
 	// success, the collect that delivers prices THIS row; ErrSubmitUnconfirmed is `unknown`.
-	h := job.beginCall(ctx, entity.AIProviderFal, model, 1)
+	h, err := job.beginCall(ctx, entity.AIProviderFal, model, 1)
+	if err != nil {
+		return nil, err // refused before the wire: the team's AI cap (aiprov.Ledger.Open)
+	}
 	id, err := p.c.Submit(ctx, req)
 	if err != nil {
 		job.finishCall(ctx, h, falSubmitEnd(err, decimal.NullDecimal{}))

@@ -42,11 +42,16 @@ const (
 // · accepted · unknown); a row still `dispatching` fifteen minutes later belongs to a process that
 // died holding it, and Sweep calls it `unknown` — money may have moved, nobody can say how much.
 //
-// ⚠ THE LEDGER NEVER STOPS PRODUCTION. Every method swallows its store errors: a failed Begin logs
-// ERROR with every field of the row and hands back a handle with ID 0 — the paid call proceeds, the
-// row is lost, and the log line is its only record; a failed Finish logs ERROR with every field of
-// the outcome. The ledger is an observer of spend, never a gate on it: refusing a generation
-// because a bookkeeping INSERT failed would turn a missing line into a missing picture.
+// ⚠ FOR AN UNCAPPED TEAM THE LEDGER NEVER STOPS PRODUCTION. Every method swallows its store errors: a
+// failed Begin logs ERROR with every field of the row and hands back a handle with ID 0 — the paid
+// call proceeds, the row is lost, and the log line is its only record; a failed Finish logs ERROR with
+// every field of the outcome. For such a team (the owner's) the ledger is an observer of spend, never
+// a gate on it: refusing a generation because a bookkeeping INSERT failed would turn a missing line
+// into a missing picture.
+//
+// ⚠ A CAPPED TEAM IS THE OPPOSITE (teams-guard lane 3, spendcap.go): its calls go through Open, which
+// refuses when the month is at the cap AND when the cap, the month or the row cannot be read or
+// written — the row is the permission, and a call the cap cannot see is not made.
 //
 // ⚠ AND IT IS NOT THE MONEY TRUTH OF A DESIGN RUN. design_run_attempt.price and price_actual stay
 // exactly what they were (Worker.recordAttempt → FinishAttempt); nothing here reads or writes them.
@@ -62,6 +67,8 @@ type Ledger struct {
 	// store against milliseconds instead of seconds.
 	beginTimeout time.Duration
 	writeTimeout time.Duration
+	// spendCap is the team's monthly cap (SetSpendCap, spendcap.go); nil = no gate.
+	spendCap SpendCapFunc
 }
 
 // NewLedger builds the writer. tz may be nil (the default zone); store may be nil, and then every
@@ -125,6 +132,11 @@ func (l *Ledger) Begin(ctx context.Context, s entity.AICallStart) *CallHandle {
 	if l.off() {
 		return nil
 	}
+	return l.begin(ctx, l.prepare(ctx, s))
+}
+
+// prepare fills what Begin fills: OccurredAt, DayLocal, CallNo, a blank Actor.
+func (l *Ledger) prepare(ctx context.Context, s entity.AICallStart) entity.AICallStart {
 	if s.OccurredAt.IsZero() {
 		s.OccurredAt = l.now().UTC()
 	}
@@ -139,6 +151,11 @@ func (l *Ledger) Begin(ctx context.Context, s entity.AICallStart) *CallHandle {
 			"'"+ActorUnknown+"' — the path that made it forgot to name who asked", startAttrs(s)...)
 		s.Actor = ActorUnknown
 	}
+	return s
+}
+
+// begin is Begin's INSERT, fail-open, on a prepared start.
+func (l *Ledger) begin(ctx context.Context, s entity.AICallStart) *CallHandle {
 	h := &CallHandle{Start: s}
 	wctx, cancel := writeContext(ctx, l.beginTimeout)
 	id, err := l.store.BeginCall(wctx, s)

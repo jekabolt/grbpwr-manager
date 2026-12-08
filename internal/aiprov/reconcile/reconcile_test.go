@@ -701,8 +701,12 @@ func TestAPanickingTickIsAFailedTick(t *testing.T) {
 	require.True(t, w.LastSuccess().IsZero())
 	require.Contains(t, w.LastError(), "panicked")
 	require.Contains(t, logs.String(), "panic recovered")
-	requireNoKeyMaterial(t, logs.String())
+	// The recovered panic logs a goroutine stack: its addresses and offsets are random hex and can
+	// hold a fake key's last four digits; the stack carries no strings, so it is left out of the check.
+	requireNoKeyMaterial(t, logStack.ReplaceAllString(logs.String(), `stack=""`))
 }
+
+var logStack = regexp.MustCompile(`stack="(?:[^"\\]|\\.)*"`)
 
 // panickingStore is a CostStore whose write panics (a bug in the store or the driver, not an error).
 type panickingStore struct{}

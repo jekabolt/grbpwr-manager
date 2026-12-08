@@ -25,10 +25,13 @@ import (
 // TRANSLATE FIELDS (teams lane V2) — the backend twin of the admin client's Vercel /api/translate
 // (api/_openrouter.js): same body, same prompt, same model settings, but through the AI router, so the
 // key is the panel's, the call is a ledger row (ai_usage_event) of the CALLER'S team and the team's
-// AI spend shows it. Purpose chat.email_translate: the translation route that already exists in every
-// team schema (0373), so no migration; a purpose of its own would need a seed row.
+// AI spend shows it. Purpose chat.email_translate for shop copy (the translation route of every team
+// schema, 0373); a tech pack (TRANSLATE_CONTEXT_TECHPACK) spends under chat.techpack_translate, its own
+// purpose (teams-guard lane 3, route seeded by 0496 from the email translation's), so its spend is
+// labelled as tech-pack translation and never as email translation.
 const (
-	translateFieldsPurpose = entity.AIPurposeEmailTranslate
+	translateFieldsPurpose         = entity.AIPurposeEmailTranslate
+	translateFieldsTechPackPurpose = entity.AIPurposeTechPackTranslate
 
 	// Bounds of one press. The product/hero/archive editors send a handful of short fields into the
 	// other five or six languages; these caps refuse an abuse before the paid call, not a real form.
@@ -62,6 +65,14 @@ type translateFieldsIn struct {
 	maxLength  map[string]int // field → cap (>0 only)
 	totalRunes int
 	techpack   bool // TRANSLATE_CONTEXT_TECHPACK: factory vocabulary, not shop copy
+}
+
+// translateFieldsPurposeOf is the purpose a press spends under: a tech pack's own, else shop copy's.
+func translateFieldsPurposeOf(c pb_admin.TranslateContext) string {
+	if c == pb_admin.TranslateContext_TRANSLATE_CONTEXT_TECHPACK {
+		return translateFieldsTechPackPurpose
+	}
+	return translateFieldsPurpose
 }
 
 func validateTranslateFields(req *pb_admin.TranslateFieldsRequest) (*translateFieldsIn, error) {
@@ -251,7 +262,7 @@ func parseTranslateFields(content string, in *translateFieldsIn) (map[string]*pb
 // (the same ones EnhanceText draws on: one budget for every ✦ press of a person), then the call.
 // Only sizes, codes, timing and the model are logged — never the text.
 func (s *Server) TranslateFields(ctx context.Context, req *pb_admin.TranslateFieldsRequest) (*pb_admin.TranslateFieldsResponse, error) {
-	const purpose = translateFieldsPurpose
+	purpose := translateFieldsPurposeOf(req.GetContext())
 	admin := strings.TrimSpace(authsrv.GetAdminUsername(ctx))
 	if admin == "" {
 		return nil, status.Error(codes.Unauthenticated, "this session has no account name — sign in again")

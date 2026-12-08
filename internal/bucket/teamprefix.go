@@ -39,6 +39,29 @@ func (b *Bucket) refuseForeignKey(ctx context.Context, key string) error {
 	return fmt.Errorf("%w: team %d, key %s", ErrNotTeamObject, team, key)
 }
 
+// refuseWriteOutsideTeam is the write side's last check (put and presignPut, the package's only two
+// writes): in teams mode a team other than #1 writes only under its own {base}/t/{file_key}/. Every
+// key builder already adds the prefix (constructFullPath, teamObjectRoot); this refuses a future one
+// that forgets it, instead of landing the file in team #1's space. Team #1, no team in ctx (the key
+// builders refuse that one themselves) and mode off: no check.
+func (b *Bucket) refuseWriteOutsideTeam(ctx context.Context, key string) error {
+	if b.Config == nil || !b.Config.TeamsMode {
+		return nil
+	}
+	t, ok := tenant.From(ctx)
+	if !ok || t.ID == tenant.TeamOneID {
+		return nil
+	}
+	root, err := b.Config.teamObjectRoot(ctx)
+	if err != nil {
+		return err
+	}
+	if strings.HasPrefix(strings.TrimLeft(key, "/"), root) {
+		return nil
+	}
+	return fmt.Errorf("%w: team %d writes outside its folder: %s", ErrNotTeamObject, t.ID, key)
+}
+
 // teamKeyParts are the key segments between the base folder and the object's own folder for the team
 // in ctx: nil for team #1 and teams mode off; [t, file_key] for another team.
 func (c *Config) teamKeyParts(ctx context.Context) ([]string, error) {

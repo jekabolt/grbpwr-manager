@@ -54,6 +54,21 @@ func TestPasswordResetHookKillsOldCredentials(t *testing.T) {
 	requireLegacyOK(t, srv, tok, "legacy token of the new generation")
 }
 
+func TestFullSignOutHookKillsOldCredentials(t *testing.T) {
+	srv, _, e, creds := passwordServer(t)
+	old := issueOld(t, srv)
+	u := creds.users["u"]
+	c := creds.change(u, u.hash)
+	srv.platformHooks().CredentialsRevoked(context.Background(), "u", c.SIDs)
+
+	live, err := e.SessionActive(context.Background(), "live")
+	require.NoError(t, err)
+	require.False(t, live, "signed-out platform session still cached")
+	_, err = callAdmin(srv, readMethod, old.team, acmeOrigin)
+	require.Equal(t, codes.Unauthenticated, status.Code(err), "old team token")
+	requireLegacyRefused(t, srv, old.legacy, "old legacy token after account sign-out")
+}
+
 // The edge's lookup failing refuses a legacy token (fails closed), never lets it through.
 func TestLegacyCredGenLookupFailsClosed(t *testing.T) {
 	srv := newEdgeServer(t, &failingCredGen{fakeEdge: newEdge()})

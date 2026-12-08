@@ -29,8 +29,10 @@ var ErrTeamOne = errors.New("platformstore: team #1 is never wiped")
 // ErrWipeNotReady: FinishTeamWipe was called before the files and the database were done.
 var ErrWipeNotReady = errors.New("platformstore: team wipe steps not done")
 
-// WipeSlugHold is how long the address of a wiped team stays held (owner, 20.11: 90 days, as a
-// renamed address): a team_slug_history row for it redirecting until finalize + WipeSlugHold.
+// WipeSlugHold is how long the address of a wiped team keeps its redirect window: a
+// team_slug_history row redirecting until finalize + WipeSlugHold. The row itself holds the address
+// for good (teams-guard, 06.12: a departed team's address is never taken again unless an operator
+// deletes the row), so the window only bounds the redirect.
 const WipeSlugHold = SlugRedirect
 
 // wipeErrMax is the width of team_wipe.last_error.

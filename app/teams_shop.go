@@ -72,9 +72,14 @@ func (a *App) wireShops(ctx context.Context, b *tenantbind.Binder, adminS *admin
 		origins.Invalidate()
 	}
 	a.hs.SetShopOrigins(origins.Allowed)
-	a.hs.SetShopInvalidator(invalidate)
+	// The console's shop changes (operator close/reopen, team features) also redraw the storefront's
+	// profile, or a page cached while closed would keep saying closed for up to its TTL.
+	a.hs.SetShopInvalidator(func(teamID int64) {
+		invalidate(teamID)
+		adminS.ShopProfileChanged(teamID)
+	})
 
-	re := &shop.Revalidator{Base: a.re, Target: svc.RevalidateTarget, StorefrontID: sf}
+	re := &shop.Revalidator{Base: a.re, Target: svc.RevalidateTarget, Host: svc.PrimaryHost, StorefrontID: sf}
 	// Without SHOP_REVALIDATE_MASTER no shop is revalidated at its address, so the storefront team
 	// revalidates only the old route (Base) even with a main address.
 	if hr, ok := a.re.(shop.HostRevalidator); ok && strings.TrimSpace(a.c.Revalidation.ShopMaster) != "" {
@@ -104,7 +109,10 @@ func (a *App) wireShops(ctx context.Context, b *tenantbind.Binder, adminS *admin
 	// is gone on a no-shop installation.
 	pay := a.newShopPay(ctx, b, adminS, frontendS != nil) // X18-L3, teams_shop_pay.go
 	adminS.SetShops(admin.ShopWiring{Domains: domains, Invalidate: invalidate, Revalidator: re,
-		Reserved:        append(append(own, "grbpwr.com", "lekalo.studio"), shop.RegistrableDomains(own...)...),
+		// Exact hosts only: the shop screen derives their registrable domains itself, so team #1 can
+		// still attach under grbpwr.com while admin.grbpwr.com stays refused.
+		Reserved:        append(own, "lekalo.studio"),
+		TeamOne:         []string{"grbpwr.com"},
 		Payments:        shopPayments(pay),
 		NoPrimary:       adminHosts,
 		StorefrontHosts: legacy})

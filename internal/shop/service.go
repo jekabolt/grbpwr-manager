@@ -139,8 +139,11 @@ func (s *Service) Profile(ctx context.Context, t tenant.Team, open bool) (Profil
 	if s.LogoURL != nil {
 		p.LogoURL = s.LogoURL(ctx, t.ID, t.Slug)
 	}
-	if s.storefront(t.ID) {
+	// The grbpwr pack is team #1's own code: it draws grbpwr with or without a storefront team.
+	if t.ID == tenant.TeamOneID || s.storefront(t.ID) {
 		p.Pack = StorefrontPack
+	}
+	if s.storefront(t.ID) {
 		if s.StorefrontStripe != nil {
 			p.StripePublishableKey, p.StripeMode = s.StorefrontStripe(ctx)
 			if p.StripePublishableKey == "" {

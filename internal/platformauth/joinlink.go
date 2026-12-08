@@ -121,9 +121,9 @@ func (s *Service) ConfirmJoinCode(ctx context.Context, req *auth.ConfirmJoinCode
 	if err := s.usable(); err != nil {
 		return nil, err
 	}
-	email, code, err := s.codeInput(ctx, req.GetEmail(), req.GetCode())
-	if err != nil {
-		return nil, err
+	email, code, ierr := s.codeInput(ctx, req.GetEmail(), req.GetCode())
+	if ierr != nil {
+		return nil, ierr
 	}
 	team, ok := tenant.From(ctx)
 	if !ok || team.ID <= 0 {
@@ -131,7 +131,7 @@ func (s *Service) ConfirmJoinCode(ctx context.Context, req *auth.ConfirmJoinCode
 	}
 	now := s.now()
 	res, err := s.d.Store.ConfirmJoinCode(ctx, platformstore.ConfirmJoinParams{
-		Attempt: s.attempt(PurposeVerifyJoin, email, code, now), TeamID: team.ID,
+		Attempt: s.codeAttempt(ctx, PurposeVerifyJoin, attemptAccount(req.GetEmail(), email), email, code, now), TeamID: team.ID,
 		PasswordMatches: s.passwordMatcher(req.GetPassword()),
 		IP:              middleware.GetClientIP(ctx), Now: now, RequestLink: s.joinRequestLink(team.Slug),
 		Stage: s.stageLinkJoin, Enable: s.enableLinkJoin,

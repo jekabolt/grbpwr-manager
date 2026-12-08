@@ -102,7 +102,11 @@ func newSignBucket(t *testing.T, mutate func(*Config)) *Bucket {
 	if mutate != nil {
 		mutate(c)
 	}
-	return &Bucket{Client: cli, Config: c}
+	b := &Bucket{Client: cli, Config: c}
+	b.UseTeamLookup(func(_ context.Context, id int64) (tenant.Team, error) {
+		return tenant.Team{ID: id, Status: tenant.StatusActive}, nil
+	})
+	return b
 }
 
 func teamFileURL(fk, name string) string {

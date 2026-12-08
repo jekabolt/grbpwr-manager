@@ -5,17 +5,20 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
+const tokenTeamReadTimeout = 2 * time.Second
+
 // TokenTeams verifies a public link token (/api/p|pv|rp|f/{token}) and returns the team it carries
 // signed: team #1 for a v1 token. ok=false = not a valid token. patterntoken.Minter.TokenTeam.
 type TokenTeams func(token string) (teamID int64, ok bool)
 
-// errTokenGone: the token's team cannot serve links (unknown, deleted, not yet live). The edge
+// errTokenGone: the token's team cannot serve links (unknown, deleted, paused, not yet live). The edge
 // answers the same bare 404 as a bad or revoked token, so a signed-out probe learns nothing.
 var errTokenGone = errors.New("tenantbind: token team gone")
 
@@ -48,8 +51,9 @@ func tokenOfPath(path string) string {
 // token re-labelled to another team does not verify and stays on team #1, where the handler's own
 // check (token team == bound team) answers 404. A v1 token is team #1, forever.
 //
-// A team that is active or suspended (paused = read-only) serves its links; deleted, pending,
-// review or provisioning do not — the same 404, whether the team exists or not. A team whose
+// Only an active team serves its links; suspended (paused), deleted, pending, review or
+// provisioning do not — the same 404, whether the team exists or not (teams-guard, 06.12: a paused
+// team's shared links stop with it; its members still read inside the workspace). A team whose
 // database is behind the binary answers 503 like every other call of that team (only a holder of a
 // validly signed link of that team can see it).
 func (b *Binder) bindToken(ctx context.Context, path string) (context.Context, error) {
@@ -63,14 +67,22 @@ func (b *Binder) bindToken(ctx context.Context, path string) (context.Context, e
 	if !ok || teamID == tenant.TeamOneID {
 		return tenant.With(ctx, b.teamOne), nil
 	}
-	t, err := b.TeamByID(ctx, teamID)
+	b.mu.RLock()
+	plane := b.plane
+	b.mu.RUnlock()
+	if plane == nil {
+		return nil, status.Error(codes.Unavailable, "team lookup unavailable")
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, tokenTeamReadTimeout)
+	defer cancel()
+	t, err := plane.TeamByIDUncached(lookupCtx, teamID)
 	if err != nil {
 		if errors.Is(err, tenant.ErrNotFound) {
 			return nil, errTokenGone
 		}
 		return nil, status.Error(codes.Unavailable, "team lookup unavailable")
 	}
-	if t.Status != tenant.StatusActive && t.Status != tenant.StatusSuspended {
+	if t.Status != tenant.StatusActive {
 		return nil, errTokenGone
 	}
 	if b.SchemaBehind(t) {

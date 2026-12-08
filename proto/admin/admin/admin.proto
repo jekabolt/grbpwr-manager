@@ -16441,6 +16441,8 @@ enum LibrarySort {
   LIBRARY_SORT_OLD = 2;
   LIBRARY_SORT_NAME = 3;
   LIBRARY_SORT_SIZE = 4;
+  // By colour mark in the palette order (red … grey), unmarked rows last; newest first inside one colour.
+  LIBRARY_SORT_COLOR = 5;
 }
 
 // LibraryItemRef is the row key of the unified list: media id 7 and file id 7 are different rows.

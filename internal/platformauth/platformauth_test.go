@@ -4,7 +4,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/auth/pwhash"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
@@ -124,35 +123,6 @@ func TestTokens(t *testing.T) {
 	}
 }
 
-func TestCodeStateCaps(t *testing.T) {
-	t0 := time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)
-	var c CodeState
-	for i := 1; i < MaxUserCodeFailures; i++ {
-		c = c.AfterFailure(t0.Add(time.Duration(i) * time.Minute))
-		if c.Locked(t0.Add(time.Duration(i) * time.Minute)) {
-			t.Fatalf("locked after %d failures", i)
-		}
-	}
-	tenth := t0.Add(2 * time.Hour)
-	c = c.AfterFailure(tenth)
-	if c.Failures != MaxUserCodeFailures || !c.Locked(tenth) {
-		t.Fatalf("not locked after the 10th failure: %+v", c)
-	}
-	// Locked until the window from the first failure ends.
-	end := t0.Add(time.Minute).Add(CodeFailureWindow)
-	if !c.Locked(end.Add(-time.Second)) || c.Locked(end) {
-		t.Fatalf("lock ends at %v, want %v", *c.LockedUntil, end)
-	}
-	// A failure after the window starts a new count.
-	c = c.AfterFailure(end.Add(time.Hour))
-	if c.Failures != 1 || c.Locked(end.Add(time.Hour)) {
-		t.Fatalf("window did not roll: %+v", c)
-	}
-	if RowCodeDead(MaxRowCodeAttempts-1) || !RowCodeDead(MaxRowCodeAttempts) {
-		t.Fatal("RowCodeDead")
-	}
-}
-
 func TestValidation(t *testing.T) {
 	for _, tc := range []struct {
 		in, want string
@@ -185,6 +155,11 @@ func TestValidation(t *testing.T) {
 	}
 	if _, err := CleanTeamName("   "); err == nil {
 		t.Fatal("empty team name accepted")
+	}
+	for _, r := range []rune{'\u200b', '\u200f', '\u202a', '\u202e', '\u2066', '\u2069', '\ufeff', '\x00'} {
+		if _, err := CleanTeamName("Team" + string(r) + "Name"); err == nil {
+			t.Errorf("team name accepted invisible/control %U", r)
+		}
 	}
 	if CheckHandle("anna.k") != nil || CheckHandle("A") == nil || CheckHandle("-anna") == nil {
 		t.Fatal("CheckHandle")

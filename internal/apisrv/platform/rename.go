@@ -3,16 +3,13 @@ package platform
 import (
 	"context"
 	"strings"
-	"unicode/utf8"
 
+	"github.com/jekabolt/grbpwr-manager/internal/platformauth"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	pb_admin "github.com/jekabolt/grbpwr-manager/proto/gen/admin"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
-
-// maxTeamName is the longest team name, in runes (team.name VARCHAR(120)).
-const maxTeamName = 120
 
 // RenameTeam changes a team's address and / or name. A new address must be valid, not reserved and
 // never used before (live or retired); the old one redirects for 90 days and is never reused.
@@ -28,6 +25,12 @@ func (s *Server) RenameTeam(ctx context.Context, req *pb_admin.RenameTeamRequest
 	}
 	newSlug := strings.ToLower(strings.TrimSpace(req.GetNewSlug()))
 	newName := strings.TrimSpace(req.GetNewName())
+	if newName != "" {
+		newName, err = platformauth.CleanTeamName(newName)
+		if err != nil {
+			return nil, status.Error(codes.InvalidArgument, "bad_name")
+		}
+	}
 	if newSlug == t.Slug {
 		newSlug = ""
 	}
@@ -51,9 +54,6 @@ func (s *Server) RenameTeam(ctx context.Context, req *pb_admin.RenameTeamRequest
 		if err := tenant.ValidSlug(newSlug); err != nil {
 			return nil, status.Error(codes.InvalidArgument, "bad_slug")
 		}
-	}
-	if newName != "" && utf8.RuneCountInString(newName) > maxTeamName {
-		return nil, status.Error(codes.InvalidArgument, "bad_name")
 	}
 	if t.Status == string(tenant.StatusReview) {
 		return nil, status.Error(codes.FailedPrecondition, "wrong_status")

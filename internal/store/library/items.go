@@ -20,12 +20,19 @@ const (
 	mediaSizeSQL     = "COALESCE(m.lib_size_bytes, 0)"
 	fileSortNameSQL  = "CAST(COALESCE(lf.file_name, '') AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci"
 	fileSizeSQL      = "COALESCE(lf.size_bytes, 0)"
+	// The colour mark as its place in the palette (isFolderColor's order): 1 = red … 7 = grey, 0 = none.
+	mediaColorRankSQL = "FIELD(COALESCE(m.lib_color, ''), 'red', 'orange', 'yellow', 'green', 'blue', 'purple', 'grey')"
+	fileColorRankSQL  = "FIELD(COALESCE(lf.color, ''), 'red', 'orange', 'yellow', 'green', 'blue', 'purple', 'grey')"
 )
 
-// sortKeys answers the ORDER BY of one branch (alias a, its name and size expressions; src is a
+// sortKeys answers the ORDER BY of one branch (alias a, its name, size and colour-rank expressions; src is a
 // constant there) and of the merged list u. The keys are total: ties end on src, then id.
-func sortKeys(sort entity.LibrarySort, a, name, size string) (inner, outer string) {
+func sortKeys(sort entity.LibrarySort, a, name, size, colorRank string) (inner, outer string) {
 	switch sort {
+	case entity.LibrarySortColor:
+		// Marked rows first in the palette order, unmarked last; newest first inside one colour.
+		return "(" + colorRank + " = 0) ASC, " + colorRank + " ASC, " + a + ".created_at DESC, " + a + ".id DESC",
+			"(u.color_rank = 0) ASC, u.color_rank ASC, u.created_at DESC, u.src ASC, u.id DESC"
 	case entity.LibrarySortOld:
 		return a + ".created_at ASC, " + a + ".id ASC",
 			"u.created_at ASC, u.src ASC, u.id ASC"
@@ -67,20 +74,20 @@ func (s *Store) ListItems(ctx context.Context, b entity.LibraryBranches, f entit
 	var outer string
 	branches := make([]string, 0, 2)
 	if q.media {
-		inner, o := sortKeys(sort, "m", mediaSortNameSQL, mediaSizeSQL)
+		inner, o := sortKeys(sort, "m", mediaSortNameSQL, mediaSizeSQL, mediaColorRankSQL)
 		outer = o
 		branches = append(branches, fmt.Sprintf(
-			"SELECT 1 AS src, m.id AS id, m.created_at AS created_at, %s AS sort_name, %s AS size_bytes"+
+			"SELECT 1 AS src, m.id AS id, m.created_at AS created_at, %s AS sort_name, %s AS size_bytes, %s AS color_rank"+
 				" FROM %s WHERE %s ORDER BY %s LIMIT :lib_window",
-			mediaSortNameSQL, mediaSizeSQL, q.mediaFrom, q.mediaWhere, inner))
+			mediaSortNameSQL, mediaSizeSQL, mediaColorRankSQL, q.mediaFrom, q.mediaWhere, inner))
 	}
 	if q.files {
-		inner, o := sortKeys(sort, "lf", fileSortNameSQL, fileSizeSQL)
+		inner, o := sortKeys(sort, "lf", fileSortNameSQL, fileSizeSQL, fileColorRankSQL)
 		outer = o
 		branches = append(branches, fmt.Sprintf(
-			"SELECT 2 AS src, lf.id AS id, lf.created_at AS created_at, %s AS sort_name, %s AS size_bytes"+
+			"SELECT 2 AS src, lf.id AS id, lf.created_at AS created_at, %s AS sort_name, %s AS size_bytes, %s AS color_rank"+
 				" FROM library_file lf WHERE %s ORDER BY %s LIMIT :lib_window",
-			fileSortNameSQL, fileSizeSQL, q.fileWhere, inner))
+			fileSortNameSQL, fileSizeSQL, fileColorRankSQL, q.fileWhere, inner))
 	}
 	union := branches[0]
 	if len(branches) > 1 {

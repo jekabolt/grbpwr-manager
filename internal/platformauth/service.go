@@ -46,6 +46,9 @@ type Hooks struct {
 	// The edge drops them and the handle's cached «not before» so old platform sessions, team
 	// tokens and legacy team #1 tokens fail on their next call.
 	PasswordChanged func(ctx context.Context, handle string, sids []string)
+	// CredentialsRevoked runs after a full-account sign-out advanced credential_gen and revoked
+	// every session. It drops both session and legacy-token generation caches on this instance.
+	CredentialsRevoked func(ctx context.Context, handle string, sids []string)
 	// SessionsRevoked runs after a transaction revoked these sessions without a password change (a
 	// root sign-out with its children, a provider claim of a pending account): the edge drops them
 	// from its cache. nil = the edge's TTL bounds a stale entry.
@@ -94,7 +97,7 @@ type Service struct {
 
 	options SignInOptions
 
-	codeIP, signUpIP, signInIP, signInLogin, slugIP, resetIP *ratelimit.Limiter
+	codeIP, signUpIP, signInIP, signInLogin, slugIP, resetIP, resetRequestIP *ratelimit.Limiter
 	// joinIP: join-link sign-ups and JoinTeam per IP (MaxJoinsPerIPHr), apart from signUpIP.
 	joinIP *ratelimit.Limiter
 	// restoreIP: restore letters and link restores per IP; accountDelete: delete tries per account.
@@ -144,20 +147,21 @@ func New(d Deps) (*Service, error) {
 		d.TermsVersion = DefaultTermsVersion
 	}
 	s := &Service{
-		d:           d,
-		base:        strings.ToLower(strings.Trim(strings.TrimSpace(d.Config.BaseDomain), "./")),
-		pepper:      d.Config.TokenPepper,
-		codeIP:      ratelimit.NewLimiter(time.Hour, MaxCodeTriesPerIPHr),
-		signUpIP:    ratelimit.NewLimiter(time.Hour, MaxSignUpsPerIPHr),
-		joinIP:      ratelimit.NewLimiter(time.Hour, MaxJoinsPerIPHr),
-		signInIP:    ratelimit.NewLimiter(time.Minute, 10),
-		signInLogin: ratelimit.NewLimiter(time.Minute, 5),
-		slugIP:      ratelimit.NewLimiter(time.Minute, 60),
-		resetIP:     ratelimit.NewLimiter(time.Minute, 10),
-		restoreIP:   ratelimit.NewLimiter(time.Minute, 10),
-		createTeam:  ratelimit.NewLimiter(time.Hour, MaxCreateTeamsPerHr),
-		logoSet:     ratelimit.NewLimiter(time.Hour, MaxLogoSetsPerHr),
-		logoSlots:   make(chan struct{}, MaxLogoDecodes),
+		d:              d,
+		base:           strings.ToLower(strings.Trim(strings.TrimSpace(d.Config.BaseDomain), "./")),
+		pepper:         d.Config.TokenPepper,
+		codeIP:         ratelimit.NewLimiter(time.Hour, MaxCodeTriesPerIPHr),
+		signUpIP:       ratelimit.NewLimiter(time.Hour, MaxSignUpsPerIPHr),
+		joinIP:         ratelimit.NewLimiter(time.Hour, MaxJoinsPerIPHr),
+		signInIP:       ratelimit.NewLimiter(time.Minute, 10),
+		signInLogin:    ratelimit.NewLimiter(time.Minute, 5),
+		slugIP:         ratelimit.NewLimiter(time.Minute, 60),
+		resetIP:        ratelimit.NewLimiter(time.Minute, 10),
+		resetRequestIP: ratelimit.NewLimiter(time.Minute, MaxResetRequestsPerIPMin),
+		restoreIP:      ratelimit.NewLimiter(time.Minute, 10),
+		createTeam:     ratelimit.NewLimiter(time.Hour, MaxCreateTeamsPerHr),
+		logoSet:        ratelimit.NewLimiter(time.Hour, MaxLogoSetsPerHr),
+		logoSlots:      make(chan struct{}, MaxLogoDecodes),
 
 		accountDelete: ratelimit.NewLimiter(time.Hour, MaxAccountDeletesPerHr),
 
@@ -198,7 +202,7 @@ func (s *Service) Ready() error { return s.ready }
 
 // Close stops the limiters' cleanup goroutines.
 func (s *Service) Close() {
-	for _, l := range []*ratelimit.Limiter{s.codeIP, s.signUpIP, s.joinIP, s.signInIP, s.signInLogin, s.slugIP, s.resetIP, s.createTeam, s.logoSet,
+	for _, l := range []*ratelimit.Limiter{s.codeIP, s.signUpIP, s.joinIP, s.signInIP, s.signInLogin, s.slugIP, s.resetIP, s.resetRequestIP, s.createTeam, s.logoSet,
 		s.profileRead, s.profileWrite, s.avatarSet, s.sessionRead, s.sessionWrite, s.passwordChange, s.googleLink,
 		s.restoreIP, s.accountDelete} {
 		l.Stop()
@@ -281,22 +285,14 @@ func (s *Service) letter(purpose, email string, ttl time.Duration, now time.Time
 // attempt is the code path's check for (email, code) against letters of purpose.
 func (s *Service) attempt(purpose, email, code string, now time.Time) platformstore.CodeAttempt {
 	return platformstore.CodeAttempt{
-		Email:          email,
-		Now:            now,
-		MaxRowAttempts: MaxRowCodeAttempts,
+		Email: email,
+		Now:   now,
 		Match: func(userID int64, stored string) bool {
 			if userID == 0 || stored == "" {
 				_ = CodeHash(s.pepper, purpose, 0, code)
 				return false
 			}
 			return CodeMatches(s.pepper, purpose, userID, code, stored)
-		},
-		Fail: func(c platformstore.CodeCounters) platformstore.CodeCounters {
-			n := CodeState{Failures: c.Failures, Since: c.Since, LockedUntil: c.LockedUntil}.AfterFailure(now)
-			return platformstore.CodeCounters{Failures: n.Failures, Since: n.Since, LockedUntil: n.LockedUntil}
-		},
-		Locked: func(c platformstore.CodeCounters) bool {
-			return CodeState{Failures: c.Failures, Since: c.Since, LockedUntil: c.LockedUntil}.Locked(now)
 		},
 	}
 }
@@ -308,16 +304,40 @@ func (s *Service) codeInput(ctx context.Context, rawEmail, rawCode string) (emai
 		_ = CodeHash(s.pepper, "", 0, rawCode)
 		return "", "", errCode()
 	}
-	email, err = NormalizeEmail(rawEmail)
-	if err != nil {
-		_ = CodeHash(s.pepper, "", 0, rawCode)
-		return "", "", errCode()
-	}
+	email, _ = NormalizeEmail(rawEmail)
 	code, ok := NormalizeCode(rawCode)
 	if !ok {
 		code = "x" // never matches a six-digit code's hash
 	}
 	return email, code, nil
+}
+
+func passwordAttemptPolicy() platformstore.AuthAttemptPolicy {
+	return platformstore.AuthAttemptPolicy{Window: PasswordFailureWindow, MaxFailures: MaxPasswordFailures, BlockFor: PasswordFailureWindow}
+}
+
+func codeAttemptPolicy() platformstore.AuthAttemptPolicy {
+	return platformstore.AuthAttemptPolicy{Window: CodeFailureWindow, MaxFailures: MaxUserCodeFailures, BlockFor: CodeFailureWindow}
+}
+
+func (s *Service) codeAttempt(ctx context.Context, purpose, account, email, code string, now time.Time) platformstore.CodeAttempt {
+	a := s.attempt(purpose, email, code, now)
+	a.AttemptKey = AuthAttemptKey("code:"+purpose, account, middleware.GetClientIP(ctx))
+	a.Policy = codeAttemptPolicy()
+	return a
+}
+
+func attemptAccount(raw, normalized string) string {
+	if normalized != "" {
+		return normalized
+	}
+	return strings.ToLower(strings.TrimSpace(raw))
+}
+
+func (s *Service) reservePasswordAttempt(ctx context.Context, account string) (string, bool, error) {
+	key := AuthAttemptKey("password", account, middleware.GetClientIP(ctx))
+	allowed, err := s.d.Store.ReserveAuthAttempt(ctx, key, s.now(), passwordAttemptPolicy())
+	return key, allowed, err
 }
 
 // handoffToken is a fresh hand-off for a team, valid ttl.
@@ -519,7 +539,8 @@ func (s *Service) VerifyEmail(ctx context.Context, req *auth.VerifyEmailRequest)
 		if ierr != nil {
 			return nil, ierr
 		}
-		res, err = s.d.Store.VerifyByCode(ctx, s.attempt(PurposeVerify, email, c, now), nt, sid, s.review())
+		res, err = s.d.Store.VerifyByCode(ctx,
+			s.codeAttempt(ctx, PurposeVerify, attemptAccount(req.GetEmail(), email), email, c, now), nt, sid, s.review())
 	}
 	if errors.Is(err, platformstore.ErrTokenInvalid) {
 		return nil, errCode()
@@ -573,43 +594,52 @@ func (s *Service) SignIn(ctx context.Context, req *auth.SignInRequest) (*auth.Si
 	if target == auth.SignInTarget_SIGN_IN_TARGET_UNKNOWN {
 		return nil, errBad("target is required")
 	}
-	// "@name" is a handle or an @username typed with its at sign; an email never starts with one.
-	login := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(req.GetLogin())), "@")
-	if !s.signInIP.Allow(middleware.GetClientIP(ctx)) || (login != "" && !s.signInLogin.Allow(login)) {
+	if !s.signInIP.Allow(middleware.GetClientIP(ctx)) {
 		return nil, errBusy()
 	}
-	if len(req.GetPassword()) > MaxPasswordLen || login == "" {
+	// "@name" is a handle or an @username typed with its at sign; an email never starts with one.
+	login := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(req.GetLogin())), "@")
+	attemptKey, allowed, err := s.reservePasswordAttempt(ctx, login)
+	if err != nil {
+		s.log(ctx, "sign-in attempt reservation", err)
+		return nil, errInternal()
+	}
+	if !allowed {
+		return nil, errBusy()
+	}
+	fail := func() (*auth.SignInResponse, error) {
 		return nil, errAuth()
 	}
-	var (
-		u   platformstore.User
-		err error
-	)
+	if len(req.GetPassword()) > MaxPasswordLen || login == "" {
+		password := req.GetPassword()
+		if len(password) > MaxPasswordLen {
+			password = ""
+		}
+		_ = s.passwordOK(password, "")
+		return fail()
+	}
 	if strings.Contains(login, "@") {
 		login, err = NormalizeEmail(login)
 		if err != nil {
 			_ = s.passwordOK(req.GetPassword(), "")
-			return nil, errAuth()
-		}
-		u, err = s.d.Store.UserByEmail(ctx, login)
-	} else {
-		u, err = s.d.Store.UserByHandle(ctx, login)
-		if errors.Is(err, platformstore.ErrUserNotFound) {
-			// The chosen @username signs in as the handle does (owner answer to P0 Q5); handles and
-			// @usernames share one namespace, so the two lookups never name two accounts.
-			u, err = s.d.Store.UserByPublicUsername(ctx, login)
+			return fail()
 		}
 	}
+	u, err := s.d.Store.UserByLogin(ctx, login)
 	if errors.Is(err, platformstore.ErrUserNotFound) {
 		_ = s.passwordOK(req.GetPassword(), "")
-		return nil, errAuth()
+		return fail()
 	}
 	if err != nil {
 		s.log(ctx, "sign-in lookup", err)
 		return nil, errInternal()
 	}
 	if !s.passwordOK(req.GetPassword(), u.PasswordHash) {
-		return nil, errAuth()
+		return fail()
+	}
+	if err := s.d.Store.ClearAuthAttempt(ctx, attemptKey); err != nil {
+		s.log(ctx, "clear sign-in attempts", err)
+		return nil, errInternal()
 	}
 	now := s.now()
 	if u.Status != platformstore.UserActive {
@@ -948,11 +978,9 @@ func (s *Service) ExchangeHandoff(ctx context.Context, req *auth.ExchangeHandoff
 	return &auth.ExchangeHandoffResponse{Token: tok}, nil
 }
 
-// SignOut revokes the session of a platform token. A root token's sign-out also ends every session
-// opened from it (hand-offs into teams) and spends its unused hand-off and sign-in codes; a team
-// token's ends only that team session, or with device (the profile's log out) the whole device: the
-// root session it was handed off from and every session of that chain. Always {}.
-func (s *Service) SignOut(ctx context.Context, token string, device bool) (*auth.SignOutResponse, error) {
+// SignOut revokes every session of the account on every device and advances credential_gen, so old
+// legacy grbpwr tokens (which have no session row) die too. Always {} to an invalid token.
+func (s *Service) SignOut(ctx context.Context, token string, _ bool) (*auth.SignOutResponse, error) {
 	if token == "" {
 		return &auth.SignOutResponse{}, nil
 	}
@@ -960,19 +988,24 @@ func (s *Service) SignOut(ctx context.Context, token string, device bool) (*auth
 	if err != nil || claims.Legacy || claims.SessionID == "" {
 		return &auth.SignOutResponse{}, nil
 	}
-	if device && claims.Audience == jwt.AudTeam && claims.UserID > 0 && s.signOutDevice(ctx, claims.SessionID, claims.UserID, s.now()) {
+	if claims.UserID <= 0 {
 		return &auth.SignOutResponse{}, nil
 	}
-	if claims.Audience == jwt.AudRoot && claims.UserID > 0 {
-		sids, err := s.d.Store.SignOutRoot(ctx, claims.SessionID, claims.UserID, s.now())
-		if err != nil {
-			s.log(ctx, "sign-out", err)
-		}
-		s.revoked(ctx, sids)
-		return &auth.SignOutResponse{}, nil
-	}
-	if err := s.d.Store.RevokeSession(ctx, claims.SessionID, s.now()); err != nil {
+	out, err := s.d.Store.SignOutAccount(ctx, platformstore.AccountSignOut{
+		UserID: claims.UserID, SID: claims.SessionID, TeamID: claims.TeamID,
+		Audience: claims.Audience, Operator: claims.Operator,
+	}, s.now())
+	if err != nil {
 		s.log(ctx, "sign-out", err)
+		return &auth.SignOutResponse{}, nil
+	}
+	if !out.Valid {
+		return &auth.SignOutResponse{}, nil
+	}
+	if s.d.Hooks.CredentialsRevoked != nil {
+		s.d.Hooks.CredentialsRevoked(ctx, out.Handle, out.SIDs)
+	} else {
+		s.revoked(ctx, out.SIDs)
 	}
 	return &auth.SignOutResponse{}, nil
 }
@@ -983,6 +1016,9 @@ func (s *Service) SignOut(ctx context.Context, token string, device bool) (*auth
 func (s *Service) RequestPasswordReset(ctx context.Context, req *auth.RequestPasswordResetRequest) (*auth.RequestPasswordResetResponse, error) {
 	if err := s.usable(); err != nil {
 		return nil, err
+	}
+	if !s.resetRequestIP.Allow(middleware.GetClientIP(ctx)) {
+		return &auth.RequestPasswordResetResponse{}, nil
 	}
 	email, err := NormalizeEmail(req.GetEmail())
 	if err != nil {
@@ -996,6 +1032,14 @@ func (s *Service) RequestPasswordReset(ctx context.Context, req *auth.RequestPas
 			uid = userID
 			return mk(userID, team)
 		})
+	if !sent {
+		// A miss, disabled account or letter cap still pays the token/code generation and HMAC work
+		// of a hit. The result is deliberately discarded and never persisted.
+		_, _, _ = mk(0, nil)
+	}
+	// The public response is identical for a miss and a hit; both also pay one password-hash
+	// validation so the absence of the account is not the cheap branch.
+	_ = s.passwordOK("platformauth-reset-request", "")
 	if err != nil {
 		s.log(ctx, "request reset", err)
 	} else if sent {
@@ -1035,7 +1079,7 @@ func (s *Service) ResetPassword(ctx context.Context, req *auth.ResetPasswordRequ
 		if ierr != nil {
 			return nil, ierr
 		}
-		a = s.attempt(PurposeReset, email, c, now)
+		a = s.codeAttempt(ctx, PurposeReset, attemptAccount(req.GetEmail(), email), email, c, now)
 		live, err = s.d.Store.ResetCodeMatches(ctx, a)
 	}
 	if err != nil {

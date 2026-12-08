@@ -175,6 +175,13 @@ func TestDeleteAndRestoreAccountFlow(t *testing.T) {
 		f.count(`SELECT COUNT(*) FROM platform_email WHERE to_email = 'prof-boris@x.test'`) != before {
 		t.Fatalf("restore letter for an active account: %v", err)
 	}
+	attacker := ctxFrom("192.0.2.50", "")
+	for range MaxUserCodeFailures {
+		_, err = f.svc.RestoreAccount(attacker, &auth.RestoreAccountRequest{Login: "@prof-anna", Code: wrong(code)})
+		wantCode(t, err, codes.InvalidArgument, "attacker restore code")
+	}
+	_, err = f.svc.RestoreAccount(attacker, &auth.RestoreAccountRequest{Login: "@prof-anna", Code: code})
+	wantCode(t, err, codes.InvalidArgument, "right restore code from blocked attacker source")
 
 	rs, err := f.svc.RestoreAccount(ctx, &auth.RestoreAccountRequest{Login: "PROF-ANNA@x.test", Code: code})
 	if err != nil {

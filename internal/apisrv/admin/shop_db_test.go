@@ -24,7 +24,22 @@ func TestShopScreenFlow(t *testing.T) {
 	domains := &failingRemove{FakeDomains: fake}
 	invalidated := 0
 	w.s.SetShops(ShopWiring{Domains: domains, Invalidate: func(int64) { invalidated++ },
-		Reserved: []string{"www.grbpwr.com", "grbpwr.com"}})
+		Reserved: []string{"admin.grbpwr.com"}, TeamOne: []string{"grbpwr.com"}})
+	// Team #1 owns grbpwr.com: its hosts are open to it, the reserved admin host and the platform's are not.
+	for _, h := range []string{"beta.grbpwr.com", "grbpwr.com", "www.grbpwr.com"} {
+		got, err := w.s.customHost(1, h)
+		require.NoError(t, err, h)
+		require.Equal(t, h, got)
+	}
+	for _, h := range []string{"admin.grbpwr.com", "x.admin.grbpwr.com", "lekalo.studio", "x.shop.beta.lekalo.studio"} {
+		_, err := w.s.customHost(1, h)
+		require.ErrorIs(t, err, shop.ErrBadHost, h)
+	}
+	// An exact reserved apex under team #1's domain stays refused for it as well.
+	w.s.shopW.Reserved = append(w.s.shopW.Reserved, "grbpwr.com")
+	_, err = w.s.customHost(1, "grbpwr.com")
+	require.ErrorIs(t, err, shop.ErrBadHost)
+	w.s.shopW.Reserved = w.s.shopW.Reserved[:1]
 	proof, err := shop.NewTXTProof("test-pepper-for-the-host-proof")
 	require.NoError(t, err)
 	txt := map[string][]string{}
@@ -59,7 +74,7 @@ func TestShopScreenFlow(t *testing.T) {
 	_, err = w.s.AttachShopDomain(ann, &pb_admin.AttachShopDomainRequest{Host: "bolt.shop.beta.lekalo.studio"})
 	require.Equal(t, "InvalidArgument bad_host", refusal(err))
 	// The storefront's own and the platform's domains, and anything under them, are never a team's.
-	for _, h := range []string{"www.grbpwr.com", "shop.grbpwr.com", "grbpwr.com", "lekalo.studio", "api.lekalo.studio", "beta.lekalo.studio", "x.shop.lekalo.studio"} {
+	for _, h := range []string{"www.grbpwr.com", "shop.grbpwr.com", "grbpwr.com", "admin.grbpwr.com", "lekalo.studio", "api.lekalo.studio", "beta.lekalo.studio", "x.shop.lekalo.studio"} {
 		_, err = w.s.AttachShopDomain(ann, &pb_admin.AttachShopDomainRequest{Host: h})
 		require.Equal(t, "InvalidArgument bad_host", refusal(err), h)
 	}

@@ -180,6 +180,7 @@ type rig struct {
 	oa     *chatter // openai
 	ab     *chatter // apibost
 	router *Router
+	ledger *aiprov.Ledger
 	logs   *bytes.Buffer
 }
 
@@ -238,7 +239,8 @@ func newRig(t *testing.T, routes map[string][]entity.AIRouteCandidate, defaults 
 	reg := registry.New(st, ring, registry.EnvKeys{OpenRouter: "env-openrouter-aaaa", OpenRouterImages: "env-images-bbbb"}, registry.WithClock(clk.now))
 	require.NoError(t, reg.Reload(context.Background()))
 	rg := &rig{t: t, store: st, reg: reg, clk: clk, or: &chatter{}, oa: &chatter{}, ab: &chatter{}}
-	rg.router = New(reg, aiprov.NewLedger(st, nil), map[string]aiprov.Chatter{
+	rg.ledger = aiprov.NewLedger(st, nil)
+	rg.router = New(reg, rg.ledger, map[string]aiprov.Chatter{
 		entity.AIProviderOpenRouter: rg.or,
 		entity.AIProviderOpenAI:     rg.oa,
 		entity.AIProviderApibost:    rg.ab,

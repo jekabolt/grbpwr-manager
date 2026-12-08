@@ -116,17 +116,26 @@ func newProxyBucket(t *testing.T, teamsMode bool) (*Bucket, *readS3) {
 		Region:    "us-east-1",
 	})
 	require.NoError(t, err)
-	return &Bucket{Client: cli, Config: &Config{
+	b := &Bucket{Client: cli, Config: &Config{
 		S3BucketName:      bucketName,
 		S3Endpoint:        "s3.probe.test",
 		BaseFolder:        "probe",
 		SubdomainEndpoint: "cdn.probe.test",
 		TeamsMode:         teamsMode,
-	}}, store
+	}}
+	b.UseTeamLookup(func(_ context.Context, id int64) (tenant.Team, error) {
+		return tenant.Team{ID: id, Status: tenant.StatusActive}, nil
+	})
+	return b, store
 }
 
+// teamCtx is an active team's ctx (teamCtxStatus for any other lifecycle state).
 func teamCtx(id int64, fileKey string) context.Context {
-	return tenant.With(context.Background(), tenant.Team{ID: id, Slug: fmt.Sprintf("t%d", id), FileKey: fileKey})
+	return teamCtxStatus(id, fileKey, tenant.StatusActive)
+}
+
+func teamCtxStatus(id int64, fileKey string, st tenant.Status) context.Context {
+	return tenant.With(context.Background(), tenant.Team{ID: id, Slug: fmt.Sprintf("t%d", id), FileKey: fileKey, Status: st})
 }
 
 func cdnURL(key string) string { return "https://cdn.probe.test/" + key }

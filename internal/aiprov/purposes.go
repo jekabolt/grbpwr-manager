@@ -34,6 +34,8 @@ var purposes = []Purpose{
 		"the ✦ button in a library note", PurposeGroupChat, entity.AICapabilityChat},
 	{entity.AIPurposeEmailTranslate, "email translation",
 		"email campaigns → auto-translate", PurposeGroupChat, entity.AICapabilityChat},
+	{entity.AIPurposeTechPackTranslate, "tech-pack translation",
+		"tech card → tech pack: translate for the factory", PurposeGroupChat, entity.AICapabilityChat},
 	{entity.AIPurposeDesignDraftIdea, "draft the idea",
 		"design → moodboard: draft the idea from its pictures and words", PurposeGroupChat, entity.AICapabilityChat},
 	{entity.AIPurposeDesignQuiz, "design quiz",

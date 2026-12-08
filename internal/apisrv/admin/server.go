@@ -208,6 +208,8 @@ type Server struct {
 	designKindGate func(kind string) error
 	// storageRoom: the team's storage cap, asked before paid generation and archive import (X11).
 	storageRoom func(ctx context.Context) error
+	// aiCapCheck: the team's monthly AI cap at the door of a design run (SetAICapCheck, lane 3).
+	aiCapCheck func(ctx context.Context) error
 	// directUploads signs and verifies the direct-upload tokens (direct_upload.go); nil = the
 	// direct-upload routes answer 503 and the multipart routes stay the only way in.
 	directUploads *directUploadSigner

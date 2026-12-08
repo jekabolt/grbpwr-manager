@@ -98,6 +98,12 @@ func (s *teamLedgerStore) BeginCall(ctx context.Context, st entity.AICallStart) 
 // newLedgeredRouter is newSeededRouter with the ledger app.go gives it.
 func newLedgeredRouter(t *testing.T, client *openrouter.Client) (*router.Router, *teamLedgerStore) {
 	t.Helper()
+	return newLedgeredRouterWith(t, client, nil)
+}
+
+// newLedgeredRouterWith lets a test dress the ledger (the team cap app.go hangs on it).
+func newLedgeredRouterWith(t *testing.T, client *openrouter.Client, dress func(*aiprov.Ledger, *teamLedgerStore)) (*router.Router, *teamLedgerStore) {
+	t.Helper()
 	ring := aiTestRing(t, 7)
 	var cfg entity.AIConfig
 	for _, k := range entity.AIProviderKeys() {
@@ -118,6 +124,9 @@ func newLedgeredRouter(t *testing.T, client *openrouter.Client) (*router.Router,
 	reg := registry.New(store, ring, registry.EnvKeys{})
 	require.NoError(t, reg.Reload(context.Background()))
 	ledger := aiprov.NewLedger(store, func() string { return "Europe/Warsaw" })
+	if dress != nil {
+		dress(ledger, store)
+	}
 	return router.New(reg, ledger, map[string]aiprov.Chatter{entity.AIProviderOpenRouter: client.Transport()},
 		AIRouterDefaults(client), client.CompletionBase()), store
 }

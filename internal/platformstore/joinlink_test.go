@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -298,10 +299,9 @@ func TestJoinSignUpAndConfirmCode(t *testing.T) {
 		t.Fatalf("attributed join letters = %d", n)
 	}
 	// No Purpose: the store names the letter it checks (the service never sets it).
-	attempt := platformstore.CodeAttempt{Email: email, Now: now.Add(time.Minute), MaxRowAttempts: 5,
+	attempt := platformstore.CodeAttempt{Email: email, Now: now.Add(time.Minute), AttemptKey: strings.Repeat("a", 64),
+		Policy: platformstore.AuthAttemptPolicy{Window: time.Hour, MaxFailures: 10, BlockFor: time.Hour},
 		Match:  func(uid int64, stored string) bool { return uid == res.UserID && stored == fmt.Sprintf("code-%d", uid) },
-		Fail:   func(c platformstore.CodeCounters) platformstore.CodeCounters { return c },
-		Locked: func(platformstore.CodeCounters) bool { return false },
 	}
 	// The inbox owner typing the code with another password cannot activate the sign-up.
 	if _, err := st.ConfirmJoinCode(ctx, platformstore.ConfirmJoinParams{

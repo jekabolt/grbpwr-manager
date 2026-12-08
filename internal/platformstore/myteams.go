@@ -83,10 +83,11 @@ func (s *Store) CreateTeam(ctx context.Context, p CreateTeamParams) (CreatedTeam
 		if err != nil {
 			return fmt.Errorf("platformstore: drop expired pending team: %w", err)
 		}
+		// A retired slug is held for good, past its redirect window (see SlugTaken).
 		var held int
 		if err := tx.GetContext(ctx, &held, `SELECT
- (SELECT COUNT(*) FROM team WHERE slug = ?) + (SELECT COUNT(*) FROM team_slug_history WHERE slug = ? AND redirect_until > ?)`,
-			p.Slug, p.Slug, p.Now); err != nil {
+ (SELECT COUNT(*) FROM team WHERE slug = ?) + (SELECT COUNT(*) FROM team_slug_history WHERE slug = ?)`,
+			p.Slug, p.Slug); err != nil {
 			return fmt.Errorf("platformstore: slug held: %w", err)
 		}
 		if held > 0 {

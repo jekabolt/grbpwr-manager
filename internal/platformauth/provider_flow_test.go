@@ -94,15 +94,14 @@ func TestProviderSignInToNewTeam(t *testing.T) {
 		}
 	}
 
-	// The root sign-out ends that root session only.
+	// Sign-out is account-wide, including the other root session.
 	if _, err := f.svc.SignOut(ctx, second, false); err != nil {
 		t.Fatal(err)
 	}
 	_, err = f.svc.ListMyTeams(ctx, second, &auth.ListMyTeamsRequest{})
 	wantCode(t, err, codes.Unauthenticated, "your teams after the root sign-out")
-	if _, err := f.svc.ListMyTeams(ctx, root, &auth.ListMyTeamsRequest{}); err != nil {
-		t.Fatalf("the other root session after a sign-out: %v", err)
-	}
+	_, err = f.svc.ListMyTeams(ctx, root, &auth.ListMyTeamsRequest{})
+	wantCode(t, err, codes.Unauthenticated, "other root after account sign-out")
 
 	// A code dies after 60 s.
 	f.clock = f.clock.Add(SignInCodeTTL + time.Second)
@@ -117,6 +116,39 @@ func TestProviderSignInToNewTeam(t *testing.T) {
 	wantCode(t, err, codes.Unauthenticated, "new team after 30 days")
 	_, err = f.svc.IssueHandoff(ctx, root, &auth.IssueHandoffRequest{TeamSlug: "studio-o1"})
 	wantCode(t, err, codes.Unauthenticated, "hand-off after 30 days")
+}
+
+func TestRevokedTokenCannotSignOutFreshSessions(t *testing.T) {
+	f := newFlow(t)
+	const email = "revoked-signout@example.test"
+	ctx := ctxFrom("10.7.0.9", "")
+	signIn := func() string {
+		t.Helper()
+		code, key := f.svc.CompleteProviderSignIn(ctx, platformstore.ProviderSignIn{
+			Provider: platformstore.ProviderGoogle, Subject: "revoked-signout-google", Email: email,
+			EmailVerified: true, EmailAuthoritative: true,
+		})
+		if code == "" || key != "" {
+			t.Fatalf("provider completion = code %d bytes, key %q", len(code), key)
+		}
+		ex, err := f.svc.ExchangeSignInCode(ctx, &auth.ExchangeSignInCodeRequest{Code: code})
+		if err != nil || ex.GetToken() == "" {
+			t.Fatalf("provider exchange = %v, %v", ex, err)
+		}
+		return ex.GetToken()
+	}
+
+	stale := signIn()
+	if _, err := f.svc.SignOut(ctx, stale, false); err != nil {
+		t.Fatal(err)
+	}
+	fresh := signIn()
+	if _, err := f.svc.SignOut(ctx, stale, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.ListMyTeams(ctx, fresh, &auth.ListMyTeamsRequest{}); err != nil {
+		t.Fatalf("revoked token signed the fresh session out: %v", err)
+	}
 }
 
 // With approval on, a new team waits in review and the operators get the request; an operator's

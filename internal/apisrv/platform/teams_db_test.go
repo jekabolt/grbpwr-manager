@@ -211,6 +211,12 @@ func TestPlatformTeamSwitches(t *testing.T) {
 	}()); c != codes.FailedPrecondition || m != "team_one" {
 		t.Fatalf("team #1 slug: %v %s", c, m)
 	}
+	if c, m := code(func() error {
+		_, err := s.RenameTeam(ctx, &pb_admin.RenameTeamRequest{TeamSlug: "team2", NewName: "Acme\u200bStudio"})
+		return err
+	}()); c != codes.InvalidArgument || m != "bad_name" {
+		t.Fatalf("invisible team name: %v %s", c, m)
+	}
 	rn, err := s.RenameTeam(ctx, &pb_admin.RenameTeamRequest{TeamSlug: "team2", NewSlug: " Acme ", NewName: "Acme"})
 	if err != nil || rn.Team.Slug != "acme" || rn.Team.Name != "Acme" {
 		t.Fatalf("rename %+v %v", rn, err)

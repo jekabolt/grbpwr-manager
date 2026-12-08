@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/auth/jwt"
+	"github.com/jekabolt/grbpwr-manager/internal/middleware"
 	pb_admin "github.com/jekabolt/grbpwr-manager/proto/gen/admin"
 	"github.com/jekabolt/grbpwr-manager/proto/gen/auth"
 	"google.golang.org/grpc/codes"
@@ -155,14 +156,19 @@ WHERE e.user_id = ? AND e.purpose = 'handoff' AND t.slug = 'e1-anna' AND e.paren
 
 	// A wrong code counts and mints nothing; the link then confirms (and signs in) once.
 	bcode, blink := e.signUp(bob, "e1-bob", nil)
-	_, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: bob, Code: wrong(bcode)})
+	wrongCtx := e.ctx()
+	_, err = e.svc.VerifyEmail(wrongCtx, &auth.VerifyEmailRequest{Email: bob, Code: wrong(bcode)})
 	wantCodeRefusal(t, err, "wrong code")
 	if n := e.sessions(bob); n != 0 {
 		t.Fatalf("a wrong code opened %d sessions", n)
 	}
 	if n := e.count(`SELECT code_attempts FROM email_token e JOIN platform_user u ON u.id = e.user_id
-WHERE u.email = ? AND e.purpose = 'verify'`, bob); n != 1 {
-		t.Fatalf("attempts on bob's letter = %d", n)
+WHERE u.email = ? AND e.purpose = 'verify'`, bob); n != 0 {
+		t.Fatalf("source guesses mutated bob's letter = %d", n)
+	}
+	key := AuthAttemptKey("code:"+PurposeVerify, bob, middleware.GetClientIP(wrongCtx))
+	if n := e.count(`SELECT attempt_count FROM auth_attempt WHERE attempt_key = ?`, key); n != 1 {
+		t.Fatalf("persistent source attempts = %d", n)
 	}
 	bv, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Token: blink})
 	if err != nil || bv.GetHandoffCode() == "" || bv.GetRootToken() == "" {
@@ -219,25 +225,28 @@ WHERE u.email = ? AND e.purpose = 'verify'`, bob); n != 1 {
 	}
 }
 
-// TestVerifyEmailLockedCode: the attempt limits stay in front — a locked code path refuses the right
-// code with no token, and the letter's link still confirms.
-func TestVerifyEmailLockedCode(t *testing.T) {
+// TestVerifyEmailAttemptSourceIsolation: one source can block only its own attempt key; the inbox
+// owner using another source can still prove the same account and consume the letter.
+func TestVerifyEmailAttemptSourceIsolation(t *testing.T) {
 	e := newE1(t, false)
 	const anna = "delivered+e1lock@resend.dev"
 	code, link := e.signUp(anna, "e1-lock", nil)
-	for range MaxRowCodeAttempts {
-		_, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: anna, Code: wrong(code)})
+	attacker := ctxFrom("192.0.2.10", "")
+	for range MaxUserCodeFailures {
+		_, err := e.svc.VerifyEmail(attacker, &auth.VerifyEmailRequest{Email: anna, Code: wrong(code)})
 		wantCodeRefusal(t, err, "wrong code")
 	}
-	r, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: anna, Code: code})
-	wantCodeRefusal(t, err, "right code on a dead letter")
+	r, err := e.svc.VerifyEmail(attacker, &auth.VerifyEmailRequest{Email: anna, Code: code})
+	wantCodeRefusal(t, err, "right code from a blocked source")
 	if r.GetRootToken() != "" || e.sessions(anna) != 0 {
-		t.Fatal("a dead code minted a session")
+		t.Fatal("a blocked source minted a session")
 	}
-	vr, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Token: link})
+	vr, err := e.svc.VerifyEmail(ctxFrom("192.0.2.11", ""), &auth.VerifyEmailRequest{Email: anna, Code: code})
 	if err != nil || vr.GetRootToken() == "" || e.sessions(anna) != 1 {
-		t.Fatalf("link after a dead code = %v, %v", vr, err)
+		t.Fatalf("owner source after attack = %v, %v", vr, err)
 	}
+	_, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Token: link})
+	wantCodeRefusal(t, err, "link consumed with owner code")
 }
 
 type brandRowT struct {

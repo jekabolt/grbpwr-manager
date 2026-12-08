@@ -54,6 +54,7 @@ type User struct {
 	ID              int64          `db:"id"`
 	Email           sql.NullString `db:"email"`
 	Handle          string         `db:"handle"`
+	PublicUsername  sql.NullString `db:"public_username"`
 	PasswordHash    string         `db:"password_hash"`
 	EmailVerifiedAt sql.NullTime   `db:"email_verified_at"`
 	IsOperator      bool           `db:"is_operator"`
@@ -78,7 +79,7 @@ func (u User) RestoreUntil(now time.Time) (time.Time, bool) {
 	return u.PurgeAt.Time, true
 }
 
-const userColumns = `id, email, handle, password_hash, email_verified_at, is_operator, status, code_failures,
+const userColumns = `id, email, handle, public_username, password_hash, email_verified_at, is_operator, status, code_failures,
 code_failures_since, code_locked_until, credential_gen, deleted_at, purge_at`
 
 // Counters is a user's code-failure state as the code path reads and writes it.
@@ -139,6 +140,29 @@ func (s *Store) UserByEmail(ctx context.Context, email string) (User, error) {
 // UserByHandle returns the user with this handle.
 func (s *Store) UserByHandle(ctx context.Context, handle string) (User, error) {
 	return s.userWhere(ctx, s.db, `handle = ?`, handle)
+}
+
+// UserByLogin resolves a normalized email, handle or public @username with one account query. The
+// handle and public-username namespaces are kept disjoint by their writers, so at most one row can
+// match. Exact comparisons after the query preserve the binary identity rule across old schemas.
+func (s *Store) UserByLogin(ctx context.Context, login string) (User, error) {
+	if strings.Contains(login, "@") {
+		return s.UserByEmail(ctx, login)
+	}
+	var u User
+	if err := s.db.GetContext(ctx, &u, `SELECT `+userColumns+` FROM platform_user
+WHERE handle = ? OR public_username = ? LIMIT 1`, login, login); err != nil {
+		if isNoRows(err) {
+			return User{}, ErrUserNotFound
+		}
+		return User{}, fmt.Errorf("platformstore: read login: %w", err)
+	}
+	if u.Handle != login {
+		if !u.PublicUsername.Valid || u.PublicUsername.String != login {
+			return User{}, ErrUserNotFound
+		}
+	}
+	return u, nil
 }
 
 // UserByID returns the user with this id.
@@ -400,12 +424,13 @@ func sendLetterTx(ctx context.Context, tx *sqlx.Tx, userID int64, team *TeamBrie
 }
 
 // SlugTaken reports whether a workspace address is held: by a team that is not an expired pending
-// one, or by a retired slug still in its redirect window.
+// one, or by a retired slug. A retired slug (renamed or wiped team) stays held for good, after its
+// redirect window too: only an operator deleting its team_slug_history row frees it.
 func (s *Store) SlugTaken(ctx context.Context, slug string, now time.Time) (bool, error) {
 	var n int
 	if err := s.db.GetContext(ctx, &n, `SELECT
  (SELECT COUNT(*) FROM team WHERE slug = ? AND NOT (status = 'pending' AND pending_expires_at IS NOT NULL AND pending_expires_at < ?))
- + (SELECT COUNT(*) FROM team_slug_history WHERE slug = ? AND redirect_until > ?)`, slug, now, slug, now); err != nil {
+ + (SELECT COUNT(*) FROM team_slug_history WHERE slug = ?)`, slug, now, slug); err != nil {
 		return false, fmt.Errorf("platformstore: slug taken: %w", err)
 	}
 	return n > 0, nil
@@ -455,18 +480,39 @@ type SignUpResult struct {
 // typed password is its password. A replaced or expired pending team goes with its logo and brand.
 func (s *Store) SignUp(ctx context.Context, p SignUpParams) (SignUpResult, error) {
 	var res SignUpResult
-	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
-		res = SignUpResult{}
+	var plannedExpired []int64
+	extra := func(ctx context.Context) ([]int64, error) {
+		var ids []int64
+		if err := s.db.SelectContext(ctx, &ids, `SELECT id FROM team
+WHERE slug = ? AND status = 'pending' AND pending_expires_at < ? ORDER BY id`, p.Slug, p.Now); err != nil {
+			return nil, fmt.Errorf("platformstore: plan expired pending team lock: %w", err)
+		}
+		plannedExpired = append(plannedExpired[:0], ids...)
+		return ids, nil
+	}
+	err := s.withPendingAccountTeamLocks(ctx, p.Email, extra, func(tx *sqlx.Tx) error {
 		// The address first, before anything that depends on the email: a taken address answers the
 		// same for a known and an unknown email, so it never tells whether an account exists.
+		var actualExpired []int64
+		if err := tx.SelectContext(ctx, &actualExpired, `SELECT id FROM team
+WHERE slug = ? AND status = 'pending' AND pending_expires_at < ? ORDER BY id`, p.Slug, p.Now); err != nil {
+			return fmt.Errorf("platformstore: validate expired pending team lock: %w", err)
+		}
+		if !plannedTeamIDsContain(plannedExpired, actualExpired) {
+			return errPendingTeamSetChanged
+		}
 		if _, err := deletePendingTeamsTx(ctx, tx, `slug = ? AND status = 'pending' AND pending_expires_at < ?`,
 			p.Slug, p.Now); err != nil {
 			return fmt.Errorf("platformstore: drop expired pending team: %w", err)
 		}
+		return nil
+	}, func(tx *sqlx.Tx, u User, userErr error) error {
+		res = SignUpResult{}
+		// A retired slug is held for good, past its redirect window (see SlugTaken).
 		var held int
 		if err := tx.GetContext(ctx, &held, `SELECT
- (SELECT COUNT(*) FROM team WHERE slug = ?) + (SELECT COUNT(*) FROM team_slug_history WHERE slug = ? AND redirect_until > ?)`,
-			p.Slug, p.Slug, p.Now); err != nil {
+ (SELECT COUNT(*) FROM team WHERE slug = ?) + (SELECT COUNT(*) FROM team_slug_history WHERE slug = ?)`,
+			p.Slug, p.Slug); err != nil {
 			return fmt.Errorf("platformstore: slug held: %w", err)
 		}
 		if held > 0 {
@@ -482,22 +528,34 @@ WHERE t.slug = ? AND t.status = 'pending' AND u.email = ? AND u.status = 'pendin
 			if err != nil && !isNoRows(err) {
 				return fmt.Errorf("platformstore: slug owner: %w", err)
 			}
-			if own.Email != p.Email || p.PasswordMatches == nil || !p.PasswordMatches(own.Hash) {
+			matches := false
+			if p.PasswordMatches != nil {
+				// An unknown email still validates against the caller's dummy hash: the taken-slug
+				// answer cannot reveal whether the address has an account by skipping PBKDF2.
+				matches = p.PasswordMatches(own.Hash)
+			}
+			if own.Email != p.Email || !matches {
 				return ErrSlugTaken
 			}
 		}
-		n, err := lettersSinceTx(ctx, tx, p.Email, p.Now.Add(-time.Hour))
-		if err != nil {
-			return err
+		u, err := lockUserByEmail(ctx, tx, p.Email)
+		matches := false
+		if p.PasswordMatches != nil {
+			// User{} has an empty hash on a miss; the service's matcher turns that into the
+			// same dummy PBKDF2 validation a malformed/unusable stored hash receives.
+			matches = p.PasswordMatches(u.PasswordHash)
+		}
+		n, countErr := lettersSinceTx(ctx, tx, p.Email, p.Now.Add(-time.Hour))
+		if countErr != nil {
+			return countErr
 		}
 		if n >= p.MaxLettersPerHour {
 			res.Reason = "letter_cap"
 			return nil
 		}
-		u, err := lockUserByEmail(ctx, tx, p.Email)
 		var uid int64
 		switch {
-		case errors.Is(err, ErrUserNotFound):
+		case errors.Is(userErr, ErrUserNotFound):
 			uid, _, err = insertUserTx(ctx, tx, p.Email, p.PasswordHash, UserPending, nil, false, p.HandleBase, false, p.TermsVersion,
 				p.FirstName, p.LastName, p.Now)
 			if errors.Is(err, ErrTokenInvalid) {
@@ -507,11 +565,11 @@ WHERE t.slug = ? AND t.status = 'pending' AND u.email = ? AND u.status = 'pendin
 			if err != nil {
 				return err
 			}
-		case err != nil:
-			return err
+		case userErr != nil:
+			return userErr
 		case u.Status == UserPending:
 			uid = u.ID
-			if p.PasswordMatches == nil || !p.PasswordMatches(u.PasswordHash) {
+			if !matches {
 				var live int
 				if err := tx.GetContext(ctx, &live, `SELECT COUNT(*) FROM email_token
 WHERE user_id = ? AND purpose IN ('verify','verify_join') AND used_at IS NULL AND expires_at > ?`, uid, p.Now); err != nil {
@@ -542,7 +600,7 @@ terms_version = COALESCE(?, terms_version), terms_accepted_at = COALESCE(?, term
 				return fmt.Errorf("platformstore: clear join intent: %w", err)
 			}
 		case u.Status == UserActive:
-			if p.PasswordMatches == nil || !p.PasswordMatches(u.PasswordHash) {
+			if !matches {
 				res.Reason = "existing_account"
 				return nil
 			}

@@ -249,7 +249,10 @@ func (p *videoProvider) Execute(ctx context.Context, job Job) (*Outcome, error) 
 		return nil, err
 	}
 	// THE SUBMIT IS THE PAYMENT, SO IT OPENS THE LEDGER ROW (B-07).
-	h := job.beginCall(ctx, entity.AIProviderRunblob, model, 1)
+	h, err := job.beginCall(ctx, entity.AIProviderRunblob, model, 1)
+	if err != nil {
+		return nil, err // refused before the wire: the team's AI cap (aiprov.Ledger.Open)
+	}
 	fam, _ := videoFamilyOf(model) // body() refused every slug videoFamilyOf does not know
 	sub, serr := p.c.Submit(ctx, fam.path, body)
 	if serr != nil {

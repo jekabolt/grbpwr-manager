@@ -14,6 +14,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/config"
 	"github.com/jekabolt/grbpwr-manager/internal/acctposting"
 	"github.com/jekabolt/grbpwr-manager/internal/aftership"
+	"github.com/jekabolt/grbpwr-manager/internal/aicap"
 	"github.com/jekabolt/grbpwr-manager/internal/aiprov"
 	"github.com/jekabolt/grbpwr-manager/internal/aiprov/anthropic"
 	"github.com/jekabolt/grbpwr-manager/internal/aiprov/endpoints"
@@ -302,11 +303,12 @@ func (a *App) Start(ctx context.Context) error {
 
 	// House gross-margin target into the cache: every tech-card costing read resolves an effective
 	// target against it, so it is loaded once here rather than queried per read (UpsertAlertSettings
-	// refreshes it). A failure leaves the built-in default in place — a costing tab that shows the
+	// refreshes it). A failure leaves the built-in default until the cache retries (MarkPartial) — a costing tab that shows the
 	// default target is fine; refusing to boot over it is not.
 	if t, err := a.db.Metrics().GetAlertThresholds(ctx); err != nil {
-		slog.Default().WarnContext(ctx, "can't load house target margin; using the built-in default",
+		slog.Default().WarnContext(ctx, "can't load house target margin; using the built-in default until a retry",
 			slog.String("err", err.Error()))
+		cache.MarkPartial(ctx)
 	} else {
 		cache.SetTargetMarginPct(ctx, t.TargetMarginPct)
 	}
@@ -492,6 +494,9 @@ func (a *App) Start(ctx context.Context) error {
 			slog.String("err", err.Error()),
 		)
 		return fmt.Errorf("cannot init bucket %v", err.Error())
+	}
+	if a.platform != nil {
+		a.b.(*bucket.Bucket).UseTeamLookup(a.platform.TeamByIDUncached)
 	}
 	// HEIC is optional: warn at boot if libheif can't be loaded so the gap is visible
 	// immediately, but do not fail startup — non-HEIC uploads and everything else
@@ -793,6 +798,18 @@ func (a *App) Start(ctx context.Context) error {
 	})
 	slog.Default().InfoContext(ctx, "ai ledger: every design provider call is booked to ai_usage_event",
 		slog.String("budget_timezone", a.aireg.BudgetTimezone()))
+	// ─── THE TEAM'S MONTHLY AI CAP (teams-guard lane 3) — teams mode only ───────────────────────
+	//
+	// Every paid call of a capped team is gated at its ledger row (aiprov.Ledger.Open): at the cap →
+	// refused before the wire; the row unwritable → refused (fail closed). Team #1 is hard-exempt
+	// before the control-plane read (internal/aicap). Without teams mode there is one team, the
+	// owner's, and no gate at all.
+	if a.platform != nil {
+		defCap, defLimited := a.c.Platform.AICapDefault()
+		aiLedger.SetSpendCap(aicap.New(a.platform, defCap, defLimited).For)
+		slog.Default().InfoContext(ctx, "ai cap: other teams' paid AI calls are capped per month",
+			slog.String("default_usd", defCap.StringFixed(2)), slog.Bool("default_on", defLimited))
+	}
 
 	// ─── THE AI ROUTER (B-18): the chat door of every AI feature but the operations draft ─────────
 	//
@@ -1002,6 +1019,8 @@ func (a *App) Start(ctx context.Context) error {
 			return err
 		}
 		a.wireDesignTeams() // teams mode on: one tick per active team with `ai` on (teams_ai.go)
+		// Lane 3: a team at its monthly AI cap opens no attempt.
+		a.dgw.SetAICapGate(aiLedger.CheckCap)
 		if bk, ok := a.b.(*bucket.Bucket); ok {
 			a.dgw.SetStorageGate(bk.StorageRoom) // X11: a full team never pays (no-op until the meter is on)
 			a.dgw.SetURLSigner(bk.SignFileURL)   // X13: References of a team's private files go out signed
@@ -1076,6 +1095,7 @@ func (a *App) Start(ctx context.Context) error {
 	if bk, ok := a.b.(*bucket.Bucket); ok {
 		adminS.SetStorageRoom(bk.StorageRoom) // X11: no-op until the meter is on (teams mode)
 	}
+	adminS.SetAICapCheck(aiLedger.CheckCap) // lane 3: a design run is refused at the door at the cap
 	if designThreedView != nil {
 		adminS.SetDesignThreedRoute(designThreedView)
 	}

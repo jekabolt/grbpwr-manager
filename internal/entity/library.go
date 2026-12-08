@@ -114,6 +114,7 @@ const (
 	LibrarySortOld
 	LibrarySortName
 	LibrarySortSize
+	LibrarySortColor
 )
 
 // LibraryRef is the row key of the unified list.

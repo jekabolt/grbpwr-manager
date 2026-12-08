@@ -69,9 +69,11 @@ type DeletedTeam struct {
 // Two known exceptions, both safe:
 // AcceptInvite locks its invite right after the team row, before the account and the membership
 // (it learns the account from the invite; nothing that holds an account, membership or session
-// asks for an invite after it); the sign-up confirm locks its token before its team, which is
-// still pending then (DeleteTeam stops at the status check before it touches a token). After the
-// membership the confirm inserts its new root session (a row no one else can hold yet), as the
+// asks for an invite after it). The sign-up confirm keeps the order: it reads its letter's team
+// without a lock, locks that team row first, then the account and the letter (teams-guard, 06.12:
+// it used to lock its token before its team and deadlocked with the pending sweep, which holds the
+// team and then deletes that team's tokens; the sweep also skips a team row someone holds). After
+// the membership the confirm inserts its new root session (a row no one else can hold yet), as the
 // sign-in code exchange inserts one after its token. RestoreAccount does the same with its restore
 // letter (account → token → memberships → new root session): every transaction that touches a
 // membership or a token of an account it does not hold the lock of never waits for that account's

@@ -26,22 +26,44 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/feature"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
+	"github.com/jekabolt/grbpwr-manager/internal/ttlsweep"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-// cacheTTL bounds every per-instance cache of the binder (features, sessions, operators): a change
-// made by another instance is seen no later than this.
+// cacheTTL bounds low-risk control-plane caches. Authentication state uses sessionCacheTTL below.
 const cacheTTL = 15 * time.Second
+
+// sessionCacheTTL bounds stale positive session, membership and legacy-token generation answers
+// across instances. Same-instance revocations also invalidate these caches immediately.
+const sessionCacheTTL = time.Second
 
 // sessionCacheMax bounds the session cache; expired entries are swept when it is reached.
 const sessionCacheMax = 20000
+
+// sweepLocked drops the expired entries of every cache of the binder when a sweep is due (once a
+// minute, or at once when the per-team / per-user caches reach shopCacheMax). Caller holds cacheMu.
+func (b *Binder) sweepLocked(now time.Time) {
+	size := max(len(b.features), len(b.operators), len(b.shopStates))
+	if !b.sweep.Due(now, size, shopCacheMax) {
+		return
+	}
+	gone := func(t time.Time) bool { return !now.Before(t) }
+	b.features = ttlsweep.Sweep(b.features, func(e featureEntry) bool { return gone(e.expires) }, shopCacheMax)
+	b.operators = ttlsweep.Sweep(b.operators, func(e boolEntry) bool { return gone(e.expires) }, shopCacheMax)
+	b.shopStates = ttlsweep.Sweep(b.shopStates, func(e shopStateEntry) bool { return gone(e.expires) }, shopCacheMax)
+	b.shopHosts = ttlsweep.Sweep(b.shopHosts, func(e shopHostEntry) bool { return gone(e.expires) }, shopCacheMax)
+	b.sessions = ttlsweep.Sweep(b.sessions, func(e boolEntry) bool { return gone(e.expires) }, sessionCacheMax)
+	b.members = ttlsweep.Sweep(b.members, func(e memberEntry) bool { return gone(e.expires) }, sessionCacheMax)
+	b.credGens = ttlsweep.Sweep(b.credGens, func(e credGenEntry) bool { return gone(e.expires) }, sessionCacheMax)
+}
 
 // controlPlane is what the binder reads from the control plane (platformstore.Store in prod, a
 // fake in tests).
 type controlPlane interface {
 	Directory() tenant.Directory
+	TeamByIDUncached(ctx context.Context, teamID int64) (tenant.Team, error)
 	SessionActive(ctx context.Context, sid string) (bool, error)
 	FeatureOverrides(ctx context.Context, teamID int64) (map[string]bool, error)
 	OperatorActive(ctx context.Context, userID int64) (bool, error)
@@ -122,6 +144,9 @@ type Binder struct {
 	// shopHosts / shopStates cache the shop lookups (shop.go; cacheTTL, InvalidateShop drops them).
 	shopHosts  map[string]shopHostEntry
 	shopStates map[int64]shopStateEntry
+	// sweep: every cache above drops its expired entries at most once a minute (sweepLocked), so a
+	// key that is never asked for again (a deleted team, a user who left) does not stay for good.
+	sweep ttlsweep.Clock
 	// shopFlight folds concurrent control-plane lookups of one host into one query (a burst of
 	// requests for an uncached host, or a flood of made-up hosts, costs one query each at most).
 	shopFlight singleflight.Group
@@ -329,7 +354,7 @@ func (b *Binder) validTeamLabel(l string) bool {
 	return l == b.teamOne.Slug || tenant.ValidSlug(l) == nil
 }
 
-// TeamSession re-checks the live tuple behind a team token (15 s cache by sid; the cached answer
+// TeamSession re-checks the live tuple behind a team token (short cache by sid; the cached answer
 // must match uid and tid). Teams mode off or an empty sid: not active.
 func (b *Binder) TeamSession(ctx context.Context, sid string, uid, tid int64) (role string, active bool, err error) {
 	m, err := b.teamSession(ctx, sid, uid, tid)
@@ -350,7 +375,7 @@ func (b *Binder) teamSession(ctx context.Context, sid string, uid, tid int64) (M
 		if err != nil {
 			return Membership{}, err
 		}
-		e = memberEntry{m: Membership{UserID: uid, TeamID: tid, Role: role, Active: ok}, expires: now.Add(cacheTTL)}
+		e = memberEntry{m: Membership{UserID: uid, TeamID: tid, Role: role, Active: ok}, expires: now.Add(sessionCacheTTL)}
 		b.cacheMu.Lock()
 		if len(b.members) >= sessionCacheMax {
 			for k, old := range b.members {
@@ -363,13 +388,14 @@ func (b *Binder) teamSession(ctx context.Context, sid string, uid, tid int64) (M
 			}
 		}
 		b.members[sid] = e
+		b.sweepLocked(now)
 		b.cacheMu.Unlock()
 	}
 	return e.m, nil
 }
 
 // InvalidateSession drops the cached session and membership answers of sid on this instance
-// (removal, demotion, sign-out). Other instances see the change within cacheTTL.
+// (removal, demotion, sign-out). Other instances see the change within sessionCacheTTL.
 func (b *Binder) InvalidateSession(sid string) {
 	b.cacheMu.Lock()
 	delete(b.members, sid)
@@ -378,7 +404,7 @@ func (b *Binder) InvalidateSession(sid string) {
 }
 
 // LegacyCredGen is the credential generation a legacy team #1 token of this handle must carry: the
-// linked platform user's credential_gen (every password change bumps it; 15 s cache, dropped on
+// linked platform user's credential_gen (every password change or full sign-out bumps it; short cache, dropped on
 // this instance by InvalidateCredentials). Legacy tokens carry no session id, so this is how a
 // password change reaches them. atLeast is the generation the token carries: a cached value below
 // it is read again (generations only grow, so the cache can only be behind, and a token minted
@@ -407,14 +433,15 @@ func (b *Binder) LegacyCredGen(ctx context.Context, handle string, atLeast int64
 		if len(b.credGens) >= sessionCacheMax {
 			b.credGens = map[string]credGenEntry{}
 		}
-		b.credGens[key] = credGenEntry{gen: gen, expires: now.Add(cacheTTL)}
+		b.credGens[key] = credGenEntry{gen: gen, expires: now.Add(sessionCacheTTL)}
+		b.sweepLocked(now)
 	}
 	b.cacheMu.Unlock()
 	return gen, nil
 }
 
 // InvalidateCredentials drops the cached LegacyCredGen of a handle on this instance (password
-// reset or change). Other instances see the change within cacheTTL.
+// reset, change or full sign-out). Other instances see the change within sessionCacheTTL.
 func (b *Binder) InvalidateCredentials(handle string) {
 	b.cacheMu.Lock()
 	delete(b.credGens, strings.ToLower(strings.TrimSpace(handle)))
@@ -493,7 +520,7 @@ func normOrigin(o string) string {
 	return scheme + "://" + strings.ToLower(u.Host)
 }
 
-// SessionActive reports whether a platform session is live (15 s cache). Teams mode off: false.
+// SessionActive reports whether a platform session is live (short cache). Teams mode off: false.
 func (b *Binder) SessionActive(ctx context.Context, sid string) (bool, error) {
 	p, _ := b.state()
 	if p == nil || sid == "" {
@@ -521,7 +548,8 @@ func (b *Binder) SessionActive(ctx context.Context, sid string) (bool, error) {
 			b.sessions = map[string]boolEntry{}
 		}
 	}
-	b.sessions[sid] = boolEntry{ok: ok, expires: now.Add(cacheTTL)}
+	b.sessions[sid] = boolEntry{ok: ok, expires: now.Add(sessionCacheTTL)}
+	b.sweepLocked(now)
 	b.cacheMu.Unlock()
 	return ok, nil
 }
@@ -544,6 +572,7 @@ func (b *Binder) Operator(ctx context.Context, userID int64) (bool, error) {
 		return false, err
 	}
 	b.cacheMu.Lock()
+	b.sweepLocked(now)
 	b.operators[userID] = boolEntry{ok: ok, expires: now.Add(cacheTTL)}
 	b.cacheMu.Unlock()
 	return ok, nil
@@ -586,6 +615,7 @@ func (b *Binder) Features(ctx context.Context, t tenant.Team) (map[feature.Key]b
 	}
 	eff := feature.Effective(t.ID, profile, overrides)
 	b.cacheMu.Lock()
+	b.sweepLocked(now)
 	b.features[t.ID] = featureEntry{eff: eff, expires: now.Add(cacheTTL)}
 	b.cacheMu.Unlock()
 	return eff, nil
@@ -766,6 +796,9 @@ func (s *boundStream) Context() context.Context { return s.ctx }
 type storePlane struct{ st *platformstore.Store }
 
 func (p storePlane) Directory() tenant.Directory { return p.st.Directory() }
+func (p storePlane) TeamByIDUncached(ctx context.Context, teamID int64) (tenant.Team, error) {
+	return p.st.TeamByIDUncached(ctx, teamID)
+}
 func (p storePlane) SessionActive(ctx context.Context, sid string) (bool, error) {
 	ok, err := p.st.SessionActive(ctx, sid)
 	if ok && err == nil {

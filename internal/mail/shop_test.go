@@ -16,6 +16,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/time/rate"
 )
 
 const testPlatformAddr = "no-reply@lekalo.test"
@@ -66,6 +67,7 @@ func newShopFixture(t *testing.T, storefrontTeamID int64) *shopFixture {
 	require.NoError(t, err)
 	s.inner.cli = f.cli
 	s.acquire = func(context.Context) error { return nil }
+	s.teamRate = rate.Inf // the per-team share has its own test
 	f.s = s
 	return f
 }

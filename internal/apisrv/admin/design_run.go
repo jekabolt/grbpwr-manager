@@ -624,6 +624,11 @@ func (s *Server) StartDesignRun(ctx context.Context, req *pb_admin.StartDesignRu
 	if err := s.storageRoomCheck(ctx); err != nil {
 		return nil, err
 	}
+	// Lane 3: a team at its monthly AI cap is refused before the reserve (the worker would refuse
+	// the run's first call anyway; this spares the queue and answers RESOURCE_EXHAUSTED now).
+	if err := s.aiCapDoor(ctx); err != nil {
+		return nil, err
+	}
 	ask := strings.TrimSpace(req.GetAsk())
 	if len([]rune(ask)) > designMaxAskRunes {
 		return nil, status.Errorf(codes.InvalidArgument,

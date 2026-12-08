@@ -174,7 +174,15 @@ type outboxRow struct {
 	// Suppressed is the suppression reason of the recipient ("" = none), read only for the letters
 	// that honour the list (SuppressionApplies).
 	Suppressed string `db:"suppressed"`
+	// TeamLetter: the row names a team (invite, join_code, join_request, join_approved); TeamStatus
+	// is that team's status now ("" = the team row is gone).
+	TeamLetter bool   `db:"team_letter"`
+	TeamStatus string `db:"team_status"`
 }
+
+// TeamUnavailableError is last_error of a team letter whose team is no longer active (deleted,
+// suspended, wiped) when the worker picks it up: it is never sent.
+const TeamUnavailableError = "team unavailable"
 
 // Payload is a platform_email payload (written by platformstore).
 type Payload struct {
@@ -279,7 +287,9 @@ func (w *Worker) claim(ctx context.Context, afterID int64, now time.Time) (r out
 	defer func() { _ = tx.Rollback() }()
 	if err := tx.GetContext(ctx, &r, `SELECT e.id, e.to_email, e.template, e.payload, e.attempts,
   COALESCE((SELECT s.reason FROM platform_mail_suppression s WHERE s.email = e.to_email
-    AND s.last_at >= IF(s.reason = 'complaint', ?, ?)), '') AS suppressed
+    AND s.last_at >= IF(s.reason = 'complaint', ?, ?)), '') AS suppressed,
+  e.team_id IS NOT NULL AS team_letter,
+  COALESCE((SELECT t.status FROM team t WHERE t.id = e.team_id), '') AS team_status
 FROM platform_email e
 WHERE e.status = 'pending' AND e.id > ? AND (e.next_attempt_at IS NULL OR e.next_attempt_at <= ?) AND (e.lease_until IS NULL OR e.lease_until <= ?)
 ORDER BY e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED`, now.Add(-w.suppressComplaintFor()), now.Add(-w.suppressBounceFor()), afterID, now, now); err != nil {
@@ -299,6 +309,12 @@ ORDER BY e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED`, now.Add(-w.suppressComplaint
 	}
 	if !w.cfg.Enabled {
 		return r, m, lease, true, set(`UPDATE platform_email SET status = 'skipped' WHERE id = ?`, r.ID)
+	}
+	// A queued team letter (an invite above all) goes only while its team is active: a team deleted
+	// or suspended after the letter was queued never mails a way in.
+	if r.TeamLetter && r.TeamStatus != "active" {
+		return r, m, lease, true, set(`UPDATE platform_email SET status = 'failed', last_error = ?, lease_until = NULL WHERE id = ?`,
+			TeamUnavailableError, r.ID)
 	}
 	if r.Suppressed != "" && SuppressionApplies(r.Template) {
 		return r, m, lease, true, set(`UPDATE platform_email SET status = 'failed', last_error = ?, lease_until = NULL WHERE id = ?`,

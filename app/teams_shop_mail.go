@@ -14,6 +14,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/platformmail"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
+	"github.com/jekabolt/grbpwr-manager/internal/ttlsweep"
 )
 
 // Team-shop customer mail (X18-L7): in teams mode the tenant mailer is wrapped in mail.ShopRouter,
@@ -31,6 +32,7 @@ const (
 	// younger than this, so Resend retries it; an older one is dropped with a log line.
 	shopEventRetryWindow = time.Hour
 	defaultLoginTTL      = 10 * time.Minute // storefront_auth.login_challenge_ttl's own default
+	shopIdentityCacheMax = 10000            // cached shop identities; past it the cache starts over
 )
 
 // withShopMail wraps the tenant mailer in the team-shop router (teams mode only) and builds the
@@ -292,6 +294,7 @@ type shopIdentities struct {
 
 	mu      sync.Mutex
 	teams   map[int64]shopIdentityEntry
+	sweep   ttlsweep.Clock
 	names   []platformstore.TeamMailName
 	namesAt time.Time
 }
@@ -350,6 +353,10 @@ func (s *shopIdentities) resolve(ctx context.Context, teamID int64) (mail.ShopId
 		}
 	}
 	s.mu.Lock()
+	if s.sweep.Due(now, len(s.teams), shopIdentityCacheMax) {
+		s.teams = ttlsweep.Sweep(s.teams, func(e shopIdentityEntry) bool { return !now.Before(e.until) },
+			shopIdentityCacheMax)
+	}
 	s.teams[teamID] = shopIdentityEntry{id: id, until: now.Add(ttl)}
 	s.mu.Unlock()
 	return id, nil

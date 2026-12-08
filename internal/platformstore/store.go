@@ -94,6 +94,10 @@ type Config struct {
 	// StorageCapGB (TEAM_STORAGE_CAP_GB, X11): the storage cap of a team with no cap of its own, in GB;
 	// "0" / "off" = no cap. Kept as text, read through StorageCapDefault (default 20).
 	StorageCapGB string `mapstructure:"storage_cap_gb"`
+	// AICapUSD (TEAM_AI_CAP_USD, teams-guard lane 3): the monthly AI spend cap of a team with no cap
+	// of its own, in USD; "0" / "off" = no cap. Kept as text, read through AICapDefault (default 20).
+	// Team #1 is never on this default (internal/aicap).
+	AICapUSD string `mapstructure:"ai_cap_usd"`
 	// PurgeMode (PLATFORM_PURGE_MODE, D3): the day-30 loop — "off", "dry" (the default: log what is due,
 	// write nothing) or "on" (purge deleted accounts, wipe deleted teams). Unknown reads as dry.
 	PurgeMode string `mapstructure:"purge_mode"`
@@ -316,6 +320,16 @@ type Store struct {
 	// legacy is the storefront team and its configured shop hosts: the only legacy shop_host rows
 	// that count (SetLegacyShopHosts). Nil = none counts.
 	legacy atomic.Pointer[legacyGate]
+	// hooks: test-only synchronization points, installed through export_test.go; nil in production.
+	hooks testHooks
+}
+
+// testHooks are per-store test synchronization points (export_test.go). Each runs, when set, at
+// the moment its name says; production never sets them.
+type testHooks struct {
+	sweepLocked      func(teamID int64) // sweepPendingTeam, right after the team row is locked
+	verifyTeamLocked func(teamID int64) // a confirm, right after it locks its token's team
+	verifyCodePinned func(teamID int64) // VerifyByCode, after the unlocked team plan, before the tx
 }
 
 // ErrUserNotFound: no platform user with that handle.
@@ -393,6 +407,12 @@ func (s *Store) DB() *sqlx.DB { return s.db }
 
 // Directory resolves teams from the control plane (15 s cache per team).
 func (s *Store) Directory() tenant.Directory { return s.dir }
+
+// TeamByIDUncached reads one team directly from the control plane. It is for revocation gates where
+// the directory's 15-second cache is intentionally too stale (file-link issuance and public links).
+func (s *Store) TeamByIDUncached(ctx context.Context, id int64) (tenant.Team, error) {
+	return s.dir.byIDUncached(ctx, id)
+}
 
 // Close closes the pool.
 func (s *Store) Close() error { return s.db.Close() }

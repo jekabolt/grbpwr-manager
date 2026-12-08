@@ -25,18 +25,16 @@ type tokenRow struct {
 
 const tokenColumns = `id, user_id, team_id, purpose, code_hash, code_attempts, expires_at, used_at, parent_sid`
 
-// CodeAttempt is one typed (email, code) pair against a letter of Purpose.
+// CodeAttempt is one typed (email, code) pair against a letter of Purpose. AttemptKey identifies
+// the pair (account, trusted client source), so one source cannot lock another person's code path.
 type CodeAttempt struct {
 	Purpose, Email string
 	Now            time.Time
-	MaxRowAttempts int
+	AttemptKey     string
+	Policy         AuthAttemptPolicy
 	// Match compares the typed code with a stored hash bound to userID. It is also called with
 	// userID 0 and an empty hash when there is nothing to compare, so every path costs one HMAC.
 	Match func(userID int64, storedHash string) bool
-	// Fail returns the user's counters after one more wrong code.
-	Fail func(c CodeCounters) CodeCounters
-	// Locked reports whether counters lock the code path at Now.
-	Locked func(c CodeCounters) bool
 }
 
 // consumeTx marks a token used; exactly one row must change, else ErrTokenInvalid.
@@ -71,21 +69,30 @@ func (s *Store) withLink(ctx context.Context, purpose, tokenHash string, now tim
 	return s.withLinkAfter(ctx, purpose, tokenHash, now, nil, fn)
 }
 
-// withLinkAfter is withLink with before run first in the transaction, with the token's user id, for
-// the locks that come before the account (lock order at DeleteTeam: team rows).
+// tokenOwner is a token's account and team, read without a lock before its transaction: neither
+// column of an email_token row ever changes after the insert, so the transaction can lock them
+// first, in lock order, and the locked row still names the same pair.
+type tokenOwner struct {
+	UserID int64         `db:"user_id"`
+	TeamID sql.NullInt64 `db:"team_id"`
+}
+
+// withLinkAfter is withLink with before run first in the transaction, with the token's account and
+// team, for the locks that come before the account (lock order at DeleteTeam: team rows).
 func (s *Store) withLinkAfter(ctx context.Context, purpose, tokenHash string, now time.Time,
-	before func(tx *sqlx.Tx, userID int64) error, fn func(tx *sqlx.Tx, t tokenRow, u User) error) error {
-	var uid int64
-	if err := s.db.GetContext(ctx, &uid, `SELECT user_id FROM email_token WHERE token_hash = ? AND purpose = ?`,
+	before func(tx *sqlx.Tx, owner tokenOwner) error, fn func(tx *sqlx.Tx, t tokenRow, u User) error) error {
+	var owner tokenOwner
+	if err := s.db.GetContext(ctx, &owner, `SELECT user_id, team_id FROM email_token WHERE token_hash = ? AND purpose = ?`,
 		tokenHash, purpose); err != nil {
 		if isNoRows(err) {
 			return ErrTokenInvalid
 		}
 		return fmt.Errorf("platformstore: find token: %w", err)
 	}
+	uid := owner.UserID
 	return s.inTx(ctx, func(tx *sqlx.Tx) error {
 		if before != nil {
-			if err := before(tx, uid); err != nil {
+			if err := before(tx, owner); err != nil {
 				return err
 			}
 		}
@@ -115,9 +122,8 @@ WHERE token_hash = ? AND purpose = ? FOR UPDATE`, tokenHash, purpose); err != ni
 }
 
 // withCode checks a typed code against the user's newest live letter of the purpose. A wrong code
-// counts against the letter (dead at MaxRowAttempts) and the user (Fail/Locked) and commits those
-// counters before answering ErrTokenInvalid; a right one consumes the letter, clears the user's
-// counters and runs fn in the same transaction.
+// counts against the persistent (account, source) attempt key before answering ErrTokenInvalid; a
+// right one consumes the letter, clears that source's failures and runs fn in the same transaction.
 func (s *Store) withCode(ctx context.Context, a CodeAttempt, fn func(tx *sqlx.Tx, t tokenRow, u User) error) error {
 	return s.withCodeAfter(ctx, a, nil, fn)
 }
@@ -126,6 +132,10 @@ func (s *Store) withCode(ctx context.Context, a CodeAttempt, fn func(tx *sqlx.Tx
 // the account (lock order at DeleteTeam: team rows).
 func (s *Store) withCodeAfter(ctx context.Context, a CodeAttempt, before func(tx *sqlx.Tx) error,
 	fn func(tx *sqlx.Tx, t tokenRow, u User) error) error {
+	if err := validAttempt(a.AttemptKey, a.Policy); err != nil {
+		return err
+	}
+	a.Now = a.Now.UTC().Truncate(time.Millisecond)
 	wrong := false
 	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
 		if before != nil {
@@ -133,17 +143,25 @@ func (s *Store) withCodeAfter(ctx context.Context, a CodeAttempt, before func(tx
 				return err
 			}
 		}
-		u, err := lockUserByEmail(ctx, tx, a.Email)
-		if errors.Is(err, ErrUserNotFound) {
-			a.Match(0, "")
-			return ErrTokenInvalid
-		}
+		blocked, err := lockAuthAttemptBlockedTx(ctx, tx, a.AttemptKey, a.Now)
 		if err != nil {
 			return err
 		}
-		if a.Locked(u.Counters()) {
+		if blocked {
 			a.Match(0, "")
 			return ErrTokenInvalid
+		}
+		u, err := lockUserByEmail(ctx, tx, a.Email)
+		if errors.Is(err, ErrUserNotFound) {
+			a.Match(0, "")
+			if _, err := recordAuthFailureTx(ctx, tx, a.AttemptKey, a.Now, a.Policy); err != nil {
+				return err
+			}
+			wrong = true
+			return nil
+		}
+		if err != nil {
+			return err
 		}
 		var t tokenRow
 		err = tx.GetContext(ctx, &t, `SELECT `+tokenColumns+` FROM email_token
@@ -153,8 +171,11 @@ ORDER BY id DESC LIMIT 1 FOR UPDATE`, u.ID, a.Purpose, a.Now)
 		if err != nil && !isNoRows(err) {
 			return fmt.Errorf("platformstore: lock code token: %w", err)
 		}
-		if found && t.CodeAttempts < a.MaxRowAttempts && a.Match(u.ID, t.CodeHash.String) {
+		if found && a.Match(u.ID, t.CodeHash.String) {
 			if err := consumeTx(ctx, tx, t.ID, a.Now); err != nil {
+				return err
+			}
+			if err := clearAuthAttemptTx(ctx, tx, a.AttemptKey); err != nil {
 				return err
 			}
 			if err := clearCodeFailuresTx(ctx, tx, u.ID); err != nil {
@@ -162,19 +183,11 @@ ORDER BY id DESC LIMIT 1 FOR UPDATE`, u.ID, a.Purpose, a.Now)
 			}
 			return fn(tx, t, u)
 		}
-		if !found || t.CodeAttempts >= a.MaxRowAttempts {
+		if !found {
 			a.Match(0, "")
 		}
-		// Wrong: count it on the letter and on the user, and keep those counts.
-		if found {
-			if _, err := tx.ExecContext(ctx, `UPDATE email_token SET code_attempts = code_attempts + 1 WHERE id = ?`, t.ID); err != nil {
-				return fmt.Errorf("platformstore: count code attempt: %w", err)
-			}
-		}
-		c := a.Fail(u.Counters())
-		if _, err := tx.ExecContext(ctx, `UPDATE platform_user SET code_failures = ?, code_failures_since = ?,
-code_locked_until = ? WHERE id = ?`, c.Failures, c.Since, c.LockedUntil, u.ID); err != nil {
-			return fmt.Errorf("platformstore: count code failure: %w", err)
+		if _, err := recordAuthFailureTx(ctx, tx, a.AttemptKey, a.Now, a.Policy); err != nil {
+			return err
 		}
 		wrong = true
 		return nil
@@ -183,10 +196,41 @@ code_locked_until = ? WHERE id = ?`, c.Failures, c.Since, c.LockedUntil, u.ID); 
 		return err
 	}
 	if wrong {
+		if err := cleanAuthAttempts(ctx, s.db, a.Now); err != nil {
+			return err
+		}
 		return ErrTokenInvalid
 	}
 	return nil
 }
+
+// lockVerifyTeamTx locks the team a verify letter names, first in the confirm's transaction (lock
+// order: the team row before the account and the token). The pending sweep takes the same team row
+// first and that team's tokens after it; a confirm that held its token while it waited for the team
+// closed a cycle with it (deadlock). A team that is gone locks nothing: verifyTx refuses it.
+func (s *Store) lockVerifyTeamTx(ctx context.Context, tx *sqlx.Tx, teamID sql.NullInt64) error {
+	if !teamID.Valid {
+		return nil
+	}
+	var id int64
+	err := tx.GetContext(ctx, &id, `SELECT id FROM team WHERE id = ? FOR UPDATE`, teamID.Int64)
+	if err != nil && !isNoRows(err) {
+		return fmt.Errorf("platformstore: lock verify team: %w", err)
+	}
+	if err == nil && s.hooks.verifyTeamLocked != nil {
+		s.hooks.verifyTeamLocked(id)
+	}
+	return nil
+}
+
+// errVerifyTeamMoved: the newest live verify letter of the account names another team than the one
+// the confirm locked first (a new letter landed between the unlocked read and the lock); the
+// transaction rolls back, consume and counters with it, and the confirm starts over.
+var errVerifyTeamMoved = errors.New("platformstore: verify letter team moved")
+
+// verifyLockAttempts bounds restarts when a newer verify letter lands between the unlocked plan and
+// the transaction. Every attempt must keep the actual letter pinned to the team locked first.
+const verifyLockAttempts = 3
 
 // VerifyResult is a confirmed sign-up: the workspace to hand the person to.
 type VerifyResult struct {
@@ -292,7 +336,14 @@ WHERE is_operator = 1 AND status = 'active' AND email IS NOT NULL ORDER BY id`);
 func (s *Store) VerifyByLink(ctx context.Context, tokenHash string, now time.Time, handoff NewToken, rootSID string,
 	review Review) (VerifyResult, error) {
 	var res VerifyResult
-	err := s.withLink(ctx, "verify", tokenHash, now, func(tx *sqlx.Tx, t tokenRow, u User) error {
+	var pinned sql.NullInt64
+	err := s.withLinkAfter(ctx, "verify", tokenHash, now, func(tx *sqlx.Tx, owner tokenOwner) error {
+		pinned = owner.TeamID
+		return s.lockVerifyTeamTx(ctx, tx, owner.TeamID)
+	}, func(tx *sqlx.Tx, t tokenRow, u User) error {
+		if t.TeamID != pinned {
+			return ErrTokenInvalid // never: a token's team does not change
+		}
 		if err := clearCodeFailuresTx(ctx, tx, u.ID); err != nil {
 			return err
 		}
@@ -340,11 +391,36 @@ WHERE e.token_hash = ? AND e.purpose = 'verify' AND e.used_at IS NOT NULL AND e.
 func (s *Store) VerifyByCode(ctx context.Context, a CodeAttempt, handoff NewToken, rootSID string, review Review) (VerifyResult, error) {
 	var res VerifyResult
 	a.Purpose = "verify"
-	err := s.withCode(ctx, a, func(tx *sqlx.Tx, t tokenRow, u User) error {
-		r, err := verifyTx(ctx, tx, t, u, handoff, rootSID, review, a.Now)
-		res = r
-		return err
-	})
+	var err error
+	for attempt := 1; attempt <= verifyLockAttempts; attempt++ {
+		// The team of the letter the code will be checked against, read without a lock, is locked
+		// first (lockVerifyTeamTx); the locked newest letter must still name it.
+		var pinned sql.NullInt64
+		if perr := s.db.GetContext(ctx, &pinned, `SELECT e.team_id FROM email_token e JOIN platform_user u ON u.id = e.user_id
+WHERE u.email = ? AND e.purpose = ? AND e.used_at IS NULL AND e.expires_at > ? AND e.code_hash IS NOT NULL
+ORDER BY e.id DESC LIMIT 1`, a.Email, a.Purpose, a.Now); perr != nil && !isNoRows(perr) {
+			return VerifyResult{}, fmt.Errorf("platformstore: find verify letter: %w", perr)
+		}
+		if s.hooks.verifyCodePinned != nil {
+			s.hooks.verifyCodePinned(pinned.Int64)
+		}
+		err = s.withCodeAfter(ctx, a, func(tx *sqlx.Tx) error {
+			return s.lockVerifyTeamTx(ctx, tx, pinned)
+		}, func(tx *sqlx.Tx, t tokenRow, u User) error {
+			if t.TeamID != pinned {
+				return errVerifyTeamMoved
+			}
+			r, err := verifyTx(ctx, tx, t, u, handoff, rootSID, review, a.Now)
+			res = r
+			return err
+		})
+		if !errors.Is(err, errVerifyTeamMoved) {
+			break
+		}
+	}
+	if errors.Is(err, errVerifyTeamMoved) {
+		return VerifyResult{}, fmt.Errorf("%w: verify letter kept changing", ErrTryAgain)
+	}
 	if err == nil {
 		s.dir.Invalidate(res.TeamID)
 	}
@@ -405,6 +481,16 @@ WHERE t.token_hash = ? AND t.purpose = 'reset' AND t.used_at IS NULL AND t.expir
 // an unlocked account. It counts nothing: on false the caller runs ResetByCode with no hash, which
 // counts the miss; on true it hashes and ResetByCode re-checks under locks.
 func (s *Store) ResetCodeMatches(ctx context.Context, a CodeAttempt) (bool, error) {
+	if err := validAttempt(a.AttemptKey, a.Policy); err != nil {
+		return false, err
+	}
+	blocked, err := s.AuthAttemptBlocked(ctx, a.AttemptKey, a.Now, a.Policy)
+	if err != nil || blocked {
+		if blocked {
+			a.Match(0, "")
+		}
+		return false, err
+	}
 	u, err := s.UserByEmail(ctx, a.Email)
 	if errors.Is(err, ErrUserNotFound) {
 		a.Match(0, "")
@@ -413,7 +499,7 @@ func (s *Store) ResetCodeMatches(ctx context.Context, a CodeAttempt) (bool, erro
 	if err != nil {
 		return false, err
 	}
-	if u.Status == UserDisabled || u.Status == UserDeleted || a.Locked(u.Counters()) {
+	if u.Status == UserDisabled || u.Status == UserDeleted {
 		a.Match(0, "")
 		return false, nil
 	}
@@ -427,10 +513,6 @@ ORDER BY id DESC LIMIT 1`, u.ID, a.Now)
 	}
 	if err != nil {
 		return false, fmt.Errorf("platformstore: reset code: %w", err)
-	}
-	if t.CodeAttempts >= a.MaxRowAttempts {
-		a.Match(0, "")
-		return false, nil
 	}
 	return a.Match(u.ID, t.CodeHash.String), nil
 }

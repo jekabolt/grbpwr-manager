@@ -33,3 +33,31 @@ func TestTeamLogoHandlerLimitsEachIP(t *testing.T) {
 		t.Fatalf("other IP = %d, want an independent bucket", code)
 	}
 }
+
+func TestTeamLogoHandlerUsesTrustedProxyClientIP(t *testing.T) {
+	middleware.SetTrustedProxyHops(1)
+	t.Cleanup(func() { middleware.SetTrustedProxyHops(1) })
+	s := &Server{rateLimiter: newAuthRateLimiter()}
+	t.Cleanup(s.rateLimiter.stop)
+	h := middleware.ClientIdentifier(s.TeamLogoHandler())
+	request := func(client string) int {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/api/auth/team-logo/acme", nil)
+		r.RemoteAddr = "198.51.100.10:443"
+		r.Header.Set("X-Forwarded-For", client+", 198.51.100.10")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	for range teamLogoMaxPerIP {
+		if code := request("192.0.2.10"); code != http.StatusNotFound {
+			t.Fatalf("trusted client request = %d", code)
+		}
+	}
+	if code := request("192.0.2.10"); code != http.StatusTooManyRequests {
+		t.Fatalf("trusted client above limit = %d, want 429", code)
+	}
+	if code := request("192.0.2.11"); code != http.StatusNotFound {
+		t.Fatalf("independent trusted client = %d", code)
+	}
+}

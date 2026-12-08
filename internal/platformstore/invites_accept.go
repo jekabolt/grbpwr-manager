@@ -222,20 +222,23 @@ func lockLiveInviteTx(ctx context.Context, tx *sqlx.Tx, teamID int64, tokenHash 
 
 // inviteTeam reads, outside any transaction, which team the invite of tokenHash belongs to, so
 // the accept can lock the team row before the invite. ErrTokenInvalid when there is none.
-func (s *Store) inviteTeam(ctx context.Context, tokenHash string) (int64, error) {
-	var teamID int64
-	if err := s.db.GetContext(ctx, &teamID, `SELECT team_id FROM team_invite WHERE token_hash = ?`, tokenHash); err != nil {
-		if isNoRows(err) {
-			return 0, ErrTokenInvalid
-		}
-		return 0, fmt.Errorf("platformstore: find invite: %w", err)
+func (s *Store) inviteTeam(ctx context.Context, tokenHash string) (int64, string, error) {
+	var row struct {
+		TeamID int64  `db:"team_id"`
+		Email  string `db:"email"`
 	}
-	return teamID, nil
+	if err := s.db.GetContext(ctx, &row, `SELECT team_id, email FROM team_invite WHERE token_hash = ?`, tokenHash); err != nil {
+		if isNoRows(err) {
+			return 0, "", ErrTokenInvalid
+		}
+		return 0, "", fmt.Errorf("platformstore: find invite: %w", err)
+	}
+	return row.TeamID, row.Email, nil
 }
 
 // reserveInvite is step 1 of AcceptInvite.
 func (s *Store) reserveInvite(ctx context.Context, p AcceptParams) (AcceptResult, Invite, error) {
-	teamID, err := s.inviteTeam(ctx, p.TokenHash)
+	teamID, inviteEmail, err := s.inviteTeam(ctx, p.TokenHash)
 	if err != nil {
 		return AcceptResult{}, Invite{}, err
 	}
@@ -244,72 +247,77 @@ func (s *Store) reserveInvite(ctx context.Context, p AcceptParams) (AcceptResult
 		inv   Invite
 		swept []int64
 	)
-	err = s.inTx(ctx, func(tx *sqlx.Tx) error {
-		res, swept = AcceptResult{}, nil
-		var err error
-		if inv, err = lockLiveInviteTx(ctx, tx, teamID, p.TokenHash, p.Now); err != nil {
+	err = s.withPendingAccountTeamLocks(ctx, inviteEmail,
+		func(context.Context) ([]int64, error) { return []int64{teamID}, nil },
+		func(tx *sqlx.Tx) error {
+			var err error
+			inv, err = lockLiveInviteTx(ctx, tx, teamID, p.TokenHash, p.Now)
+			if err == nil && inv.Email != inviteEmail {
+				return ErrTokenInvalid
+			}
 			return err
-		}
-		if p.Provider != nil {
-			if res, swept, err = reserveProviderAccountTx(ctx, tx, inv, p); err != nil {
-				return err
+		}, func(tx *sqlx.Tx, u User, userErr error) error {
+			res, swept = AcceptResult{}, nil
+			var err error
+			if p.Provider != nil {
+				if res, swept, err = reserveProviderAccountTx(ctx, tx, inv, p, u, userErr); err != nil {
+					return err
+				}
+				return reserveMembershipTx(ctx, tx, inv, res.UserID, p.Now)
+			}
+			switch {
+			case errors.Is(userErr, ErrUserNotFound):
+				if p.TermsVersion == "" {
+					return ErrTermsRequired
+				}
+				verified := p.Now
+				handle, fixed := p.Handle, true
+				if handle == "" {
+					handle, fixed = p.HandleBase, false
+				}
+				id, h, err := insertUserTx(ctx, tx, inv.Email, p.NewPasswordHash, UserActive, &verified, false, handle, fixed, p.TermsVersion,
+					p.FirstName, p.LastName, p.Now)
+				if err != nil {
+					return err
+				}
+				res.UserID, res.Handle, res.Created = id, h, true
+			case userErr != nil:
+				return userErr
+			case u.Status == UserActive:
+				if p.PasswordMatches == nil || !p.PasswordMatches(u.PasswordHash) {
+					return ErrWrongPassword
+				}
+				// After the password: the membership state is not told to someone who only holds the link.
+				var active int
+				if err := tx.GetContext(ctx, &active, `SELECT COUNT(*) FROM team_member
+WHERE team_id = ? AND user_id = ? AND status = 'active'`, inv.TeamID, u.ID); err != nil {
+					return fmt.Errorf("platformstore: read membership: %w", err)
+				}
+				if active > 0 {
+					return ErrAlreadyMember
+				}
+				res.UserID, res.Handle = u.ID, u.Handle
+			case u.Status == UserPending:
+				// The invite proves the inbox: the half-finished sign-up becomes a verified account.
+				if _, err := tx.ExecContext(ctx, `UPDATE platform_user SET password_hash = ?, status = 'active',
+email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?`, p.NewPasswordHash, p.Now, u.ID); err != nil {
+					return fmt.Errorf("platformstore: activate invited user: %w", err)
+				}
+				if err := setNamesIfEmptyTx(ctx, tx, u.ID, p.FirstName, p.LastName); err != nil {
+					return err
+				}
+				res.UserID, res.Handle = u.ID, u.Handle
+			case u.Status == UserDeleted:
+				// After the password, as for an active account: only its holder learns it is deleted.
+				if p.PasswordMatches == nil || !p.PasswordMatches(u.PasswordHash) {
+					return ErrWrongPassword
+				}
+				return deletedAccountErr(u, p.Now)
+			default:
+				return ErrTokenInvalid
 			}
 			return reserveMembershipTx(ctx, tx, inv, res.UserID, p.Now)
-		}
-		u, err := lockUserByEmail(ctx, tx, inv.Email)
-		switch {
-		case errors.Is(err, ErrUserNotFound):
-			if p.TermsVersion == "" {
-				return ErrTermsRequired
-			}
-			verified := p.Now
-			handle, fixed := p.Handle, true
-			if handle == "" {
-				handle, fixed = p.HandleBase, false
-			}
-			id, h, err := insertUserTx(ctx, tx, inv.Email, p.NewPasswordHash, UserActive, &verified, false, handle, fixed, p.TermsVersion,
-				p.FirstName, p.LastName, p.Now)
-			if err != nil {
-				return err
-			}
-			res.UserID, res.Handle, res.Created = id, h, true
-		case err != nil:
-			return err
-		case u.Status == UserActive:
-			if p.PasswordMatches == nil || !p.PasswordMatches(u.PasswordHash) {
-				return ErrWrongPassword
-			}
-			// After the password: the membership state is not told to someone who only holds the link.
-			var active int
-			if err := tx.GetContext(ctx, &active, `SELECT COUNT(*) FROM team_member
-WHERE team_id = ? AND user_id = ? AND status = 'active'`, inv.TeamID, u.ID); err != nil {
-				return fmt.Errorf("platformstore: read membership: %w", err)
-			}
-			if active > 0 {
-				return ErrAlreadyMember
-			}
-			res.UserID, res.Handle = u.ID, u.Handle
-		case u.Status == UserPending:
-			// The invite proves the inbox: the half-finished sign-up becomes a verified account.
-			if _, err := tx.ExecContext(ctx, `UPDATE platform_user SET password_hash = ?, status = 'active',
-email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?`, p.NewPasswordHash, p.Now, u.ID); err != nil {
-				return fmt.Errorf("platformstore: activate invited user: %w", err)
-			}
-			if err := setNamesIfEmptyTx(ctx, tx, u.ID, p.FirstName, p.LastName); err != nil {
-				return err
-			}
-			res.UserID, res.Handle = u.ID, u.Handle
-		case u.Status == UserDeleted:
-			// After the password, as for an active account: only its holder learns it is deleted.
-			if p.PasswordMatches == nil || !p.PasswordMatches(u.PasswordHash) {
-				return ErrWrongPassword
-			}
-			return deletedAccountErr(u, p.Now)
-		default:
-			return ErrTokenInvalid
-		}
-		return reserveMembershipTx(ctx, tx, inv, res.UserID, p.Now)
-	})
+		})
 	for _, id := range swept {
 		s.dir.Invalidate(id)
 	}
@@ -331,7 +339,8 @@ VALUES (?, ?, ?, 'joining', ?) ON DUPLICATE KEY UPDATE status = IF(status = 'act
 // checked before any lookup; the identity is read without a lock (its unique key settles a
 // concurrent link), the invited account FOR UPDATE (lock order: team, account, its identities).
 // Returns the team ids a pending claim deleted (the caller drops them from the directory cache).
-func reserveProviderAccountTx(ctx context.Context, tx *sqlx.Tx, inv Invite, p AcceptParams) (AcceptResult, []int64, error) {
+func reserveProviderAccountTx(ctx context.Context, tx *sqlx.Tx, inv Invite, p AcceptParams,
+	u User, userErr error) (AcceptResult, []int64, error) {
 	in := *p.Provider
 	if p.ProviderEmail == "" || p.ProviderEmail != inv.Email || !in.EmailVerified || !in.EmailAuthoritative {
 		return AcceptResult{}, nil, ErrInviteMismatch
@@ -345,9 +354,8 @@ func reserveProviderAccountTx(ctx context.Context, tx *sqlx.Tx, inv Invite, p Ac
 		res   AcceptResult
 		swept []int64
 	)
-	u, err := lockUserByEmail(ctx, tx, inv.Email)
 	switch {
-	case errors.Is(err, ErrUserNotFound):
+	case errors.Is(userErr, ErrUserNotFound):
 		if len(known) > 0 {
 			return AcceptResult{}, nil, ErrInviteMismatch // the identity is another account's
 		}
@@ -368,8 +376,8 @@ func reserveProviderAccountTx(ctx context.Context, tx *sqlx.Tx, inv Invite, p Ac
 			return AcceptResult{}, nil, err
 		}
 		res = AcceptResult{UserID: id, Handle: h, Created: true}
-	case err != nil:
-		return AcceptResult{}, nil, err
+	case userErr != nil:
+		return AcceptResult{}, nil, userErr
 	case len(known) > 0 && known[0] != u.ID:
 		return AcceptResult{}, nil, ErrInviteMismatch
 	case u.IsOperator:

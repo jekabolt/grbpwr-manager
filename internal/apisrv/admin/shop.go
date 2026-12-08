@@ -38,6 +38,10 @@ type ShopWiring struct {
 	// legacy hosts and their registrable domains (grbpwr.com, lekalo.studio, ...). The base domain,
 	// the shop zone and the API host are refused with their registrable domains anyway.
 	Reserved []string
+	// TeamOne are domains that belong to team #1 (grbpwr.com): refused for every other team, and
+	// attachable under by team #1 itself. Exact Reserved hosts under them (admin.grbpwr.com) stay
+	// refused for team #1 too; only the registrable domain itself is lifted for it.
+	TeamOne []string
 	// Payments is the team shops' Stripe (shoppay.Service, lane X18-L3); nil = Stripe RPCs answer
 	// stripe_not_ready and team-shop card payments are refused.
 	Payments ShopPayments
@@ -111,6 +115,15 @@ func (s *Server) shopChanged(ctx context.Context, teamID int64) {
 		s.shopW.Invalidate(teamID)
 	}
 	s.revalidateAsync(ctx, &dto.RevalidationData{Profile: true})
+}
+
+// ShopProfileChanged redraws a team shop's profile after a change made outside this server (the
+// platform console: operator close/reopen, team features), on the same bounded, shutdown-aware path.
+func (s *Server) ShopProfileChanged(teamID int64) {
+	if teamID <= 0 {
+		return
+	}
+	s.revalidateAsync(tenant.With(context.Background(), tenant.Team{ID: teamID}), &dto.RevalidationData{Profile: true})
 }
 
 // attachShopSubdomain puts the team's platform address on the storefront project (the domain
@@ -325,19 +338,48 @@ func (s *Server) SetShopEnabled(ctx context.Context, req *pb_admin.SetShopEnable
 
 // customHost normalizes a domain a team attaches and refuses one that is the platform's or the
 // storefront's: the base domain, the shop zone, the API host, every reserved domain, and every host
-// under the registrable domain of any of them (www.grbpwr.com, api.lekalo.studio, ...).
-func (s *Server) customHost(raw string) (string, error) {
+// under the registrable domain of any of them (www.grbpwr.com, api.lekalo.studio, ...). Team #1's
+// own domains (ShopWiring.TeamOne) are refused for every other team and open to team #1, except the
+// exact reserved hosts under them.
+func (s *Server) customHost(teamID int64, raw string) (string, error) {
 	h := shop.NormHost(raw)
 	cfg := s.platform.cfg
 	own := []string{cfg.BaseDomain, s.shopZone(), shop.OriginHost(cfg.APIBase())}
+	var teamOne []string
 	if s.shopW != nil {
 		own = append(own, s.shopW.Reserved...)
+		teamOne = s.shopW.TeamOne
 	}
-	refused := append(append([]string{}, own...), shop.RegistrableDomains(own...)...)
+	// The exact hosts always bind; only a registrable domain derived from them (grbpwr.com from
+	// admin.grbpwr.com) is lifted for team #1 under its own domains.
+	refused := append([]string{}, own...)
+	for _, d := range shop.RegistrableDomains(own...) {
+		if teamID == tenant.TeamOneID && teamOneDomain(d, teamOne) {
+			continue
+		}
+		refused = append(refused, d)
+	}
+	if teamID != tenant.TeamOneID {
+		refused = append(refused, teamOne...)
+	}
 	if err := shop.ValidCustomHost(h, refused...); err != nil {
 		return "", err
 	}
 	return h, nil
+}
+
+// teamOneDomain reports whether d is a registrable domain (no host part) under one of team #1's own.
+func teamOneDomain(d string, teamOne []string) bool {
+	d = shop.NormHost(d)
+	if reg := shop.RegistrableDomains(d); len(reg) != 1 || reg[0] != d {
+		return false
+	}
+	for _, t := range teamOne {
+		if shop.Under(d, t) {
+			return true
+		}
+	}
+	return false
 }
 
 func shopRecords(rs []shop.Record) []platformstore.ShopRecord {
@@ -373,7 +415,7 @@ func (s *Server) AttachShopDomain(ctx context.Context, req *pb_admin.AttachShopD
 	if err := s.legacyShop(p); err != nil {
 		return nil, err
 	}
-	host, err := s.customHost(req.GetHost())
+	host, err := s.customHost(p.w.Team.ID, req.GetHost())
 	if err != nil {
 		return nil, shopErr(ctx, "attach", err)
 	}
@@ -418,7 +460,7 @@ func (s *Server) attachWWW(ctx context.Context, p peopleCtx, apex string) {
 	if reg := shop.RegistrableDomains(apex); len(reg) != 1 || reg[0] != apex {
 		return // a subdomain ("shop.brand.com") gets no sibling
 	}
-	www, err := s.customHost("www." + apex)
+	www, err := s.customHost(p.w.Team.ID, "www."+apex)
 	if err != nil {
 		return
 	}

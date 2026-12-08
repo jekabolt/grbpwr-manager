@@ -4,7 +4,6 @@ import (
 	"errors"
 	"regexp"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
@@ -35,7 +34,7 @@ func CleanPersonName(s string) (string, error) {
 		return "", errBadName
 	}
 	for _, r := range s {
-		if unicode.IsControl(r) {
+		if invisibleIdentityRune(r) {
 			return "", errBadName
 		}
 	}
@@ -55,7 +54,7 @@ func SplitFullName(s string) (first, last string, err error) {
 		return "", "", errBadName
 	}
 	for _, r := range s {
-		if unicode.IsControl(r) {
+		if invisibleIdentityRune(r) {
 			return "", "", errBadName
 		}
 	}
@@ -77,6 +76,14 @@ func SplitFullName(s string) (first, last string, err error) {
 // 2–30 of [a-z0-9._-] starting with a letter or digit, not a reserved actor name and not "me".
 // errBadUsername otherwise.
 func NormalizePublicUsername(s string) (string, error) {
+	if !utf8.ValidString(s) {
+		return "", errBadUsername
+	}
+	for _, r := range s {
+		if invisibleIdentityRune(r) {
+			return "", errBadUsername
+		}
+	}
 	s = strings.ToLower(strings.TrimSpace(s))
 	s = strings.TrimPrefix(s, "@")
 	if !usernamePattern.MatchString(s) || s == "me" || entity.AIActorIsReserved(s) {

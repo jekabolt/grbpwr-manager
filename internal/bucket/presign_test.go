@@ -1,11 +1,13 @@
 package bucket
 
 import (
+	"context"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
@@ -178,9 +180,13 @@ func offlinePresignBucket(t *testing.T) *Bucket {
 	if err != nil {
 		t.Fatalf("minio.New: %v", err)
 	}
-	return &Bucket{Client: cli, Config: &Config{
+	b := &Bucket{Client: cli, Config: &Config{
 		S3BucketName: "grbpwr", S3Endpoint: "fra1.digitaloceanspaces.com",
 	}}
+	b.UseTeamLookup(func(_ context.Context, id int64) (tenant.Team, error) {
+		return tenant.Team{ID: id, Status: tenant.StatusActive}, nil
+	})
+	return b
 }
 
 func presignCacheSize() int {

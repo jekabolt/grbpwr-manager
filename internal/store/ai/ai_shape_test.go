@@ -153,6 +153,7 @@ var statements = map[string]string{
 	"insertAIRouteCandidate":   insertAIRouteCandidate,
 	"upsertAIModel":            upsertAIModel,
 	"insertAIModelIfAbsent":    insertAIModelIfAbsent,
+	"lockAICappedAdmission":    lockAICappedAdmission,
 	"insertAICall":             insertAICall,
 	"finishAICall":             finishAICall,
 	"priceAcceptedAICall":      priceAcceptedAICall,
@@ -160,6 +161,7 @@ var statements = map[string]string{
 	"spendByProvider":          spendByProvider,
 	"spendTheirByProvider":     spendTheirByProvider,
 	"spendByActor":             spendByActor,
+	"spendSince":               spendSince,
 	"upsertAICostDaily":        upsertAICostDaily,
 	"selectAIUsageSnapshot":    selectAIUsageSnapshot,
 	"upsertAIUsageSnapshot":    upsertAIUsageSnapshot,
@@ -286,6 +288,7 @@ func TestAIStoreShapeEveryStatementBindsExactlyItsParams(t *testing.T) {
 		"insertAIRouteCandidate":   {"purpose": "threed", "position": 1, "provider_key": "", "model": "", "by": "jeka"},
 		"upsertAIModel":            {"provider_key": "fal", "model": "x", "label": "", "kind": "threed", "disabled": false, "by": "jeka"},
 		"insertAIModelIfAbsent":    {"provider_key": "fal", "model": "x", "kind": "threed", "by": "jeka"},
+		"lockAICappedAdmission":    nil,
 		"insertAICall":             begin,
 		"finishAICall":             finish,
 		"priceAcceptedAICall":      priced,
@@ -293,6 +296,7 @@ func TestAIStoreShapeEveryStatementBindsExactlyItsParams(t *testing.T) {
 		"spendByProvider":          {"from_day": "2026-09-01", "to_day": "2026-09-27"},
 		"spendTheirByProvider":     {"from_day": "2026-09-01", "to_day": "2026-09-27"},
 		"spendByActor":             {"from_day": "2026-09-01", "to_day": "2026-09-27"},
+		"spendSince":               {"from_day": "2026-09-01", "unpriced_usd": unpricedCallCeiling()},
 		"upsertAICostDaily":        cost,
 		"selectAIUsageSnapshot":    {"provider_key": "openrouter"},
 		"upsertAIUsageSnapshot":    base,
@@ -433,7 +437,7 @@ var (
 		"by": true, "order": true, "sum": true, "count": true, "max": true, "min": true, "case": true, "when": true,
 		"then": true, "else": true, "end": true, "between": true, "coalesce": true, "if": true,
 		"update": true, "set": true, "insert": true, "ignore": true, "into": true, "values": true,
-		"delete": true, "duplicate": true, "key": true, "limit": true,
+		"delete": true, "duplicate": true, "key": true, "limit": true, "for": true,
 	}
 )
 
@@ -1136,6 +1140,69 @@ func TestAIStoreShapeBeginCallBindsTheRowItPromises(t *testing.T) {
 		if _, err := beginCallParams(bad); err == nil {
 			t.Fatalf("%s: a row the columns cannot hold was accepted", name)
 		}
+	}
+}
+
+// TestAIStoreShapeCappedAdmissionIsOneLockedTransaction pins the production half of the cap gate:
+// the per-team singleton is locked first, the liability counts every non-free NULL at the shared
+// ceiling, and the dispatching row is inserted in that same transaction only while below the cap.
+// MUTATIONS: removing FOR UPDATE, using SUM(cost_usd), or inserting after txFunc returns makes this
+// test red.
+func TestAIStoreShapeCappedAdmissionIsOneLockedTransaction(t *testing.T) {
+	if !strings.Contains(strings.ToUpper(lockAICappedAdmission), "AI_SETTINGS") ||
+		!strings.Contains(strings.ToUpper(lockAICappedAdmission), "FOR UPDATE") {
+		t.Fatal("capped admission must lock the team's ai_settings singleton FOR UPDATE")
+	}
+	flatSpend := strings.Join(strings.Fields(spendSince), " ")
+	if !strings.Contains(flatSpend, "cost_usd IS NULL AND status <> 'free' AND NOT (status = 'failed' AND engaged = 0) THEN :unpriced_usd") {
+		t.Fatalf("unpriced non-free rows (except never-sent failures) do not carry the ceiling: %s", flatSpend)
+	}
+
+	spent := decimal.RequireFromString("19.75")
+	db := &recDB{onExec: func(string, []any) (sql.Result, error) {
+		return recResult{rows: 1, id: 4242}, nil
+	}}
+	db.onGet = func(dest any, q string, _ []any) error {
+		switch nameOf(t, q) {
+		case "lockAICappedAdmission":
+			*(dest.(*int)) = 1
+		case "spendSince":
+			*(dest.(*decimal.Decimal)) = spent
+		default:
+			t.Fatalf("unexpected get: %s", firstLine(q))
+		}
+		return nil
+	}
+	tx := 0
+	id, gotSpent, admitted, err := newRecStore(db, &tx).AdmitCall(
+		context.Background(), sampleStart(), "2026-09-01", decimal.NewFromInt(20))
+	if err != nil || !admitted || id != 4242 || !gotSpent.Equal(spent) {
+		t.Fatalf("AdmitCall = (%d, %s, %v, %v)", id, gotSpent, admitted, err)
+	}
+	if tx != 1 {
+		t.Fatalf("AdmitCall ran %d transactions, want 1", tx)
+	}
+	if got := sequence(t, db); !slices.Equal(got, []string{
+		"lockAICappedAdmission", "spendSince", "insertAICall",
+	}) {
+		t.Fatalf("admission sent %v", got)
+	}
+	spendCall := findCall(t, db, "spendSince")
+	ceiling := argOf(t, spendSince, spendCall.args, "unpriced_usd").(decimal.Decimal)
+	if !ceiling.Equal(decimal.RequireFromString(entity.AIUnpricedCallCeilingUSD)) {
+		t.Fatalf("unpriced ceiling = %s", ceiling)
+	}
+
+	// Exactly at the cap: lock and sum commit, but no row is inserted.
+	spent = decimal.NewFromInt(20)
+	db.calls = nil
+	id, gotSpent, admitted, err = newRecStore(db, &tx).AdmitCall(
+		context.Background(), sampleStart(), "2026-09-01", decimal.NewFromInt(20))
+	if err != nil || admitted || id != 0 || !gotSpent.Equal(spent) {
+		t.Fatalf("refused AdmitCall = (%d, %s, %v, %v)", id, gotSpent, admitted, err)
+	}
+	if got := sequence(t, db); !slices.Equal(got, []string{"lockAICappedAdmission", "spendSince"}) {
+		t.Fatalf("refusal sent %v", got)
 	}
 }
 

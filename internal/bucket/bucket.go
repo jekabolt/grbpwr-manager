@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/dependency"
+	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
@@ -85,10 +86,19 @@ type Bucket struct {
 	meter atomic.Pointer[meterBox]
 	// signer signs the urls of private team files (teamsign.go, lane X13); built on first use.
 	signer teamURLSigner
+	// teamByID is the uncached control-plane read used immediately before a file link or proxy read.
+	// Nil in teams mode fails closed. It is wired once at boot, before the server starts.
+	teamByID func(context.Context, int64) (tenant.Team, error)
 	// legacyLib*: the read client of the legacy library bucket (library_legacy.go), built on first use.
 	legacyLibOnce sync.Once
 	legacyLibCli  *minio.Client
 	legacyLibErr  error
+}
+
+// UseTeamLookup installs the uncached control-plane lookup used by file-read revocation gates.
+// It must not be a cached tenant.Directory lookup.
+func (b *Bucket) UseTeamLookup(byID func(context.Context, int64) (tenant.Team, error)) {
+	b.teamByID = byID
 }
 
 func New(c *Config, mediaStore dependency.Media) (dependency.FileStore, error) {

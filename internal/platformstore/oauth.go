@@ -256,11 +256,10 @@ func (s *Store) completeProvider(ctx context.Context, in ProviderSignIn, p Provi
 	}
 	var res ProviderResult
 	var swept []int64
-	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+	err := s.withPendingAccountTeamLocks(ctx, p.Email, nil, nil, func(tx *sqlx.Tx, u User, userErr error) error {
 		res, swept = ProviderResult{}, nil
-		u, err := lockUserByEmail(ctx, tx, p.Email)
 		switch {
-		case errors.Is(err, ErrUserNotFound):
+		case errors.Is(userErr, ErrUserNotFound):
 			hash, err := p.UnusableHash()
 			if err != nil {
 				return err
@@ -274,8 +273,8 @@ func (s *Store) completeProvider(ctx context.Context, in ProviderSignIn, p Provi
 				return err
 			}
 			res = ProviderResult{UserID: uid, Created: true}
-		case err != nil:
-			return err
+		case userErr != nil:
+			return userErr
 		case u.IsOperator:
 			return ErrProviderOperator
 		case u.Status == UserDisabled:
@@ -360,8 +359,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`, userID, in.Provider, in.Subject, email, in.Privat
 }
 
 // claimPendingTx is the pre-hijack claim of a pending account whose email the provider vouches
-// for, inside the caller's transaction that holds the account FOR UPDATE. Its pending teams go
-// first (with their logos; 2 before 1, see the lock order at DeleteTeam), then the credentials:
+// for, inside the caller's transaction that already holds its pending teams in id order and then
+// the account FOR UPDATE. Its pending teams go first (with their logos), then the credentials:
 // whoever typed the password of an unconfirmed sign-up loses it.
 func claimPendingTx(ctx context.Context, tx *sqlx.Tx, userID int64, p ProviderParams) ([]string, []int64, error) {
 	teams, err := deletePendingTeamsTx(ctx, tx, `created_by = ? AND status = 'pending'`, userID)

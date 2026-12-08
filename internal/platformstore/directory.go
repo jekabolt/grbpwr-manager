@@ -10,11 +10,15 @@ import (
 	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
+	"github.com/jekabolt/grbpwr-manager/internal/ttlsweep"
 	"github.com/jmoiron/sqlx"
 )
 
 // directoryTTL bounds how stale a cached team may be when nobody called Invalidate.
 const directoryTTL = 15 * time.Second
+
+// directoryCacheMax caps each of the two maps; expired entries are swept at most once a minute.
+const directoryCacheMax = 10000
 
 type cachedTeam struct {
 	team tenant.Team
@@ -29,6 +33,8 @@ type directory struct {
 	mu     sync.Mutex
 	byID   map[int64]cachedTeam
 	bySlug map[string]cachedTeam
+	// sweep drops entries past directoryTTL (a deleted team, a retired slug nobody asks for again).
+	sweep ttlsweep.Clock
 }
 
 var _ tenant.Directory = (*directory)(nil)
@@ -70,10 +76,12 @@ func (r teamRow) team() tenant.Team {
 
 const teamColumns = `id, slug, name, db_name, file_key, profile, status, schema_version, schema_min_code`
 
-func (d *directory) cached(m map[int64]cachedTeam, id int64) (tenant.Team, bool) {
+// cached reads d.byID under d.mu: a sweep in remember replaces the map, so the field must not be
+// read before the lock is held.
+func (d *directory) cached(id int64) (tenant.Team, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	c, ok := m[id]
+	c, ok := d.byID[id]
 	if !ok || d.now().Sub(c.at) > directoryTTL {
 		return tenant.Team{}, false
 	}
@@ -83,7 +91,13 @@ func (d *directory) cached(m map[int64]cachedTeam, id int64) (tenant.Team, bool)
 func (d *directory) remember(slug string, t tenant.Team) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	c := cachedTeam{team: t, at: d.now()}
+	now := d.now()
+	if d.sweep.Due(now, max(len(d.byID), len(d.bySlug)), directoryCacheMax) {
+		gone := func(c cachedTeam) bool { return now.Sub(c.at) > directoryTTL }
+		d.byID = ttlsweep.Sweep(d.byID, gone, directoryCacheMax)
+		d.bySlug = ttlsweep.Sweep(d.bySlug, gone, directoryCacheMax)
+	}
+	c := cachedTeam{team: t, at: now}
 	d.byID[t.ID] = c
 	d.bySlug[slug] = c
 }
@@ -93,8 +107,22 @@ func (d *directory) ByID(ctx context.Context, id int64) (tenant.Team, error) {
 	if id <= 0 {
 		return tenant.Team{}, tenant.ErrNotFound
 	}
-	if t, ok := d.cached(d.byID, id); ok {
+	if t, ok := d.cached(id); ok {
 		return t, nil
+	}
+	t, err := d.byIDUncached(ctx, id)
+	if err != nil {
+		return tenant.Team{}, err
+	}
+	d.remember(t.Slug, t)
+	return t, nil
+}
+
+// byIDUncached reads the control-plane row directly. Authorization checks whose revocation must be
+// immediate use this instead of Directory.ByID's deliberately short-lived cache.
+func (d *directory) byIDUncached(ctx context.Context, id int64) (tenant.Team, error) {
+	if id <= 0 {
+		return tenant.Team{}, tenant.ErrNotFound
 	}
 	var r teamRow
 	err := d.db.GetContext(ctx, &r, `SELECT `+teamColumns+` FROM team WHERE id = ?`, id)
@@ -104,9 +132,7 @@ func (d *directory) ByID(ctx context.Context, id int64) (tenant.Team, error) {
 		}
 		return tenant.Team{}, fmt.Errorf("platformstore: team by id: %w", err)
 	}
-	t := r.team()
-	d.remember(t.Slug, t)
-	return t, nil
+	return r.team(), nil
 }
 
 // BySlug resolves a live slug, then a retired one still inside its redirect window. A deleted team

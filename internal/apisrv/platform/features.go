@@ -55,6 +55,10 @@ func (s *Server) SetTeamFeature(ctx context.Context, req *pb_admin.SetTeamFeatur
 		return nil, storeErr(ctx, "set feature", err)
 	}
 	s.dropTeam(t.ID)
+	// Products and orders decide whether the shop is open: drop its shop answers and redraw it.
+	if s.dropShop != nil {
+		s.dropShop(t.ID)
+	}
 	s.audit(ctx, c.UserID, t.ID, "team_feature", map[string]string{
 		"feature": string(key), "enabled": strconv.FormatBool(req.GetEnabled()),
 	})

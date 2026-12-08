@@ -127,6 +127,7 @@ func (b *Binder) hostTeam(ctx context.Context, sp shopPlane, host string) (int64
 			b.shopHosts = map[string]shopHostEntry{}
 		}
 		b.shopHosts[host] = e
+		b.sweepLocked(now)
 		b.cacheMu.Unlock()
 		return e, nil
 	})
@@ -150,6 +151,7 @@ func (b *Binder) teamShop(ctx context.Context, sp shopPlane, teamID int64) (plat
 		return platformstore.TeamShop{}, err
 	}
 	b.cacheMu.Lock()
+	b.sweepLocked(now)
 	if b.shopStates == nil {
 		b.shopStates = map[int64]shopStateEntry{}
 	}

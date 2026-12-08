@@ -19,9 +19,12 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/dependency"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/middleware"
+	"github.com/jekabolt/grbpwr-manager/internal/platformauth"
+	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
 	"github.com/jekabolt/grbpwr-manager/internal/ratelimit"
 	"github.com/jekabolt/grbpwr-manager/internal/rbac"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
+	"github.com/jekabolt/grbpwr-manager/internal/ttlsweep"
 	"github.com/jekabolt/grbpwr-manager/proto/gen/auth"
 	"golang.org/x/sync/singleflight"
 	"google.golang.org/grpc/codes"
@@ -91,7 +94,13 @@ type Server struct {
 	adminStateFlight     singleflight.Group
 	adminStateTTL        time.Duration
 	adminStateStaleTTL   time.Duration
+	// adminSweep (under adminStateMu) drops adminStates past their stale window and adminIDs past
+	// their TTL at most once a minute: a (team, username) nobody signs in with again is forgotten.
+	adminSweep ttlsweep.Clock
 }
+
+// adminCacheMax caps adminStates; above it the map is dropped (misses, never a wrong answer).
+const adminCacheMax = 50000
 
 // adminIDCacheTTL is how long one username → admin id answer — or one failed lookup — is reused.
 // The id only labels AI ledger rows beside the username (which stays the primary actor key), so a
@@ -268,16 +277,40 @@ func (s *Server) jwtIssueOpts() *jwt.IssueOpts {
 // Login get auth token for provided username and password.
 func (s *Server) Login(ctx context.Context, req *auth.LoginRequest) (*auth.LoginResponse, error) {
 	username := strings.ToLower(req.Username)
-
-	// Throttle online password guessing per IP and per targeted username before
-	// doing any (expensive) PBKDF2 work or DB lookup.
 	ip := middleware.GetClientIP(ctx)
-	if err := s.rateLimiter.check(ip, username); err != nil {
+	attemptKey := platformauth.AuthAttemptKey("legacy-password", username, ip)
+	policy := platformstore.AuthAttemptPolicy{Window: platformauth.PasswordFailureWindow,
+		MaxFailures: platformauth.MaxPasswordFailures, BlockFor: platformauth.PasswordFailureWindow}
+
+	// The coarse source bucket bounds rotating fabricated usernames before any database or PBKDF2
+	// work. In single-tenant mode the existing username bucket remains the second in-process guard;
+	// teams mode uses the persistent (username, source) reservation below instead.
+	limitUser := username
+	if s.platform.store != nil {
+		limitUser = ""
+	}
+	if err := s.rateLimiter.check(ip, limitUser); err != nil {
 		slog.Default().WarnContext(ctx, "login attempt throttled",
 			slog.String("ip", ip),
 			slog.String("username", username),
 		)
 		return nil, err
+	}
+
+	// Teams mode shares attempt reservations through the control-plane database. The slot is taken
+	// under its row lock before password work, so parallel guesses cannot all pass the threshold.
+	if s.platform.store != nil {
+		allowed, err := s.platform.store.ReserveAuthAttempt(ctx, attemptKey, s.clockNow(), policy)
+		if err != nil {
+			slog.Default().ErrorContext(ctx, "login attempt reservation failed", slog.String("err", err.Error()))
+			return nil, status.Error(codes.Unavailable, "sign-in unavailable, try again")
+		}
+		if !allowed {
+			return nil, status.Error(codes.ResourceExhausted, "too many attempts, please try again later")
+		}
+	}
+	fail := func() (*auth.LoginResponse, error) {
+		return nil, status.Error(codes.Unauthenticated, "not authenticated")
 	}
 
 	account, err := s.adminRepository.GetAccountWithPermissions(ctx, username)
@@ -295,7 +328,8 @@ func (s *Server) Login(ctx context.Context, req *auth.LoginRequest) (*auth.Login
 				slog.String("err", err.Error()),
 			)
 		}
-		return nil, status.Errorf(codes.Unauthenticated, "not authenticated")
+		_ = s.pwhash.Validate(req.Password, s.masterHash)
+		return fail()
 	}
 
 	// Teams mode: a linked team #1 admin's password is the control plane's (platform.go).
@@ -309,7 +343,13 @@ func (s *Server) Login(ctx context.Context, req *auth.LoginRequest) (*auth.Login
 		slog.Default().WarnContext(ctx, "login attempt with invalid password",
 			slog.String("username", username),
 		)
-		return nil, status.Errorf(codes.Unauthenticated, "not authenticated")
+		return fail()
+	}
+	if s.platform.store != nil {
+		if err := s.platform.store.ClearAuthAttempt(ctx, attemptKey); err != nil {
+			slog.Default().ErrorContext(ctx, "clear login attempts failed", slog.String("err", err.Error()))
+			return nil, status.Error(codes.Unavailable, "sign-in unavailable, try again")
+		}
 	}
 
 	// A disabled account keeps a valid password but may not obtain new tokens.
@@ -760,8 +800,26 @@ func (s *Server) storeAdminAccountState(key, username string, generation uint64,
 	if s.adminStates == nil {
 		s.adminStates = make(map[string]adminAccountStateEntry)
 	}
+	s.sweepAdminCachesLocked(s.clockNow())
 	s.adminStates[key] = state
 	return true
+}
+
+// sweepAdminCachesLocked forgets account states past their stale window (no longer usable even as a
+// fallback) and admin ids past their TTL, when a sweep is due. Caller holds adminStateMu.
+func (s *Server) sweepAdminCachesLocked(now time.Time) {
+	if !s.adminSweep.Due(now, len(s.adminStates), adminCacheMax) {
+		return
+	}
+	s.adminStates = ttlsweep.Sweep(s.adminStates, func(e adminAccountStateEntry) bool {
+		return !now.Before(e.staleUntil) && !now.Before(e.expires)
+	}, adminCacheMax)
+	s.adminIDs.Range(func(k, v any) bool {
+		if e, ok := v.(adminIDEntry); ok && !now.Before(e.expires) {
+			s.adminIDs.CompareAndDelete(k, v)
+		}
+		return true
+	})
 }
 
 func (s *Server) lookupAdminAccountState(ctx context.Context, key, username string) (adminAccountStateEntry, error) {
@@ -919,6 +977,9 @@ func (s *Server) lookupAdminID(ctx context.Context, username string) *int {
 		id = &v
 	}
 	s.adminIDs.Store(key, adminIDEntry{id: id, expires: s.clockNow().Add(s.adminIDTTL)})
+	s.adminStateMu.Lock()
+	s.sweepAdminCachesLocked(s.clockNow())
+	s.adminStateMu.Unlock()
 	return copyIntPtr(id)
 }
 

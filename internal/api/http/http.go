@@ -127,11 +127,16 @@ const (
 //   - Enforcement uses PermitWithoutStream:true and a modest MinTime so a
 //     well-behaved client that pings without active streams is never dropped.
 const (
-	// grpcMaxRecvMsgSize / grpcMaxSendMsgSize cap inbound/outbound message size.
+	// grpcMaxRecvMsgSize / grpcMaxSendMsgSize cap inbound/outbound messages for admin and
+	// storefront RPCs. Admin media still needs the larger path.
 	// Send must be set explicitly: the grpc-go default send cap is ~4MiB, which
 	// would silently truncate large responses while recv allows 50MiB.
 	grpcMaxRecvMsgSize = 50 * 1024 * 1024 // 50 MiB
 	grpcMaxSendMsgSize = 50 * 1024 * 1024 // 50 MiB
+	// AuthService carries only small credential and profile messages. It is dispatched to a
+	// separate grpc.Server so its public methods cannot allocate the admin upload ceiling.
+	grpcAuthMaxRecvMsgSize = 4 << 20 // 4 MiB
+	grpcAuthMaxSendMsgSize = 4 << 20 // 4 MiB
 
 	// grpcMaxConcurrentStreams bounds per-connection HTTP/2 stream fan-out so a
 	// single client connection cannot exhaust server resources.
@@ -174,6 +179,7 @@ type AftershipWebhookHandler interface {
 type Server struct {
 	hs                      *http.Server
 	gs                      *grpc.Server
+	authGS                  *grpc.Server
 	c                       *Config
 	done                    chan struct{}
 	healthChecker           HealthChecker
@@ -459,11 +465,11 @@ func (s *Server) Done() <-chan struct{} {
 // be called before the database is closed so handlers do not race against a
 // closed connection pool. The drain is bounded by ctx.
 //
-// gRPC is served over h2c through the HTTP server (s.gs.ServeHTTP), not via a
-// dedicated gRPC listener, so draining the HTTP server is what finishes in-flight
-// unary RPCs and closes the connections. We therefore drain s.hs first, then hard
-// Stop the gRPC server to release its resources — GracefulStop would block on
-// keep-alive HTTP/2 connections that only close once s.hs has shut down.
+// gRPC is served over h2c through the HTTP server (the main and auth grpc.Server ServeHTTP
+// handlers), not via dedicated listeners, so draining the HTTP server is what finishes in-flight
+// unary RPCs and closes the connections. We therefore drain s.hs first, then hard Stop both gRPC
+// servers to release their resources — GracefulStop would block on keep-alive HTTP/2 connections
+// that only close once s.hs has shut down.
 func (s *Server) Shutdown(ctx context.Context) error {
 	if s == nil {
 		return nil
@@ -476,6 +482,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 	if s.gs != nil {
 		s.gs.Stop()
+	}
+	if s.authGS != nil {
+		s.authGS.Stop()
 	}
 	return err
 }
@@ -1347,6 +1356,10 @@ func (s *Server) handleStatusz(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func authGRPCPath(path string) bool {
+	return strings.HasPrefix(path, "/auth.AuthService/")
+}
+
 // Start starts the server
 func (s *Server) Start(ctx context.Context,
 	adminServer *admin.Server,
@@ -1382,67 +1395,74 @@ func (s *Server) Start(ctx context.Context,
 		grpcRecovery.WithRecoveryHandlerContext(middleware.GRPCPanicHandler),
 	}
 
-	s.gs = grpc.NewServer(
-		grpc.MaxRecvMsgSize(grpcMaxRecvMsgSize),
-		// Send limit matched to recv: the grpc-go default send cap (~4MiB) would
-		// otherwise silently truncate large responses.
-		grpc.MaxSendMsgSize(grpcMaxSendMsgSize),
-		// Bound per-connection stream fan-out.
-		grpc.MaxConcurrentStreams(grpcMaxConcurrentStreams),
-		// Reap idle/half-open HTTP/2 connections. MaxConnectionAge is deliberately
-		// unset so the loopback gateway client and long-lived frontend streams are
-		// never periodically force-closed; see the const block for rationale.
-		grpc.KeepaliveParams(keepalive.ServerParameters{
-			MaxConnectionIdle: grpcKeepaliveMaxConnectionIdle,
-			Time:              grpcKeepaliveTime,
-			Timeout:           grpcKeepaliveTimeout,
-		}),
-		// PermitWithoutStream keeps the (mostly stream-less) loopback gateway
-		// connection alive; MinTime stays modest so compliant clients aren't dropped.
-		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
-			MinTime:             grpcKeepaliveMinTime,
-			PermitWithoutStream: true,
-		}),
-		grpc.ChainUnaryInterceptor(
-			// Outside recovery: the per-call Sentry hub must be in the context the recovery
-			// handler gets. A pass-through when SENTRY_DSN is unset.
-			observability.UnaryServerInterceptor(),
-			grpcRecovery.UnaryServerInterceptor(recoveryOpts...),
-			// Team of the call, before auth (auth reads the team's admins).
-			s.tenantUnary(),
-			// Right after the team binder: the call's Sentry hub carries the team (panics too).
-			observability.TeamUnaryInterceptor(),
-			grpcSlog.UnaryServerInterceptor(log.InterceptorLogger(slog.Default()), opts...),
-			authServer.UnaryAdminAuthInterceptor(),
-			// After auth (the team of an admin call is bound): one team's share of the pool, of
-			// heavy work and of AI calls (X15); a pass-through when unset.
-			s.teamFairUnary(),
-			// After auth (the caller is resolved): GetTechCard and tech-card writes stamp the
-			// caller's «recent techcards» row, best-effort, once the handler has succeeded.
-			adminServer.RecentTechCardsUnary(),
-			// Private team files (X13): signed urls out, the signature cut off what comes back in.
-			s.fileURLUnary(),
-			// Innermost: an upload over the team's storage cap is one code, not a 500.
-			storageFullUnary(),
-		),
-		grpc.ChainStreamInterceptor(
-			observability.StreamServerInterceptor(),
-			grpcRecovery.StreamServerInterceptor(recoveryOpts...),
-			s.noShopStreamInterceptor(),
-			s.tenantStream(),
-			observability.TeamStreamInterceptor(),
-			grpcSlog.StreamServerInterceptor(log.InterceptorLogger(slog.Default()), opts...),
-			authServer.StreamAdminAuthInterceptor(),
-		),
-		s.unknownServiceOption(),
-	)
+	newGRPCServer := func(maxRecv, maxSend int, unknown bool) *grpc.Server {
+		serverOptions := []grpc.ServerOption{
+			grpc.MaxRecvMsgSize(maxRecv),
+			grpc.MaxSendMsgSize(maxSend),
+			// Bound per-connection stream fan-out.
+			grpc.MaxConcurrentStreams(grpcMaxConcurrentStreams),
+			// Reap idle/half-open HTTP/2 connections. MaxConnectionAge is deliberately
+			// unset so the loopback gateway client and long-lived frontend streams are
+			// never periodically force-closed; see the const block for rationale.
+			grpc.KeepaliveParams(keepalive.ServerParameters{
+				MaxConnectionIdle: grpcKeepaliveMaxConnectionIdle,
+				Time:              grpcKeepaliveTime,
+				Timeout:           grpcKeepaliveTimeout,
+			}),
+			// PermitWithoutStream keeps the (mostly stream-less) loopback gateway
+			// connection alive; MinTime stays modest so compliant clients aren't dropped.
+			grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
+				MinTime:             grpcKeepaliveMinTime,
+				PermitWithoutStream: true,
+			}),
+			grpc.ChainUnaryInterceptor(
+				// Outside recovery: the per-call Sentry hub must be in the context the recovery
+				// handler gets. A pass-through when SENTRY_DSN is unset.
+				observability.UnaryServerInterceptor(),
+				grpcRecovery.UnaryServerInterceptor(recoveryOpts...),
+				// Team of the call, before auth (auth reads the team's admins).
+				s.tenantUnary(),
+				// Right after the team binder: the call's Sentry hub carries the team (panics too).
+				observability.TeamUnaryInterceptor(),
+				grpcSlog.UnaryServerInterceptor(log.InterceptorLogger(slog.Default()), opts...),
+				authServer.UnaryAdminAuthInterceptor(),
+				// After auth (the team of an admin call is bound): one team's share of the pool, of
+				// heavy work and of AI calls (X15); a pass-through when unset.
+				s.teamFairUnary(),
+				// After auth (the caller is resolved): GetTechCard and tech-card writes stamp the
+				// caller's «recent techcards» row, best-effort, once the handler has succeeded.
+				adminServer.RecentTechCardsUnary(),
+				// Private team files (X13): signed urls out, the signature cut off what comes back in.
+				s.fileURLUnary(),
+				// Innermost: an upload over the team's storage cap is one code, not a 500.
+				storageFullUnary(),
+				// Innermost too: a call refused by the team's monthly AI cap is one code (lane 3).
+				aiCapUnary(),
+			),
+			grpc.ChainStreamInterceptor(
+				observability.StreamServerInterceptor(),
+				grpcRecovery.StreamServerInterceptor(recoveryOpts...),
+				s.noShopStreamInterceptor(),
+				s.tenantStream(),
+				observability.TeamStreamInterceptor(),
+				grpcSlog.StreamServerInterceptor(log.InterceptorLogger(slog.Default()), opts...),
+				authServer.StreamAdminAuthInterceptor(),
+			),
+		}
+		if unknown {
+			serverOptions = append(serverOptions, s.unknownServiceOption())
+		}
+		return grpc.NewServer(serverOptions...)
+	}
+	s.gs = newGRPCServer(grpcMaxRecvMsgSize, grpcMaxSendMsgSize, true)
+	s.authGS = newGRPCServer(grpcAuthMaxRecvMsgSize, grpcAuthMaxSendMsgSize, false)
 	pb_admin.RegisterAdminServiceServer(s.gs, adminServer)
 	// No storefront API (no shop and no team shops): FrontendService is not registered; its calls
 	// answer Unavailable (noshop.go).
 	if !s.storefrontOff() {
 		pb_frontend.RegisterFrontendServiceServer(s.gs, frontendServer)
 	}
-	pb_auth.RegisterAuthServiceServer(s.gs, authServer)
+	pb_auth.RegisterAuthServiceServer(s.authGS, authServer)
 	// PlatformService exists only in teams mode (a control plane is set).
 	if st, pcfg, ok := authServer.PlatformStore(); ok {
 		ps := platform.New(st)
@@ -1464,7 +1484,11 @@ func (s *Server) Start(ctx context.Context,
 	var clientHTTPHandler http.Handler
 	handler := middleware.ClientIdentifier(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.ProtoMajor == 2 && strings.Contains(r.Header.Get("Content-Type"), "application/grpc") {
-			s.gs.ServeHTTP(w, r)
+			if authGRPCPath(r.URL.Path) {
+				s.authGS.ServeHTTP(w, r)
+			} else {
+				s.gs.ServeHTTP(w, r)
+			}
 		} else {
 			if clientHTTPHandler == nil {
 				w.WriteHeader(http.StatusNotImplemented)

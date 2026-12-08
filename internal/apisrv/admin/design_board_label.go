@@ -39,6 +39,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/aiprov"
 	authsrv "github.com/jekabolt/grbpwr-manager/internal/apisrv/auth"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
+	"github.com/jekabolt/grbpwr-manager/internal/ttlsweep"
 )
 
 const (
@@ -487,6 +488,21 @@ type designBoardLabeller struct {
 	running  map[string]bool // by tenant.Key(card): two teams may both own card 42
 	again    map[string]bool
 	lastSync map[string]time.Time
+	// sweep drops lastSync entries past designBoardResyncEvery of cards not syncing: such a card's
+	// next band read kicks a sync either way, so a missing entry changes nothing.
+	sweep ttlsweep.Clock
+}
+
+// sweepLocked forgets old lastSync entries of cards not running. Caller holds l.mu.
+func (l *designBoardLabeller) sweepLocked(now time.Time) {
+	if !l.sweep.Due(now, len(l.lastSync), 0) {
+		return
+	}
+	for slot, at := range l.lastSync {
+		if !l.running[slot] && now.Sub(at) > designBoardResyncEvery {
+			delete(l.lastSync, slot)
+		}
+	}
 }
 
 // kick starts a sync of the card unless one is running (then it runs once more after it). Never blocks.
@@ -509,6 +525,7 @@ func (s *Server) designBoardLabelKick(ctx context.Context, cardID int) {
 		return
 	}
 	l.running[slot] = true
+	l.sweepLocked(time.Now())
 	l.lastSync[slot] = time.Now()
 	l.mu.Unlock()
 

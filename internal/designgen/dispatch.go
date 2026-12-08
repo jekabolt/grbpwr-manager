@@ -151,6 +151,10 @@ func (w *Worker) execute(ctx context.Context, run entity.DesignRun, token string
 		if err := w.storageCheck(ctx); err != nil {
 			return w.failRun(ctx, run, token, err)
 		}
+		// Lane 3: a team at its monthly AI cap opens no attempt (classify: ai_cap_reached, terminal).
+		if err := w.aiCapCheck(ctx); err != nil {
+			return w.failRun(ctx, run, token, err)
+		}
 	}
 
 	// The SAME table the door prices against and the band advertises (app.go hands EngineTableFunc to

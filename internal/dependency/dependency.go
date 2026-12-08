@@ -2266,6 +2266,9 @@ type (
 		SweepDispatching(ctx context.Context, olderThan time.Time) (int64, error)
 		// SpendReport sums the ledger over day_local BETWEEN fromDay AND toDay (inclusive, YYYY-MM-DD).
 		SpendReport(ctx context.Context, fromDay, toDay string) (*entity.AISpendReport, error)
+		// SpendSince sums known costs plus the conservative liability of unpriced non-free rows with
+		// day_local >= fromDay (YYYY-MM-DD): the month the team cap gate compares against.
+		SpendSince(ctx context.Context, fromDay string) (decimal.Decimal, error)
 		// UpsertCostDaily writes the providers' own daily numbers (reconciliation).
 		UpsertCostDaily(ctx context.Context, rows []entity.AICostDaily) error
 		// GetUsageSnapshot reads the base a cumulative provider's day is measured from (0380);
