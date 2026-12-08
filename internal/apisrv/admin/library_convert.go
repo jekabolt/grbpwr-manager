@@ -128,6 +128,8 @@ func librarySortFromPb(v pb_admin.LibrarySort) entity.LibrarySort {
 		return entity.LibrarySortName
 	case pb_admin.LibrarySort_LIBRARY_SORT_SIZE:
 		return entity.LibrarySortSize
+	case pb_admin.LibrarySort_LIBRARY_SORT_COLOR:
+		return entity.LibrarySortColor
 	default:
 		return entity.LibrarySortUnspecified
 	}

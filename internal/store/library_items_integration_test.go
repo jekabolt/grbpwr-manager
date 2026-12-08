@@ -339,6 +339,39 @@ func TestLibraryItems(t *testing.T) {
 		assert.Equal(t, fixtureKeys(libOrder(all, entity.LibrarySortNew)), got)
 	})
 
+	t.Run("the COLOR sort puts marked rows first in the palette order", func(t *testing.T) {
+		newest := libOrder(all, entity.LibrarySortNew)
+		require.GreaterOrEqual(t, len(newest), 4)
+		// Marks are spread over the newest-first order so that the colour, not the date, decides.
+		marks := []string{"grey", "", "red", "blue", "red"}
+		rank := map[string]int{"red": 1, "blue": 5, "grey": 7, "": 8}
+		rankOf := map[string]int{}
+		for i, f := range newest {
+			mark := ""
+			if i < len(marks) {
+				mark = marks[i]
+			}
+			rankOf[fixtureKeys([]libFixture{f})[0]] = rank[mark]
+			if mark == "" {
+				continue
+			}
+			table, col := "media", "lib_color"
+			if f.src == 2 {
+				table, col = "library_file", "color"
+			}
+			_, err := testDB.ExecContext(ctx, "UPDATE "+table+" SET "+col+" = ? WHERE id = ?", mark, f.id)
+			require.NoError(t, err)
+			t.Cleanup(func() { _, _ = testDB.Exec("UPDATE "+table+" SET "+col+" = NULL WHERE id = ?", f.id) })
+		}
+		want := slices.Clone(newest)
+		slices.SortStableFunc(want, func(a, b libFixture) int {
+			return rankOf[fixtureKeys([]libFixture{a})[0]] - rankOf[fixtureKeys([]libFixture{b})[0]]
+		})
+		got, total := list(t, both, scope, entity.LibrarySortColor, 2)
+		assert.Equal(t, fixtureKeys(want), got)
+		assert.Equal(t, len(all), total)
+	})
+
 	t.Run("the NAME sort merges two collations", func(t *testing.T) {
 		var mediaColl, fileColl string
 		require.NoError(t, testDB.QueryRowContext(ctx, `SELECT COLLATION_NAME FROM information_schema.COLUMNS
