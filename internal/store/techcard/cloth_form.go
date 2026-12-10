@@ -72,9 +72,44 @@ func clothFormSlotArgs(slot entity.ClothFormSlot) map[string]any {
 	return map[string]any{"card": slot.TechCardId, "size": slot.SizeId, "model": slot.ModelId}
 }
 
+// GetTechCardWithClothFormToken is GetTechCardByIdConsistent plus the save token of one slot, read in
+// the same REPEATABLE READ snapshot as the card: the token names exactly the data the client computes
+// a shape on, so an edit made after this read — or an edit and its undo — can never pass for fresh.
+func (s *Store) GetTechCardWithClothFormToken(ctx context.Context, id int, slot entity.ClothFormSlot) (*entity.TechCard, string, error) {
+	slot.TechCardId = id
+	if err := entity.ValidateClothFormSlot(slot); err != nil {
+		return nil, "", err
+	}
+	var (
+		card  *entity.TechCard
+		token string
+	)
+	err := s.readTxFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
+		c, err := rep.TechCards().GetTechCardById(ctx, id)
+		if err != nil {
+			return err
+		}
+		db := rep.DB()
+		if err := requireClothFormSlot(ctx, db, slot); err != nil {
+			return err
+		}
+		src, err := loadClothFormSources(ctx, db, slot)
+		if err != nil {
+			return err
+		}
+		card, token = c, src.Digest().Token(slot) // assigned, never appended: the tx func may retry
+		return nil
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to get tech card with cloth form token: %w", err)
+	}
+	return card, token, nil
+}
+
 // GetTechCardClothForm returns the best shape of a slot: the one computed on today's inputs and this
 // build (fresh), else the newest one with today's structure and format (stale, with the moved parts),
-// else none. current_token is always today's input — the client keeps it as the save's token.
+// else none. The tokens of the answer are cf1 state ids, for comparison; the save token comes from
+// GetTechCardWithClothFormToken, with the card data.
 func (s *Store) GetTechCardClothForm(ctx context.Context, in entity.ClothFormRead) (entity.ClothFormResult, error) {
 	if err := entity.ValidateClothFormRead(&in); err != nil {
 		return entity.ClothFormResult{}, err
@@ -97,7 +132,7 @@ func (s *Store) GetTechCardClothForm(ctx context.Context, in entity.ClothFormRea
 		if err != nil {
 			return err
 		}
-		res := entity.ClothFormResult{State: entity.ClothFormStateNone, CurrentToken: cur.Token(in.Slot)}
+		res := entity.ClothFormResult{State: entity.ClothFormStateNone, CurrentToken: cur.StateId(in.Slot)}
 		pick := -1
 		for i, r := range rows {
 			state, moved, ok := entity.JudgeClothForm(r.digest(), r.BuildDigest, r.FormatVersion, cur, buildDigest)
@@ -120,7 +155,7 @@ func (s *Store) GetTechCardClothForm(ctx context.Context, in entity.ClothFormRea
 				return err
 			}
 			res.Form = &rec
-			res.FormToken = rows[pick].digest().Token(in.Slot)
+			res.FormToken = rows[pick].digest().StateId(in.Slot)
 		}
 		out = res // assigned, never appended: the tx func may retry
 		return nil
@@ -187,9 +222,10 @@ func (s *Store) SaveTechCardClothForm(ctx context.Context, in entity.ClothFormSa
 			"settle_reason": string(st.Reason), "settle_threshold": st.ThresholdMm,
 			"settle_window": st.WindowSteps, "settle_steps": st.Steps, "settle_residual": st.ResidualMm,
 		})
-		// Same input twice (two tabs, a retry, a longer settle): both are shapes of one input, and the
-		// better-settled one stays (entity.ClothFormSettleReplaces). No race: two saves of one card
-		// queue on the card row locked above, so the second one reads the first one's row here.
+		// Same input twice (two tabs, a retry, a longer settle): both are shapes of one input; the newer
+		// one replaces the stored one unless that one rested and the new one did not
+		// (entity.ClothFormSettleReplaces). No race: two saves of one card queue on the card row locked
+		// above, so the second one reads the first one's row here.
 		prev, err := storeutil.QueryListNamed[clothFormMetaRow](ctx, db, `
 			SELECT id, settle_reason, settle_threshold_mm, settle_window_steps, settle_steps, settle_residual_mm
 			FROM tech_card_cloth_form
@@ -229,7 +265,7 @@ func (s *Store) SaveTechCardClothForm(ctx context.Context, in entity.ClothFormSa
 				return fmt.Errorf("replace cloth form of tech card %d: %w", in.Slot.TechCardId, err)
 			}
 		default:
-			kept = true // the stored shape of this input settled better: it stays, untouched
+			kept = true // the stored shape of this input rested and the new one did not: it stays, untouched
 		}
 		if err := pruneClothForms(ctx, db, in.Slot, entity.ClothFormInputDigest(cur, buildDigest, entity.ClothFormFormatV1)); err != nil {
 			return err
@@ -238,7 +274,7 @@ func (s *Store) SaveTechCardClothForm(ctx context.Context, in entity.ClothFormSa
 		if err != nil {
 			return err
 		}
-		res := entity.ClothFormResult{CurrentToken: cur.Token(in.Slot), FormToken: computedOn.Token(in.Slot), KeptExisting: kept}
+		res := entity.ClothFormResult{CurrentToken: cur.StateId(in.Slot), FormToken: computedOn.StateId(in.Slot), KeptExisting: kept}
 		res.State, res.StaleReasons, _ = entity.JudgeClothForm(computedOn, buildDigest, in.Form.FormatVersion, cur, buildDigest)
 		for _, r := range rows {
 			if r.InputDigest == inputDigest {
@@ -259,17 +295,22 @@ func (s *Store) SaveTechCardClothForm(ctx context.Context, in entity.ClothFormSa
 	return out, nil
 }
 
-// requireClothFormSlot: the card must exist (NotFound), the size and the fit model must exist
-// (field-addressed, so the screen can say which).
+// requireClothFormSlot: the card must exist (NotFound), the size must exist and be in the card's size
+// range, the fit model must exist (field-addressed, so the screen can say which). The range is checked
+// here and not by a foreign key: a card save deletes and re-inserts tech_card_size, and a cascade
+// from it would wipe every shape on every save. A size taken out of the range leaves its shapes
+// stored but unreachable; putting it back makes them readable again.
 func requireClothFormSlot(ctx context.Context, db dependency.DB, slot entity.ClothFormSlot) error {
-	// One row, three columns: the answer never depends on the order of rows of a UNION.
+	// One row, four columns: the answer never depends on the order of rows of a UNION.
 	n, err := storeutil.QueryNamedOne[struct {
-		Card  int `db:"card_n"`
-		Size  int `db:"size_n"`
-		Model int `db:"model_n"`
+		Card    int `db:"card_n"`
+		Size    int `db:"size_n"`
+		InRange int `db:"in_range_n"`
+		Model   int `db:"model_n"`
 	}](ctx, db, `
 		SELECT (SELECT COUNT(*) FROM tech_card WHERE id = :card) AS card_n,
 		       (SELECT COUNT(*) FROM size WHERE id = :size) AS size_n,
+		       (SELECT COUNT(*) FROM tech_card_size WHERE tech_card_id = :card AND size_id = :size) AS in_range_n,
 		       (SELECT COUNT(*) FROM model WHERE id = :model) AS model_n`, clothFormSlotArgs(slot))
 	if err != nil {
 		return fmt.Errorf("check cloth form slot of tech card %d: %w", slot.TechCardId, err)
@@ -279,6 +320,9 @@ func requireClothFormSlot(ctx context.Context, db dependency.DB, slot entity.Clo
 	}
 	if n.Size == 0 {
 		return entity.NewFieldViolation("size_id", "size_not_found", "", "")
+	}
+	if n.InRange == 0 {
+		return entity.NewFieldViolation("size_id", "size_not_in_range", "", "a size of the card's size range")
 	}
 	if slot.ModelId > 0 && n.Model == 0 {
 		return entity.NewFieldViolation("model_id", "model_not_found", "", "0 is the default mannequin")
@@ -376,27 +420,90 @@ func pruneClothForms(ctx context.Context, db dependency.DB, slot entity.ClothFor
 }
 
 // loadClothFormSources reads every server input of a shape: pieces and strips, confirmed seams,
-// cloth-scope sheets and block links, folds, roll-goods lines, and the fit model.
+// cloth-scope sheets (with their bytes' sha256) and block links, folds, roll-goods lines, and the fit
+// model. Nullable columns are read as text ("" for NULL), so NULL and a value never hash alike.
 func loadClothFormSources(ctx context.Context, db dependency.DB, slot entity.ClothFormSlot) (entity.ClothFormSources, error) {
 	var src entity.ClothFormSources
 	args := clothFormSlotArgs(slot)
+	// A BOM line is named by its line_key: a card save re-inserts the lines under new ids.
 	pieces, err := storeutil.QueryListNamed[struct {
-		Kind             string `db:"kind"`
 		LineKey          string `db:"line_key"`
 		PiecesPerGarment int    `db:"pieces_per_garment"`
+		Mirrored         bool   `db:"mirrored"`
 		CutSymmetry      string `db:"cut_symmetry"`
+		Ungraded         bool   `db:"ungraded"`
+		Grainline        string `db:"grainline"`
+		Fused            string `db:"fused"`
+		FusingMode       string `db:"fusing_mode"`
+		FusingEdges      string `db:"fusing_edges"`
+		FusingZone       string `db:"fusing_zone"`
+		FusingWidth      string `db:"fusing_width_mm"`
+		FusingInset      string `db:"fusing_inset_mm"`
+		FusingInsetNet   string `db:"fusing_inset_net"`
+		FusingDarts      string `db:"fusing_darts"`
+		FusingGrain      string `db:"fusing_grain"`
+		FusingBaseSize   string `db:"fusing_base_size_id"`
+		FusingLine       string `db:"fusing_line"`
 	}](ctx, db, `
-		SELECT 'piece' AS kind, line_key, pieces_per_garment, COALESCE(cut_symmetry, '') AS cut_symmetry
-		FROM tech_card_piece WHERE tech_card_id = :card AND line_key IS NOT NULL
-		UNION ALL
-		SELECT 'strip' AS kind, line_key, 1 AS pieces_per_garment, '' AS cut_symmetry
-		FROM tech_card_cut_strip WHERE tech_card_id = :card`, args)
+		SELECT p.line_key, p.pieces_per_garment, p.mirrored, COALESCE(p.cut_symmetry, '') AS cut_symmetry,
+		       p.ungraded, p.grainline, CAST(p.fused AS CHAR) AS fused,
+		       COALESCE(p.fusing_mode, '') AS fusing_mode,
+		       COALESCE(CAST(p.fusing_edges AS CHAR), '') AS fusing_edges,
+		       COALESCE(CAST(p.fusing_zone AS CHAR), '') AS fusing_zone,
+		       COALESCE(CAST(p.fusing_width_mm AS CHAR), '') AS fusing_width_mm,
+		       COALESCE(CAST(p.fusing_inset_mm AS CHAR), '') AS fusing_inset_mm,
+		       COALESCE(CAST(p.fusing_inset_net AS CHAR), '') AS fusing_inset_net,
+		       COALESCE(p.fusing_darts, '') AS fusing_darts,
+		       COALESCE(p.fusing_grain, '') AS fusing_grain,
+		       COALESCE(CAST(p.fusing_base_size_id AS CHAR), '') AS fusing_base_size_id,
+		       COALESCE(fb.line_key, '') AS fusing_line
+		FROM tech_card_piece p
+		LEFT JOIN tech_card_bom_item fb ON fb.id = p.fusing_bom_item_id
+		WHERE p.tech_card_id = :card AND p.line_key IS NOT NULL`, args)
 	if err != nil {
 		return src, fmt.Errorf("load cloth form pieces of tech card %d: %w", slot.TechCardId, err)
 	}
 	for _, p := range pieces {
 		src.Pieces = append(src.Pieces, entity.ClothFormPieceSource{
-			Kind: p.Kind, LineKey: p.LineKey, PiecesPerGarment: p.PiecesPerGarment, CutSymmetry: p.CutSymmetry,
+			LineKey: p.LineKey, PiecesPerGarment: p.PiecesPerGarment, Mirrored: p.Mirrored,
+			CutSymmetry: p.CutSymmetry, Ungraded: p.Ungraded, Grainline: p.Grainline,
+			Fusing: []string{p.Fused, p.FusingMode, p.FusingEdges, p.FusingZone, p.FusingWidth, p.FusingInset,
+				p.FusingInsetNet, p.FusingDarts, p.FusingGrain, p.FusingBaseSize, p.FusingLine},
+		})
+	}
+
+	// Every length column of every mode is read, not only the current mode's: a field the client might
+	// read costs at most a false «stale», a field left out could cost a false «fresh».
+	strips, err := storeutil.QueryListNamed[struct {
+		LineKey     string `db:"line_key"`
+		Qty         int    `db:"qty"`
+		SeamKey     string `db:"seam_key"`
+		LengthMode  string `db:"length_mode"`
+		WidthMm     string `db:"width_mm"`
+		FitPct      string `db:"fit_pct"`
+		OverlapMm   string `db:"overlap_mm"`
+		OneLengthMm string `db:"one_length_mm"`
+		ManualCutMm string `db:"manual_cut_mm"`
+		FabricLine  string `db:"fabric_line"`
+	}](ctx, db, `
+		SELECT s.line_key, s.qty, COALESCE(s.seam_key, '') AS seam_key, s.length_mode,
+		       CAST(s.width_mm AS CHAR) AS width_mm, CAST(s.fit_pct AS CHAR) AS fit_pct,
+		       CAST(s.overlap_mm AS CHAR) AS overlap_mm,
+		       COALESCE(CAST(s.one_length_mm AS CHAR), '') AS one_length_mm,
+		       COALESCE(CAST(z.manual_cut_mm AS CHAR), '') AS manual_cut_mm,
+		       COALESCE(b.line_key, '') AS fabric_line
+		FROM tech_card_cut_strip s
+		LEFT JOIN tech_card_cut_strip_size z ON z.strip_id = s.id AND z.size_id = :size
+		LEFT JOIN tech_card_bom_item b ON b.id = s.bom_item_id
+		WHERE s.tech_card_id = :card`, args)
+	if err != nil {
+		return src, fmt.Errorf("load cloth form strips of tech card %d: %w", slot.TechCardId, err)
+	}
+	for _, st := range strips {
+		src.Strips = append(src.Strips, entity.ClothFormStripSource{
+			LineKey: st.LineKey, Qty: st.Qty, SeamKey: st.SeamKey,
+			Length:     []string{st.LengthMode, st.WidthMm, st.FitPct, st.OverlapMm, st.OneLengthMm, st.ManualCutMm},
+			FabricLine: st.FabricLine,
 		})
 	}
 
@@ -437,6 +544,19 @@ func loadClothFormSources(ctx context.Context, db dependency.DB, slot entity.Clo
 	}
 	src.Sheets = entity.WithoutInterliningScopes(sheets, lines)
 	src.Blocks = entity.WithoutInterliningScopes(blocks, lines)
+	// The bytes of every sheet: a re-upload may keep the url and the version (0423 records the sha256).
+	shas, err := storeutil.QueryListNamed[struct {
+		LineKey string `db:"line_key"`
+		SHA256  string `db:"sha256"`
+	}](ctx, db, `SELECT line_key, COALESCE(sha256, '') AS sha256 FROM tech_card_size_pattern
+		WHERE tech_card_id = :card AND line_key IS NOT NULL`, args)
+	if err != nil {
+		return src, fmt.Errorf("load cloth form sheet hashes of tech card %d: %w", slot.TechCardId, err)
+	}
+	src.SheetSHA256 = make(map[string]string, len(shas))
+	for _, sh := range shas {
+		src.SheetSHA256[sh.LineKey] = sh.SHA256
+	}
 
 	folds, err := storeutil.QueryListNamed[struct {
 		FoldKey      string `db:"fold_key"`

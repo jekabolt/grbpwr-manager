@@ -1266,8 +1266,11 @@ type (
 		ChangeTechCardSeams(ctx context.Context, in entity.TechCardSeamsChange) (entity.TechCardSeamsChangeResult, error)
 		// CLOTH FORM (0497). GetTechCardClothForm returns the best stored shape of a card × size ×
 		// fit model slot — fresh (computed on today's inputs and this build), else the newest stale
-		// one with today's structure, else none — and always today's input token.
+		// one with today's structure, else none — and today's input as a state id (compare only).
 		GetTechCardClothForm(ctx context.Context, in entity.ClothFormRead) (entity.ClothFormResult, error)
+		// GetTechCardWithClothFormToken is GetTechCardByIdConsistent plus the save token of one
+		// slot, computed in the same snapshot as the card the client computes the shape on.
+		GetTechCardWithClothFormToken(ctx context.Context, id int, slot entity.ClothFormSlot) (*entity.TechCard, string, error)
 		// SaveTechCardClothForm stores a shape under the input its token names; a moved input is
 		// accepted as stale, a moved structure is entity.ErrClothFormStructureMoved (nothing written).
 		SaveTechCardClothForm(ctx context.Context, in entity.ClothFormSave) (entity.ClothFormResult, error)

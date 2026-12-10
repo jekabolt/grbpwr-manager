@@ -12,9 +12,13 @@ import (
 func cfSources() ClothFormSources {
 	return ClothFormSources{
 		Pieces: []ClothFormPieceSource{
-			{Kind: "piece", LineKey: "01FRONT", PiecesPerGarment: 2, CutSymmetry: "mirrored"},
-			{Kind: "piece", LineKey: "01BACK", PiecesPerGarment: 1, CutSymmetry: "fold"},
-			{Kind: "strip", LineKey: "01BIND", PiecesPerGarment: 1},
+			{LineKey: "01FRONT", PiecesPerGarment: 2, CutSymmetry: "mirrored", Grainline: "lengthwise",
+				Fusing: []string{"1", "strip", `[{"edge":"top"}]`, "", "20.0", "", "", "", "", "", "BOMFUSE"}},
+			{LineKey: "01BACK", PiecesPerGarment: 1, CutSymmetry: "fold", Grainline: "lengthwise",
+				Fusing: []string{"0", "", "", "", "", "", "", "", "", "", ""}},
+		},
+		Strips: []ClothFormStripSource{
+			{LineKey: "01BIND", Qty: 1, SeamKey: "S1", Length: []string{"from_seam", "30.00", "95.00", "10.00", "", ""}, FabricLine: "BOM1"},
 		},
 		Seams: []ClothFormSeamSource{
 			{SeamKey: "S1", Kind: TechCardSeamKindEdge, Direction: "reversed",
@@ -23,10 +27,11 @@ func cfSources() ClothFormSources {
 			{SeamKey: "P1", Kind: TechCardSeamKindPose, Direction: "unknown",
 				SideA: []byte(`[{"piece_line_key":"01FRONT","placement":{"x":1}}]`), SideB: []byte(`[]`)},
 		},
-		Sheets: map[string][]PatternSheetRef{"MAIN": {{LineKey: "SH1", URL: "u1", Version: 1}}},
-		Blocks: map[string][]PieceAreaBlockRef{"MAIN": {{BlockName: "front", PieceLineKey: "01FRONT"}, {BlockName: "back", PieceLineKey: "01BACK"}}},
-		Folds:  []ClothFormFoldSource{{FoldKey: "F1/0", Body: []string{"01BACK", "1", "fold", `[0,0,0,1]`}}},
-		Fabric: []ClothFormFabricSource{{LineKey: "BOM1", Purpose: "main", Section: "fabric", MaterialId: 7}},
+		Sheets:      map[string][]PatternSheetRef{"MAIN": {{LineKey: "SH1", URL: "u1", Version: 1}}},
+		SheetSHA256: map[string]string{"SH1": strings.Repeat("1", 64), "SHFUSE": strings.Repeat("2", 64)},
+		Blocks:      map[string][]PieceAreaBlockRef{"MAIN": {{BlockName: "front", PieceLineKey: "01FRONT"}, {BlockName: "back", PieceLineKey: "01BACK"}}},
+		Folds:       []ClothFormFoldSource{{FoldKey: "F1/0", Body: []string{"01BACK", "1", "fold", `[0,0,0,1]`}}},
+		Fabric:      []ClothFormFabricSource{{LineKey: "BOM1", Purpose: "main", Section: "fabric", MaterialId: 7}},
 		Mannequin: ClothFormMannequinSource{ModelId: 3, Gender: "female",
 			Measurements: map[string]int{"chest": 880, "waist": 700}, PoseSchema: 2, PoseSHA256: strings.Repeat("a", 64)},
 	}
@@ -35,8 +40,10 @@ func cfSources() ClothFormSources {
 func TestClothFormDigestIgnoresOrderAndCase(t *testing.T) {
 	a := cfSources()
 	b := cfSources()
-	b.Pieces[0], b.Pieces[2] = b.Pieces[2], b.Pieces[0]
-	b.Pieces[1].LineKey = " 01back "
+	b.Pieces[0], b.Pieces[1] = b.Pieces[1], b.Pieces[0]
+	b.Pieces[0].LineKey = " 01back "
+	b.Strips[0].SeamKey = " s1 "
+	b.Strips[0].FabricLine = "bom1"
 	b.Seams[0], b.Seams[1] = b.Seams[1], b.Seams[0]
 	b.Blocks["MAIN"][0], b.Blocks["MAIN"][1] = b.Blocks["MAIN"][1], b.Blocks["MAIN"][0]
 	b.Fabric = append([]ClothFormFabricSource{{LineKey: "BOM2", Section: "fabric", MaterialId: 9}}, b.Fabric...)
@@ -71,19 +78,35 @@ func TestClothFormDigestEachEditMovesItsPart(t *testing.T) {
 		}, []ClothFormPart{ClothFormPartStructure, ClothFormPartSeams}},
 		{"seam direction flipped", func(s *ClothFormSources) { s.Seams[0].Direction = "same" }, []ClothFormPart{ClothFormPartStructure}},
 		{"piece added", func(s *ClothFormSources) {
-			s.Pieces = append(s.Pieces, ClothFormPieceSource{Kind: "piece", LineKey: "01CUFF", PiecesPerGarment: 2})
-		}, []ClothFormPart{ClothFormPartStructure}},
+			s.Pieces = append(s.Pieces, ClothFormPieceSource{LineKey: "01CUFF", PiecesPerGarment: 2})
+		}, []ClothFormPart{ClothFormPartStructure, ClothFormPartPattern, ClothFormPartFabric}},
 		{"cut count changed", func(s *ClothFormSources) { s.Pieces[0].PiecesPerGarment = 4 }, []ClothFormPart{ClothFormPartStructure}},
+		{"piece mirrored", func(s *ClothFormSources) { s.Pieces[1].Mirrored = true }, []ClothFormPart{ClothFormPartStructure}},
+		// Finding 1: the columns that change the shape but were not in the digest.
+		{"piece made ungraded", func(s *ClothFormSources) { s.Pieces[0].Ungraded = true }, []ClothFormPart{ClothFormPartPattern}},
+		{"grainline turned", func(s *ClothFormSources) { s.Pieces[0].Grainline = "bias" }, []ClothFormPart{ClothFormPartFabric}},
+		{"fusing width changed", func(s *ClothFormSources) { s.Pieces[0].Fusing[4] = "25.0" }, []ClothFormPart{ClothFormPartFabric}},
+		{"piece fused", func(s *ClothFormSources) { s.Pieces[1].Fusing[0] = "1" }, []ClothFormPart{ClothFormPartFabric}},
+		{"strip widened", func(s *ClothFormSources) { s.Strips[0].Length[1] = "35.00" }, []ClothFormPart{ClothFormPartPattern}},
+		{"strip length mode changed", func(s *ClothFormSources) { s.Strips[0].Length[0] = "one_length" }, []ClothFormPart{ClothFormPartPattern}},
+		{"strip cut typed for the size", func(s *ClothFormSources) { s.Strips[0].Length[5] = "640" }, []ClothFormPart{ClothFormPartPattern}},
+		{"strip count changed", func(s *ClothFormSources) { s.Strips[0].Qty = 2 }, []ClothFormPart{ClothFormPartStructure}},
+		{"strip moved to another seam", func(s *ClothFormSources) { s.Strips[0].SeamKey = "S2" }, []ClothFormPart{ClothFormPartStructure}},
+		{"strip cut from another line", func(s *ClothFormSources) { s.Strips[0].FabricLine = "BOM2" }, []ClothFormPart{ClothFormPartFabric}},
+		// Finding 2: the same url and version, other bytes.
+		{"sheet bytes replaced in place", func(s *ClothFormSources) { s.SheetSHA256["SH1"] = strings.Repeat("3", 64) }, []ClothFormPart{ClothFormPartPattern}},
 		{"fold edited", func(s *ClothFormSources) { s.Folds[0].Body[3] = `[0,0,0,2]` }, []ClothFormPart{ClothFormPartFolds}},
 		{"fabric swapped", func(s *ClothFormSources) { s.Fabric[0].MaterialId = 8 }, []ClothFormPart{ClothFormPartFabric}},
 		{"measurement changed", func(s *ClothFormSources) { s.Mannequin.Measurements["chest"] = 900 }, []ClothFormPart{ClothFormPartMannequin}},
+		// A sheet outside the cloth scopes (an interlining sheet) is not read.
+		{"sheet outside the cloth scopes replaced", func(s *ClothFormSources) { s.SheetSHA256["SHFUSE"] = strings.Repeat("4", 64) }, nil},
 		{"pose of the model changed", func(s *ClothFormSources) { s.Mannequin.PoseSHA256 = strings.Repeat("b", 64) }, []ClothFormPart{ClothFormPartMannequin}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := cfSources()
 			tc.edit(&s)
-			if got := base.Moved(s.Digest()); !reflect.DeepEqual(got, tc.want) {
+			if got := base.Moved(s.Digest()); !reflect.DeepEqual(got, tc.want) && (len(got) > 0 || len(tc.want) > 0) {
 				t.Fatalf("moved = %v, want %v", got, tc.want)
 			}
 		})
@@ -110,9 +133,24 @@ func TestClothFormTokenRoundTrip(t *testing.T) {
 		t.Fatalf("round trip: %v %+v %+v", err, gotSlot, gotD)
 	}
 	good := d.Token(slot)
+	if !strings.HasPrefix(good, "cf2.") {
+		t.Fatalf("the save token is cf2: %q", good)
+	}
+	// The state id is the same digest under cf1, and a save refuses it: the save token comes only
+	// from GetTechCard, with the data it describes.
+	state := d.StateId(slot)
+	if strings.TrimPrefix(state, "cf1.") != strings.TrimPrefix(good, "cf2.") {
+		t.Fatalf("state id and token must differ only in the prefix: %q %q", state, good)
+	}
+	_, _, err = ParseClothFormToken(state)
+	var ve *ValidationError
+	if !errors.As(err, &ve) || ve.Reason != "invalid_token" || !strings.Contains(ve.HowToFix, "GetTechCard") {
+		t.Fatalf("a cf1 state id must be refused with the hint: %v", err)
+	}
 	bad := []string{
 		"",
-		strings.Replace(good, "cf1.", "cf2.", 1),
+		state,
+		strings.Replace(good, "cf2.", "cf3.", 1),
 		strings.TrimSuffix(good, "."+d.Mannequin),
 		good + ".00",
 		strings.Replace(good, ".12.", ".012.", 1),
@@ -240,6 +278,14 @@ func TestValidateClothFormPayload(t *testing.T) {
 		{"settle reason", func(p *ClothFormPayload) { p.Settle.Reason = "converged" }, "unsupported"},
 		{"rest without threshold", func(p *ClothFormPayload) { p.Settle.ThresholdMm = 0 }, "out_of_range"},
 		{"rest with a nan threshold", func(p *ClothFormPayload) { p.Settle.ThresholdMm = math.NaN() }, "out_of_range"},
+		// Finding 3: a near-zero threshold with a huge move must not pass for rest.
+		{"rest on a 1e-300 threshold", func(p *ClothFormPayload) { p.Settle.ThresholdMm, p.Settle.ResidualMm = 1e-300, 100000 }, "out_of_range"},
+		{"rest on a threshold over 5 mm", func(p *ClothFormPayload) { p.Settle.ThresholdMm, p.Settle.ResidualMm = 6, 0.1 }, "out_of_range"},
+		{"step limit on a threshold over 5 mm", func(p *ClothFormPayload) {
+			p.Settle.Reason, p.Settle.ThresholdMm = ClothFormSettleStepLimit, 6
+		}, "out_of_range"},
+		{"rest with the move at the threshold", func(p *ClothFormPayload) { p.Settle.ResidualMm = 0.5 }, "not_at_rest"},
+		{"rest with the move over the threshold", func(p *ClothFormPayload) { p.Settle.ResidualMm = 100000 }, "not_at_rest"},
 		{"rest without window", func(p *ClothFormPayload) { p.Settle.WindowSteps = 0 }, "out_of_range"},
 		{"no steps", func(p *ClothFormPayload) { p.Settle.Steps = 0 }, "out_of_range"},
 		{"negative residual", func(p *ClothFormPayload) { p.Settle.ResidualMm = -0.1 }, "out_of_range"},
@@ -280,8 +326,10 @@ func TestValidateClothFormSettleAcceptsEachReason(t *testing.T) {
 		{Reason: ClothFormSettleRest, ThresholdMm: 0.5, WindowSteps: 12, Steps: 340, ResidualMm: 0.31},
 		{Reason: ClothFormSettleStepLimit, ThresholdMm: 0.5, WindowSteps: 12, Steps: 480, ResidualMm: 2.4},
 		{Reason: ClothFormSettleFixed, Steps: 120, ResidualMm: 2.27},
-		// The residual is the client's measurement, recorded as sent — not checked against the threshold.
-		{Reason: ClothFormSettleRest, ThresholdMm: 0.5, WindowSteps: 12, Steps: 340, ResidualMm: 0.7},
+		{Reason: ClothFormSettleRest, ThresholdMm: ClothFormSettleMinThresholdMm, WindowSteps: 12, Steps: 900, ResidualMm: 0.005},
+		{Reason: ClothFormSettleRest, ThresholdMm: ClothFormSettleMaxThresholdMm, WindowSteps: 12, Steps: 60, ResidualMm: 4.9},
+		// The step limit records where it stopped: a last move below the threshold is not a rest.
+		{Reason: ClothFormSettleStepLimit, ThresholdMm: 0.5, WindowSteps: 12, Steps: 480, ResidualMm: 0.1},
 	} {
 		if err := ValidateClothFormSettle(st); err != nil {
 			t.Errorf("%+v refused: %v", st, err)
@@ -289,7 +337,7 @@ func TestValidateClothFormSettleAcceptsEachReason(t *testing.T) {
 	}
 }
 
-// The better-settled shape of one input wins; a tie goes to the newer bytes.
+// A rest is kept only against a non-rest; otherwise the newer bytes win — no eternal winner.
 func TestClothFormSettleReplaces(t *testing.T) {
 	rest := func(th, res float64) ClothFormSettle {
 		return ClothFormSettle{Reason: ClothFormSettleRest, ThresholdMm: th, WindowSteps: 12, Steps: 300, ResidualMm: res}
@@ -309,18 +357,20 @@ func TestClothFormSettleReplaces(t *testing.T) {
 		{"a fixed run never beats rest", fixed(0.01), rest(0.5, 0.4), false},
 		{"rest beats the step limit", rest(0.5, 0.49), limit(0.2), true},
 		{"the step limit never beats rest", limit(0.01), rest(0.5, 0.49), false},
-		{"a stricter threshold wins", rest(0.25, 0.24), rest(0.5, 0.1), true},
-		{"a looser threshold loses", rest(0.5, 0.1), rest(0.25, 0.24), false},
-		{"same threshold, smaller residual wins", rest(0.5, 0.2), rest(0.5, 0.3), true},
-		{"same threshold, larger residual loses", rest(0.5, 0.3), rest(0.5, 0.2), false},
-		{"tie: the newer bytes", rest(0.5, 0.3), rest(0.5, 0.3), true},
-		{"two non-rests: smaller residual wins", fixed(1.2), limit(2.4), true},
-		{"two non-rests: larger residual loses", limit(2.4), fixed(1.2), false},
-		{"two fixed runs, tie: the newer bytes", fixed(2.27), fixed(2.27), true},
+		{"a newer rest wins on a looser threshold", rest(0.5, 0.1), rest(0.01, 0.001), true},
+		{"a newer rest wins with a larger move", rest(0.5, 0.3), rest(0.5, 0.2), true},
+		{"a newer rest wins on a stricter threshold", rest(0.25, 0.24), rest(0.5, 0.1), true},
+		{"two non-rests: the newer wins", limit(2.4), fixed(1.2), true},
+		{"two non-rests: the newer wins either way", fixed(1.2), limit(0.1), true},
 	}
 	for _, tc := range cases {
 		if got := ClothFormSettleReplaces(tc.next, tc.stored); got != tc.want {
 			t.Errorf("%s: ClothFormSettleReplaces = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+	// No record stays forever: whatever a stored rest claims, the next valid rest replaces it.
+	extreme := rest(ClothFormSettleMinThresholdMm, 0)
+	if !ClothFormSettleReplaces(rest(ClothFormSettleMaxThresholdMm, 4.9), extreme) {
+		t.Fatal("a rest on the strictest threshold must not win forever")
 	}
 }

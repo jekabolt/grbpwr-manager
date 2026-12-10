@@ -185,6 +185,62 @@ func TestGetTechCardClothForm(t *testing.T) {
 	require.Equal(t, codes.InvalidArgument, status.Code(err), "no solver_version is refused before the store")
 }
 
+// GetTechCard with a cloth-form slot reads the card and the save token in one store call (one
+// snapshot); a size outside the range is InvalidArgument on size_id; without a slot nothing changes.
+func TestGetTechCardReturnsTheClothFormTokenWithTheCard(t *testing.T) {
+	slot := entity.ClothFormSlot{TechCardId: 7, SizeId: 2, ModelId: 3}
+	t.Run("token in the same answer", func(t *testing.T) {
+		repo := mocks.NewMockRepository(t)
+		cards := mocks.NewMockTechCards(t)
+		accounting := mocks.NewMockAccounting(t)
+		repo.EXPECT().TechCards().Return(cards)
+		repo.EXPECT().Accounting().Return(accounting).Maybe()
+		accounting.EXPECT().GetVatRatesFor(mock.Anything, mock.Anything).Return(nil, nil).Maybe()
+		cards.EXPECT().GetCostingFxRatesToBase(mock.Anything).Return(nil, nil).Maybe()
+		// Strict mock: GetTechCardByIdConsistent is not expected — the card comes with the token.
+		cards.EXPECT().GetTechCardWithClothFormToken(mock.Anything, 7, slot).
+			Return(&entity.TechCard{Id: 7}, clothFormToken(slot), nil).Once()
+		resp, err := (&Server{repo: repo}).GetTechCard(fullAccessCtx(),
+			&pb_admin.GetTechCardRequest{Id: 7, ClothFormSizeId: 2, ClothFormModelId: 3})
+		require.NoError(t, err)
+		require.Equal(t, clothFormToken(slot), resp.GetClothFormToken())
+		require.EqualValues(t, 7, resp.GetTechCard().GetId())
+	})
+	t.Run("size outside the range", func(t *testing.T) {
+		repo := mocks.NewMockRepository(t)
+		cards := mocks.NewMockTechCards(t)
+		repo.EXPECT().TechCards().Return(cards)
+		cards.EXPECT().GetTechCardWithClothFormToken(mock.Anything, 7, slot).Return(nil, "",
+			fmt.Errorf("read: %w", entity.NewFieldViolation("size_id", "size_not_in_range", "", ""))).Once()
+		_, err := (&Server{repo: repo}).GetTechCard(fullAccessCtx(),
+			&pb_admin.GetTechCardRequest{Id: 7, ClothFormSizeId: 2, ClothFormModelId: 3})
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+		var reason string
+		for _, d := range status.Convert(err).Details() {
+			if br, ok := d.(*errdetails.BadRequest); ok && len(br.GetFieldViolations()) > 0 {
+				reason = br.GetFieldViolations()[0].GetField() + ":" + br.GetFieldViolations()[0].GetDescription()
+			}
+		}
+		require.Contains(t, reason, "size_id")
+	})
+	t.Run("missing card stays NotFound", func(t *testing.T) {
+		repo := mocks.NewMockRepository(t)
+		cards := mocks.NewMockTechCards(t)
+		repo.EXPECT().TechCards().Return(cards)
+		cards.EXPECT().GetTechCardWithClothFormToken(mock.Anything, 7, slot).Return(nil, "",
+			fmt.Errorf("read: %w", sql.ErrNoRows)).Once()
+		_, err := (&Server{repo: repo}).GetTechCard(fullAccessCtx(),
+			&pb_admin.GetTechCardRequest{Id: 7, ClothFormSizeId: 2, ClothFormModelId: 3})
+		require.Equal(t, codes.NotFound, status.Code(err))
+	})
+	t.Run("a model without a size is refused before the store", func(t *testing.T) {
+		repo := mocks.NewMockRepository(t)
+		repo.EXPECT().TechCards().Return(mocks.NewMockTechCards(t)).Maybe()
+		_, err := (&Server{repo: repo}).GetTechCard(fullAccessCtx(), &pb_admin.GetTechCardRequest{Id: 7, ClothFormModelId: 3})
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+	})
+}
+
 // Reading a shape is card reading; saving it is the seams' write right.
 func TestClothFormRPCRights(t *testing.T) {
 	seams, _, ok := rbac.Lookup(rbac.MethodPrefix + "UpsertTechCardSeams")

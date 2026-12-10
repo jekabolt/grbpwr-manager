@@ -344,8 +344,29 @@ func (s *Server) GetTechCard(ctx context.Context, req *pb_admin.GetTechCardReque
 	}
 	// One REPEATABLE READ snapshot: lock_version, the steps' seam links and the seam rows must agree,
 	// or a client gating a seam change on lock_version would pair a version with rows of another one.
-	pbTc, err := s.readTechCardForResponseWith(ctx, int(req.Id), req.GetVatCountryCode(),
-		s.repo.TechCards().GetTechCardByIdConsistent)
+	load := s.repo.TechCards().GetTechCardByIdConsistent
+	// A 3D shape's save token is computed in the same snapshot as the card it is computed on.
+	var clothFormToken string
+	var clothFormRefusal error
+	slot := entity.ClothFormSlot{TechCardId: int(req.Id), SizeId: int(req.GetClothFormSizeId()), ModelId: int(req.GetClothFormModelId())}
+	if slot.SizeId != 0 || slot.ModelId != 0 {
+		if err := entity.ValidateClothFormSlot(slot); err != nil {
+			return nil, clothFormError(ctx, "read", slot, err)
+		}
+		load = func(ctx context.Context, id int) (*entity.TechCard, error) {
+			tc, token, err := s.repo.TechCards().GetTechCardWithClothFormToken(ctx, id, slot)
+			var ve *entity.ValidationError
+			if errors.As(err, &ve) {
+				clothFormRefusal = ve // a size outside the range, a missing fit model: InvalidArgument
+			}
+			clothFormToken = token
+			return tc, err
+		}
+	}
+	pbTc, err := s.readTechCardForResponseWith(ctx, int(req.Id), req.GetVatCountryCode(), load)
+	if clothFormRefusal != nil {
+		return nil, clothFormError(ctx, "read", slot, clothFormRefusal)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -355,6 +376,7 @@ func (s *Server) GetTechCard(ctx context.Context, req *pb_admin.GetTechCardReque
 		// it must never land on common.TechCard, which release snapshots persist. Best
 		// effort — "" on any failure, never a failed read.
 		PatternViewerToken: s.patternURLs.MintCardViewerToken(ctx, int(req.Id)),
+		ClothFormToken:     clothFormToken,
 	}, nil
 }
 

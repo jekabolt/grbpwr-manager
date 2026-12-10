@@ -51,8 +51,13 @@ const (
 	clothFormPanelIdMaxLen    = 64
 	clothFormMaxFabricEntries = 256
 	clothFormDigestAlgo       = "cloth-form-input/v1"
-	clothFormTokenPrefix      = "cf1"
-	clothFormPartHexLen       = 32
+	// Two spellings of one digest. cf2 is the SAVE token: only GetTechCard issues it, computed in the
+	// same snapshot as the card data the shape is computed on. cf1 is the state id the cloth-form read
+	// and save answer with — for comparison only (equal parts after the prefix = equal input); a save
+	// refuses it, so a client cannot pair a token from one read with data from another.
+	clothFormTokenPrefix   = "cf2"
+	clothFormStateIdPrefix = "cf1"
+	clothFormPartHexLen    = 32
 )
 
 // ErrClothFormStructureMoved: the card's pieces or seam topology changed between the token the
@@ -204,22 +209,31 @@ func (d ClothFormDigest) Moved(other ClothFormDigest) []ClothFormPart {
 	return out
 }
 
-// Token is the opaque value the client takes BEFORE reading the card data a shape is computed on and
-// hands back with the save: cf1.<card>.<size>.<model>.<six parts>.
-func (d ClothFormDigest) Token(slot ClothFormSlot) string {
-	return strings.Join(append([]string{clothFormTokenPrefix,
+// Token is the save token: cf2.<card>.<size>.<model>.<six parts>. Only GetTechCard hands it out,
+// in the same snapshot as the card it returns, so the token names exactly the data the client
+// computes on — an edit and its undo between two separate reads can no longer pass for «fresh».
+func (d ClothFormDigest) Token(slot ClothFormSlot) string { return d.spell(clothFormTokenPrefix, slot) }
+
+// StateId is the same digest under the cf1 prefix: what the cloth-form read and save answer with, to
+// compare states. A save refuses it.
+func (d ClothFormDigest) StateId(slot ClothFormSlot) string {
+	return d.spell(clothFormStateIdPrefix, slot)
+}
+
+func (d ClothFormDigest) spell(prefix string, slot ClothFormSlot) string {
+	return strings.Join(append([]string{prefix,
 		strconv.Itoa(slot.TechCardId), strconv.Itoa(slot.SizeId), strconv.Itoa(slot.ModelId)},
 		d.parts()...), ".")
 }
 
-// ParseClothFormToken is the strict inverse of Token.
+// ParseClothFormToken is the strict inverse of Token; a cf1 state id is refused.
 func ParseClothFormToken(tok string) (ClothFormSlot, ClothFormDigest, error) {
 	bad := func(why string) (ClothFormSlot, ClothFormDigest, error) {
 		return ClothFormSlot{}, ClothFormDigest{}, NewFieldViolation("computed_on_token", "invalid_token", "", why)
 	}
 	f := strings.Split(strings.TrimSpace(tok), ".")
 	if len(f) != 10 || f[0] != clothFormTokenPrefix {
-		return bad("take current_token from GetTechCardClothForm")
+		return bad("take cloth_form_token from GetTechCard, in the same answer as the card data")
 	}
 	ids := make([]int, 3)
 	for i := range ids {
@@ -275,12 +289,35 @@ func clothFormPartDigest(part ClothFormPart, items any) string {
 
 // ---- server inputs ---------------------------------------------------------------------------------
 
-// ClothFormPieceSource is one cut piece (or cut strip) of the card — a panel of the scene.
+// ClothFormPieceSource is one cut piece of the card — a panel (or a set of panels) of the scene. Only
+// the columns that change the 3D shape: name, note, callout and display order do not.
 type ClothFormPieceSource struct {
-	Kind             string // "piece" | "strip"
 	LineKey          string
 	PiecesPerGarment int
+	Mirrored         bool
 	CutSymmetry      string
+	// Ungraded: one contour for every size — which contour this size drapes.
+	Ungraded bool
+	// Grainline: the fabric direction the piece is cut on (the cloth is not the same both ways).
+	Grainline string
+	// Fusing is the piece's interlining flattened to text by the store, in a fixed order (fused, mode,
+	// edges, zone, width, inset, inset_net, darts, grain, base size, the interlining BOM line's key):
+	// a fused area is stiffer and drapes differently.
+	Fusing []string
+}
+
+// ClothFormStripSource is one cut-to-length strip (tech_card_cut_strip) on the slot's size — a panel
+// of the scene like a piece. seam_mm is left out on purpose: the client computes it from the
+// pattern and the seams, both already in the digest, and its rounding would only add false «stale».
+type ClothFormStripSource struct {
+	LineKey string
+	Qty     int    // strips of this length per garment: how many panels
+	SeamKey string // the seam the strip is sewn along (from_seam), "" when none
+	// Length is how long and wide the panel is, flattened by the store: length_mode, width_mm,
+	// fit_pct, overlap_mm, one_length_mm, and this size's manual_cut_mm.
+	Length []string
+	// FabricLine is the line_key of the BOM line the strip is cut from (ids change on a card save).
+	FabricLine string
 }
 
 // ClothFormSeamSource is one CONFIRMED tech_card_seam row; the sides are the stored JSON.
@@ -318,13 +355,18 @@ type ClothFormMannequinSource struct {
 // ClothFormSources is everything the server knows that a shape depends on, loaded in one snapshot.
 // Sheets/Blocks are the cloth fabric scopes (interlining excluded), as for seams and folds.
 type ClothFormSources struct {
-	Pieces    []ClothFormPieceSource
-	Seams     []ClothFormSeamSource
-	Sheets    map[string][]PatternSheetRef
-	Blocks    map[string][]PieceAreaBlockRef
-	Folds     []ClothFormFoldSource
-	Fabric    []ClothFormFabricSource
-	Mannequin ClothFormMannequinSource
+	Pieces []ClothFormPieceSource
+	Strips []ClothFormStripSource
+	Seams  []ClothFormSeamSource
+	Sheets map[string][]PatternSheetRef
+	// SheetSHA256 is tech_card_size_pattern.sha256 by sheet line_key ("" when not recorded). A
+	// re-upload may keep the url and the version and change only the bytes; the digest reads it for
+	// the sheets in Sheets only.
+	SheetSHA256 map[string]string
+	Blocks      map[string][]PieceAreaBlockRef
+	Folds       []ClothFormFoldSource
+	Fabric      []ClothFormFabricSource
+	Mannequin   ClothFormMannequinSource
 }
 
 func normKey(s string) string { return strings.ToUpper(strings.TrimSpace(s)) }
@@ -353,14 +395,30 @@ func sha256Bytes(b []byte) []byte {
 // Digest computes the server parts. Every list is sorted, keys are upper-cased, so the value depends
 // on the content only — never on row ids or read order.
 func (s ClothFormSources) Digest() ClothFormDigest {
-	// STRUCTURE — what makes a shape belong to this garment at all: the panels (pieces, strips, how
-	// many are cut, how) and the seam topology (which pieces each confirmed seam joins, its kind and
-	// direction). Poses only place a piece and are not topology.
+	// STRUCTURE — what makes a shape belong to this garment at all: the panels (pieces and strips, how
+	// many are cut, how; the seam a strip is sewn along) and the seam topology (which pieces each
+	// confirmed seam joins, its kind and direction). Poses only place a piece and are not topology.
 	pieces := make([][]any, 0, len(s.Pieces))
+	grading := make([][]any, 0, len(s.Pieces))
+	pieceFabric := make([][]any, 0, len(s.Pieces))
 	for _, p := range s.Pieces {
-		pieces = append(pieces, []any{p.Kind, normKey(p.LineKey), p.PiecesPerGarment, strings.TrimSpace(p.CutSymmetry)})
+		key := normKey(p.LineKey)
+		pieces = append(pieces, []any{key, p.PiecesPerGarment, p.Mirrored, strings.TrimSpace(p.CutSymmetry)})
+		grading = append(grading, []any{key, p.Ungraded})
+		pieceFabric = append(pieceFabric, []any{key, strings.TrimSpace(p.Grainline), p.Fusing})
 	}
-	sort.Slice(pieces, func(i, j int) bool { return fmt.Sprint(pieces[i]) < fmt.Sprint(pieces[j]) })
+	strips := make([][]any, 0, len(s.Strips))
+	stripLength := make([][]any, 0, len(s.Strips))
+	stripFabric := make([][]any, 0, len(s.Strips))
+	for _, st := range s.Strips {
+		key := normKey(st.LineKey)
+		strips = append(strips, []any{key, st.Qty, normKey(st.SeamKey)})
+		stripLength = append(stripLength, []any{key, st.Length})
+		stripFabric = append(stripFabric, []any{key, normKey(st.FabricLine)})
+	}
+	for _, l := range [][][]any{pieces, grading, pieceFabric, strips, stripLength, stripFabric} {
+		sortClothFormRows(l)
+	}
 	seamsSorted := append([]ClothFormSeamSource(nil), s.Seams...)
 	sort.Slice(seamsSorted, func(i, j int) bool { return normKey(seamsSorted[i].SeamKey) < normKey(seamsSorted[j].SeamKey) })
 	topology := make([][]any, 0, len(seamsSorted))
@@ -374,7 +432,8 @@ func (s ClothFormSources) Digest() ClothFormDigest {
 	}
 
 	// PATTERN — per cloth scope, the same fingerprint the seams and areas stamp (sheet url/version +
-	// block→piece links).
+	// block→piece links); the bytes of those sheets (sha256); which pieces are ungraded; the length and
+	// width of every strip on this size.
 	scopes := map[string]bool{}
 	for k := range s.Sheets {
 		scopes[k] = true
@@ -388,21 +447,32 @@ func (s ClothFormSources) Digest() ClothFormDigest {
 	}
 	sort.Strings(scopeKeys)
 	pattern := make([][]string, 0, len(scopeKeys))
+	sheetKeys := map[string]bool{}
 	for _, k := range scopeKeys {
 		pattern = append(pattern, []string{k, PieceAreaSourceFingerprint(s.Sheets[k], s.Blocks[k])})
+		for _, sh := range s.Sheets[k] {
+			sheetKeys[sh.LineKey] = true
+		}
 	}
+	sheetBytes := make([][]string, 0, len(sheetKeys))
+	for k := range sheetKeys {
+		sheetBytes = append(sheetBytes, []string{normKey(k), strings.ToLower(strings.TrimSpace(s.SheetSHA256[k]))})
+	}
+	sort.Slice(sheetBytes, func(i, j int) bool { return sheetBytes[i][0] < sheetBytes[j][0] })
 
 	folds := make([][]any, 0, len(s.Folds))
 	for _, f := range s.Folds {
 		folds = append(folds, []any{normKey(f.FoldKey), f.Body})
 	}
-	sort.Slice(folds, func(i, j int) bool { return fmt.Sprint(folds[i]) < fmt.Sprint(folds[j]) })
+	sortClothFormRows(folds)
 
+	// FABRIC — the roll-goods lines; per piece its grain and its interlining; per strip the line it
+	// is cut from.
 	fabric := make([][]any, 0, len(s.Fabric))
 	for _, l := range s.Fabric {
 		fabric = append(fabric, []any{normKey(l.LineKey), strings.TrimSpace(l.Purpose), l.Section, l.MaterialId})
 	}
-	sort.Slice(fabric, func(i, j int) bool { return fmt.Sprint(fabric[i]) < fmt.Sprint(fabric[j]) })
+	sortClothFormRows(fabric)
 
 	var mannequin any = "default"
 	if m := s.Mannequin; m.ModelId > 0 {
@@ -419,13 +489,18 @@ func (s ClothFormSources) Digest() ClothFormDigest {
 	}
 
 	return ClothFormDigest{
-		Structure: clothFormPartDigest(ClothFormPartStructure, []any{pieces, topology}),
-		Pattern:   clothFormPartDigest(ClothFormPartPattern, pattern),
+		Structure: clothFormPartDigest(ClothFormPartStructure, []any{pieces, strips, topology}),
+		Pattern:   clothFormPartDigest(ClothFormPartPattern, []any{pattern, sheetBytes, grading, stripLength}),
 		Seams:     clothFormPartDigest(ClothFormPartSeams, geometry),
 		Folds:     clothFormPartDigest(ClothFormPartFolds, folds),
-		Fabric:    clothFormPartDigest(ClothFormPartFabric, fabric),
+		Fabric:    clothFormPartDigest(ClothFormPartFabric, []any{fabric, pieceFabric, stripFabric}),
 		Mannequin: clothFormPartDigest(ClothFormPartMannequin, mannequin),
 	}
+}
+
+// sortClothFormRows orders digest rows by their printed form, so a part never depends on read order.
+func sortClothFormRows(rows [][]any) {
+	sort.Slice(rows, func(i, j int) bool { return fmt.Sprint(rows[i]) < fmt.Sprint(rows[j]) })
 }
 
 // ---- payload ---------------------------------------------------------------------------------------
@@ -475,20 +550,24 @@ type ClothFormSettle struct {
 }
 
 const (
-	clothFormSettleMaxThresholdMm = 1000
+	// The rest threshold is bounded on the server: below 0.01 mm a float32 solve never «rests» honestly,
+	// above 5 mm a garment that still moves visibly would pass for settled (the solver's default is 0.5).
+	ClothFormSettleMinThresholdMm = 0.01
+	ClothFormSettleMaxThresholdMm = 5.0
 	clothFormSettleMaxWindow      = 100_000
 	clothFormSettleMaxSteps       = 10_000_000
 	clothFormSettleMaxResidualMm  = 100_000 // 100 m, as ClothFormMaxAbsCoord
 )
 
-// ValidateClothFormSettle checks the record; the relation between ResidualMm and ThresholdMm is not
-// enforced (it is the client's measurement, recorded as sent).
+// ValidateClothFormSettle checks the record. A rest must be one: the last move strictly below the
+// threshold, the threshold inside the server's bounds.
 func ValidateClothFormSettle(st ClothFormSettle) error {
 	finite := func(f float64) bool { return !math.IsNaN(f) && !math.IsInf(f, 0) }
 	switch st.Reason {
 	case ClothFormSettleRest, ClothFormSettleStepLimit:
-		if !finite(st.ThresholdMm) || st.ThresholdMm <= 0 || st.ThresholdMm > clothFormSettleMaxThresholdMm {
-			return NewFieldViolation("form.settle.threshold_mm", "out_of_range", "", fmt.Sprintf("(0, %d] mm", clothFormSettleMaxThresholdMm))
+		if !finite(st.ThresholdMm) || st.ThresholdMm < ClothFormSettleMinThresholdMm || st.ThresholdMm > ClothFormSettleMaxThresholdMm {
+			return NewFieldViolation("form.settle.threshold_mm", "out_of_range", "",
+				fmt.Sprintf("[%g, %g] mm", ClothFormSettleMinThresholdMm, ClothFormSettleMaxThresholdMm))
 		}
 		if st.WindowSteps < 1 || st.WindowSteps > clothFormSettleMaxWindow {
 			return NewFieldViolation("form.settle.window_steps", "out_of_range", "", fmt.Sprintf("1..%d", clothFormSettleMaxWindow))
@@ -506,24 +585,19 @@ func ValidateClothFormSettle(st ClothFormSettle) error {
 	if !finite(st.ResidualMm) || st.ResidualMm < 0 || st.ResidualMm > clothFormSettleMaxResidualMm {
 		return NewFieldViolation("form.settle.residual_mm", "out_of_range", "", "a finite move in mm, ≥ 0")
 	}
+	if st.Reason == ClothFormSettleRest && st.ResidualMm >= st.ThresholdMm {
+		return NewFieldViolation("form.settle.residual_mm", "not_at_rest", "", "a rest ends with a move below threshold_mm")
+	}
 	return nil
 }
 
-// ClothFormSettleReplaces decides whether a new shape of the SAME input replaces the stored one —
-// the better-settled shape wins:
-//  1. a shape that reached rest beats one that did not;
-//  2. two rests: the stricter threshold wins; at an equal threshold, the smaller residual move;
-//  3. two non-rests (step limit or fixed): the smaller residual move;
-//  4. a full tie: the new one (same quality, the newer bytes).
+// ClothFormSettleReplaces decides whether a new shape of the SAME input replaces the stored one. The
+// only shape kept against a newer one is a rest against a non-rest (a step-limit or fixed run of the
+// same input must not push a settled shape out); otherwise the newer bytes win. Nothing is compared
+// beyond that, so no record — whatever threshold or residual it claims — stays forever: the next
+// rest of the same input replaces it.
 func ClothFormSettleReplaces(next, stored ClothFormSettle) bool {
-	nRest, sRest := next.Reason == ClothFormSettleRest, stored.Reason == ClothFormSettleRest
-	if nRest != sRest {
-		return nRest
-	}
-	if nRest && next.ThresholdMm != stored.ThresholdMm {
-		return next.ThresholdMm < stored.ThresholdMm
-	}
-	return next.ResidualMm <= stored.ResidualMm
+	return next.Reason == ClothFormSettleRest || stored.Reason != ClothFormSettleRest
 }
 
 // Bytes is the stored payload size.
@@ -625,9 +699,9 @@ func ValidateClothFormRead(in *ClothFormRead) error {
 	return NormalizeClothFormBuild(&in.Build)
 }
 
-// ClothFormSave stores a shape. ComputedOnToken is the current_token the client took BEFORE it read
-// the card data the shape was computed on (token first, data second: a race then marks the shape
-// stale, never fresh).
+// ClothFormSave stores a shape. ComputedOnToken is the cloth_form_token GetTechCard returned WITH the
+// card data the shape was computed on (one snapshot: an edit after it marks the shape stale, never
+// fresh — the edit and its undo included).
 type ClothFormSave struct {
 	Slot            ClothFormSlot
 	Build           ClothFormBuild
@@ -669,8 +743,9 @@ type ClothFormRecord struct {
 	SavedAt      time.Time
 }
 
-// ClothFormResult answers both a read and a save. CurrentToken is always today's input; Form is nil
-// when State is none. FormToken is the input the returned shape was computed on.
+// ClothFormResult answers both a read and a save. CurrentToken is today's input and FormToken the input
+// the returned shape was computed on, both as cf1 state ids (compare only; the save token comes from
+// GetTechCard). Form is nil when State is none.
 type ClothFormResult struct {
 	State        ClothFormState
 	CurrentToken string

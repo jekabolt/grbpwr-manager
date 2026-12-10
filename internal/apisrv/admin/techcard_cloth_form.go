@@ -18,8 +18,9 @@ import (
 //
 // The browser computes the fitted shape of a garment; the server stores it and owns its freshness.
 // Every server part of the input digest is computed by the store from its own tables; the client
-// sends only the build (what the server does not hold) and, on save, the token it took BEFORE it
-// read the card data — token first, data second, so a race marks a shape stale, never fresh.
+// sends only the build (what the server does not hold) and, on save, the cloth_form_token GetTechCard
+// returned with the card data it computed on — one snapshot, so an edit and its undo between two
+// reads mark a shape stale, never fresh. The tokens these answers carry are state ids, not save tokens.
 
 // GetTechCardClothForm returns the best stored shape of a card × size × fit model.
 func (s *Server) GetTechCardClothForm(ctx context.Context, req *pb_admin.GetTechCardClothFormRequest) (*pb_admin.GetTechCardClothFormResponse, error) {

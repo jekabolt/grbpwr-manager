@@ -15,19 +15,25 @@
 -- folds, fabric, mannequin, build), each a 128-bit sha256 prefix. Only `build` (solver version,
 -- mesher, body, fabric per panel) comes from the client; every other part is computed by the store
 -- from its own tables (entity.ClothFormSources). A read recomputes them: all equal = fresh; same
--- structure and format = stale (kept, the solver re-fits from it); otherwise not usable.
+-- structure and format = stale (kept, the solver re-fits from it); otherwise not usable. The save
+-- token comes only from GetTechCard, computed in the same snapshot as the card the shape is computed
+-- on, so an edit and its undo between two reads cannot pass for fresh.
 --
 -- HOW IT WAS OBTAINED (settle_*). A shape after a fixed number of steps is not at rest, and a shape
 -- after the rest test still creeps by a millimetre or two, so the row records why the solver stopped
 -- (rest | step_limit | fixed), the rest test (largest per-step vertex move below threshold_mm for
--- window_steps steps in a row), the steps taken and the residual move of the last step. A second save
--- of the SAME input replaces the row only if it settled better (entity.ClothFormSettleReplaces).
--- No velocities: a resting shape has none.
+-- window_steps steps in a row, threshold 0.01..5 mm, a rest only with the last move below it), the
+-- steps taken and the residual move of the last step. A second save of the SAME input replaces the
+-- row, except a non-rest never replaces a rest (entity.ClothFormSettleReplaces): no record wins
+-- forever. No velocities: a resting shape has none.
 --
 -- SLOT: model_id NULL = the default mannequin. model_key = COALESCE(model_id, 0) keeps the UNIQUE
 -- honest over NULL; it is a PLAIN column written by the store, not the generated column 0297/0411 use,
 -- because MySQL forbids ON DELETE CASCADE on the base column of a stored generated column and the
 -- cascade from model is wanted. At most entity.ClothFormKeepVersions rows per slot, pruned by the store.
+-- The size must be in the card's size range (tech_card_size): checked by the store on every read and
+-- save, not by a foreign key — a card save deletes and re-inserts tech_card_size, and a cascade from
+-- it would wipe every shape on every save.
 --
 -- ADDITIVE ONLY: a new table, no CHECK (formats are enforced in Go with field-addressed errors),
 -- no backfill. The old binary never reads it, so a rollback is safe. Child of tech_card / size /

@@ -3065,8 +3065,8 @@ service AdminService {
   // (model_id 0 = the default mannequin), judged by the SERVER against today's inputs: FRESH when
   // it was computed on today's pieces, patterns, seams, folds, fabric, mannequin and this build;
   // STALE when only the structure and the format still match (stale_reasons names what moved, the
-  // solver re-fits from it); NONE otherwise. current_token is always today's input: take it BEFORE
-  // reading the card data a new shape is computed on, and send it back with the save.
+  // solver re-fits from it); NONE otherwise. current_token and form_token are state ids, for
+  // comparison only; the save token is GetTechCard's cloth_form_token, read with the card data.
   // rd(tech_cards). A POST because the build rides in the body.
   rpc GetTechCardClothForm(GetTechCardClothFormRequest) returns (GetTechCardClothFormResponse) {
     option (google.api.http) = {
@@ -3075,7 +3075,8 @@ service AdminService {
     };
   }
 
-  // SaveTechCardClothForm stores a computed shape under the input computed_on_token names. When the
+  // SaveTechCardClothForm stores a computed shape under the input computed_on_token names (the
+  // cloth_form_token GetTechCard returned with the card data the shape was computed on). When the
   // inputs moved meanwhile the shape is ACCEPTED AS STALE (a first drape takes minutes; it is the
   // best start for a re-fit); when the pieces or the seam topology moved it is FailedPrecondition
   // `structure_moved` on computed_on_token and nothing is written. At most 3 shapes per slot; the
@@ -10646,6 +10647,11 @@ message GetTechCardRequest {
   // country, which is what a studio pricing a style means by "the margin" unless it says otherwise.
   // An ISO 3166-1 alpha-2 code with no rate on file nets nothing (export) rather than erroring.
   string vat_country_code = 2;
+  // cloth_form_size_id > 0 asks for cloth_form_token of that size and fit model (0 = the default
+  // mannequin): the save token of a 3D shape, read in the same snapshot as the card. The size must be
+  // in the card's size range.
+  int32 cloth_form_size_id = 3;
+  int32 cloth_form_model_id = 4;
 }
 
 message GetTechCardResponse {
@@ -10657,6 +10663,10 @@ message GetTechCardResponse {
   // blob, and a capability token must never reach a persisted snapshot. Never persisted;
   // empty when the pattern service is not wired.
   string pattern_viewer_token = 2;
+  // The input of a 3D shape of this card on the asked size and fit model, computed in the same
+  // snapshot as tech_card: send it back as SaveTechCardClothForm.computed_on_token. Empty unless
+  // cloth_form_size_id was set. Never persisted.
+  string cloth_form_token = 3;
 }
 
 message UpdateTechCardRequest {
@@ -12869,10 +12879,9 @@ enum TechCardClothFormSettleReason {
 
 // TechCardClothFormSettle is how a shape was obtained. The rest test: the largest per-step vertex
 // move stays strictly below threshold_mm for window_steps steps in a row (both 0 for FIXED).
-// residual_mm is the largest per-step vertex move of the last step. Required on save. A second save
-// of the same input replaces the stored shape only if it settled better: a rest beats a non-rest;
-// two rests, the smaller threshold, then the smaller residual; otherwise the smaller residual; a tie,
-// the new one.
+// residual_mm is the largest per-step vertex move of the last step. Required on save. threshold_mm is
+// 0.01..5 mm for REST and STEP_LIMIT; a REST needs residual_mm < threshold_mm. A second save of the
+// same input replaces the stored shape, except a non-rest never replaces a rest.
 message TechCardClothFormSettle {
   TechCardClothFormSettleReason reason = 1;
   double threshold_mm = 2;
@@ -12912,9 +12921,11 @@ message GetTechCardClothFormRequest {
 
 message GetTechCardClothFormResponse {
   TechCardClothFormState state = 1;
-  string current_token = 2; // today's input; send it back as computed_on_token
+  // Today's input as a state id: compare only (equal parts after the prefix = equal input). A save
+  // refuses it: the save token is GetTechCard's cloth_form_token.
+  string current_token = 2;
   TechCardClothForm form = 3; // unset when state is NONE
-  string form_token = 4; // the input the returned shape was computed on
+  string form_token = 4; // the input the returned shape was computed on, as a state id
   // What moved since the returned shape was computed (STALE only): structure never appears here;
   // pattern, seams, folds, fabric, mannequin, build.
   repeated string stale_reasons = 5;
@@ -12928,17 +12939,17 @@ message SaveTechCardClothFormRequest {
   int32 size_id = 2;
   int32 model_id = 3; // 0 = default mannequin
   TechCardClothFormBuild build = 4;
-  string computed_on_token = 5; // current_token taken BEFORE reading the data the shape was computed on
+  string computed_on_token = 5; // GetTechCard's cloth_form_token, from the read the shape was computed on
   TechCardClothForm form = 6;
 }
 
 message SaveTechCardClothFormResponse {
   TechCardClothFormState state = 1; // FRESH or STALE
-  string current_token = 2;
-  string form_token = 3;
+  string current_token = 2; // state id, as in GetTechCardClothFormResponse
+  string form_token = 3; // state id of computed_on_token
   repeated string stale_reasons = 4;
   google.protobuf.Timestamp saved_at = 5;
-  // A better-settled shape of the same input was already stored: the sent one was not written.
+  // The stored shape of the same input rested and the sent one did not: the sent one was not written.
   bool kept_existing = 6;
   TechCardClothFormSettle settle = 7; // how the stored shape was obtained (the kept one if kept_existing)
 }
