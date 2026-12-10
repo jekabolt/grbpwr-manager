@@ -10667,6 +10667,15 @@ message GetTechCardResponse {
   // snapshot as tech_card: send it back as SaveTechCardClothForm.computed_on_token. Empty unless
   // cloth_form_size_id was set. Never persisted.
   string cloth_form_token = 3;
+  // The fit model the shape is draped on, read in the same snapshot as tech_card and
+  // cloth_form_token: drape on exactly these measurements, and check the pose by pose_sha256. Unset
+  // for the default mannequin (cloth_form_model_id 0) and when cloth_form_size_id was not set.
+  // Never persisted.
+  TechCardClothFormMannequin cloth_form_mannequin = 4;
+  // What the shape is computed on that tech_card does not carry, resolved as cloth_form_token hashes
+  // it and read in the same snapshot: take these values from here, never from another read. Unset
+  // when cloth_form_size_id was not set. Never persisted.
+  TechCardClothFormInputs cloth_form_inputs = 5;
 }
 
 message UpdateTechCardRequest {
@@ -12903,6 +12912,39 @@ message TechCardClothForm {
   bytes triangles = 6;
   repeated TechCardClothFormPanel panels = 7;
   TechCardClothFormSettle settle = 8;
+}
+
+// A fit model as a 3D shape is computed on it: the inputs of the shape, not the model record.
+message TechCardClothFormMannequin {
+  int32 model_id = 1;
+  string gender = 2;
+  map<string, int32> measurements_mm = 3; // measurement name -> millimetres
+  int32 pose_schema = 4; // 0: the model has no pose
+  string pose_sha256 = 5; // canonical hash of the pose the model read returns; empty: no pose
+}
+
+// The inputs of a 3D shape that the card does not carry (GetTechCardResponse.cloth_form_inputs). The
+// rest the shape is computed on is the card itself: its pieces, strips with their cut_mm and sewn_mm
+// on the size, confirmed seams, folds, BOM lines and sheets (a sheet with no sha256 cannot be checked).
+message TechCardClothFormInputs {
+  // The interlining strip width of every strip-fused piece: its own width, else the card's seam
+  // allowance, else the workshop default.
+  repeated TechCardClothFormFusingWidth fusing_widths = 1;
+  // The catalogue fabric of every roll-goods line linked to a material.
+  repeated TechCardClothFormFabric fabric = 2;
+}
+
+message TechCardClothFormFusingWidth {
+  string piece_line_key = 1;
+  google.type.Decimal width_mm = 2;
+}
+
+// Unset or empty: unknown.
+message TechCardClothFormFabric {
+  string bom_line_key = 1;
+  google.type.Decimal weight_gsm = 2; // material_fabric_attr.weight_gsm, else the material's own weight
+  string fabric_direction = 3; // material_fabric_attr.fabric_direction
+  google.type.Decimal shrinkage_pct = 4; // material_fabric_attr.shrinkage_pct
 }
 
 enum TechCardClothFormState {

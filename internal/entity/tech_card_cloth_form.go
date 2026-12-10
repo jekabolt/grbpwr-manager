@@ -57,6 +57,7 @@ const (
 	// refuses it, so a client cannot pair a token from one read with data from another.
 	clothFormTokenPrefix   = "cf2"
 	clothFormStateIdPrefix = "cf1"
+	clothFormStateIdLabel  = "grbpwr cloth form state id\x00"
 	clothFormPartHexLen    = 32
 )
 
@@ -212,12 +213,22 @@ func (d ClothFormDigest) Moved(other ClothFormDigest) []ClothFormPart {
 // Token is the save token: cf2.<card>.<size>.<model>.<six parts>. Only GetTechCard hands it out,
 // in the same snapshot as the card it returns, so the token names exactly the data the client
 // computes on — an edit and its undo between two separate reads can no longer pass for «fresh».
+//
+// THE TOKEN IS NOT A SECURITY BOUNDARY. The server cannot check what a shape was computed on: whoever
+// may call the save may store any shape under any token they can spell. It protects an honest client
+// against races only, and its guarantee is this: a client that computes on the data of one answer
+// with a token (and on sheets whose sha256 it checked against that answer) never gets a shape stored
+// or shown fresh for other inputs. No revision is hashed: a shape computed on content A is right
+// whenever the content is A again. cf1 and cf2 differ against a programming slip, not a forger.
 func (d ClothFormDigest) Token(slot ClothFormSlot) string { return d.spell(clothFormTokenPrefix, slot) }
 
-// StateId is the same digest under the cf1 prefix: what the cloth-form read and save answer with, to
-// compare states. A save refuses it.
+// StateId is what the cloth-form read and save answer with, to compare states: cf1.<32 hex>, a
+// labelled hash of the slot and the digest. Equal states give equal ids; the save token cannot be
+// rebuilt from it (second review), and a save refuses it. Not a secret either way: the token is a
+// staleness check, not a security boundary.
 func (d ClothFormDigest) StateId(slot ClothFormSlot) string {
-	return d.spell(clothFormStateIdPrefix, slot)
+	sum := sha256.Sum256([]byte(clothFormStateIdLabel + d.spell(clothFormTokenPrefix, slot)))
+	return clothFormStateIdPrefix + "." + hex.EncodeToString(sum[:])[:clothFormPartHexLen]
 }
 
 func (d ClothFormDigest) spell(prefix string, slot ClothFormSlot) string {
@@ -302,19 +313,34 @@ type ClothFormPieceSource struct {
 	Grainline string
 	// Fusing is the piece's interlining flattened to text by the store, in a fixed order (fused, mode,
 	// edges, zone, width, inset, inset_net, darts, grain, base size, the interlining BOM line's key):
-	// a fused area is stiffer and drapes differently.
+	// a fused area is stiffer and drapes differently. Every value is the RESOLVED one — the mode with
+	// NULL read as full, a strip's width after the card → workshop seam-allowance fallback, the inset
+	// after its 3 mm default, the line after the sole-interlining fallback — so a change of what a
+	// fallback resolves to moves the digest even though no column of the piece changed.
 	Fusing []string
 }
 
+// clothFormFusingWidthAt is the position of the resolved strip width in ClothFormPieceSource.Fusing.
+const clothFormFusingWidthAt = 4
+
+// FusingWidthMm is the resolved interlining strip width, "" unless the piece is strip-fused.
+func (p ClothFormPieceSource) FusingWidthMm() string {
+	if len(p.Fusing) <= clothFormFusingWidthAt {
+		return ""
+	}
+	return p.Fusing[clothFormFusingWidthAt]
+}
+
 // ClothFormStripSource is one cut-to-length strip (tech_card_cut_strip) on the slot's size — a panel
-// of the scene like a piece. seam_mm is left out on purpose: the client computes it from the
-// pattern and the seams, both already in the digest, and its rounding would only add false «stale».
+// of the scene like a piece. The card read answers each size with the same cut_mm and sewn_mm.
 type ClothFormStripSource struct {
 	LineKey string
 	Qty     int    // strips of this length per garment: how many panels
 	SeamKey string // the seam the strip is sewn along (from_seam), "" when none
-	// Length is how long and wide the panel is, flattened by the store: length_mode, width_mm,
-	// fit_pct, overlap_mm, one_length_mm, and this size's manual_cut_mm.
+	// Length is how long and wide the panel is on this size, as RESOLVED values: the cut length after
+	// every rule of CutStripLengthMm (manual cut, else one length, else seam_mm × fit + overlap, unknown
+	// on a stale seam), the sewn length (cut − overlap) and the width. Resolved, not the raw columns:
+	// seam_mm or a seam going stale moves the panel without touching a column of the strip.
 	Length []string
 	// FabricLine is the line_key of the BOM line the strip is cut from (ids change on a card save).
 	FabricLine string
@@ -341,6 +367,23 @@ type ClothFormFabricSource struct {
 	Purpose    string
 	Section    string
 	MaterialId int64
+	// Physics is the fabric's mass and behaviour as resolved, in order: the line's own weight and nap
+	// direction, the catalogue weight (the typed fabric attributes, else the material's own column),
+	// the catalogue grain direction and shrinkage. An edit of the material in the catalogue changes the
+	// drape on every card that cuts from it without touching the card.
+	Physics []string
+}
+
+// Catalogue is the catalogue part of Physics — weight, grain direction, shrinkage — "" when unknown.
+// The card answers the line's own values but not these.
+func (f ClothFormFabricSource) Catalogue() (weightGsm, direction, shrinkagePct string) {
+	at := func(i int) string {
+		if i < len(f.Physics) {
+			return f.Physics[i]
+		}
+		return ""
+	}
+	return at(2), at(3), at(4)
 }
 
 // ClothFormMannequinSource is the fit model the shape is draped on; ModelId 0 = default mannequin.
@@ -350,6 +393,42 @@ type ClothFormMannequinSource struct {
 	Measurements map[string]int
 	PoseSchema   int
 	PoseSHA256   string
+}
+
+// ClothFormCardInput is what GetTechCard hands the client with the card, from the same snapshot: the
+// save token and every hashed input the card itself does not carry, as hashed — the fit model the
+// shape is draped on (ModelId 0 is the default mannequin, a client constant: nothing else is filled),
+// the strip width of a strip-fused piece (its fallback reaches the workshop settings) and the
+// catalogue fabric of the lines. The token is NOT a security boundary: whoever may save a shape may
+// save any shape. It guards an honest client against races; cf1 and cf2 differ against a programming
+// slip, not against a forger.
+type ClothFormCardInput struct {
+	Token     string
+	Mannequin ClothFormMannequinSource
+	// FusingWidthMm: piece line_key → resolved strip width, strip-fused pieces only.
+	FusingWidthMm map[string]string
+	// Fabric: the roll-goods lines linked to a material (their Catalogue values).
+	Fabric []ClothFormFabricSource
+}
+
+// CardInput is what GetTechCard answers with the card: the token of the slot and the hashed values the
+// card does not carry, taken from the very sources the token hashes.
+func (s ClothFormSources) CardInput(slot ClothFormSlot) ClothFormCardInput {
+	in := ClothFormCardInput{Token: s.Digest().Token(slot), Mannequin: s.Mannequin}
+	for _, p := range s.Pieces {
+		if w := p.FusingWidthMm(); w != "" {
+			if in.FusingWidthMm == nil {
+				in.FusingWidthMm = map[string]string{}
+			}
+			in.FusingWidthMm[p.LineKey] = w
+		}
+	}
+	for _, f := range s.Fabric {
+		if f.MaterialId > 0 {
+			in.Fabric = append(in.Fabric, f)
+		}
+	}
+	return in
 }
 
 // ClothFormSources is everything the server knows that a shape depends on, loaded in one snapshot.
@@ -367,6 +446,11 @@ type ClothFormSources struct {
 	Folds       []ClothFormFoldSource
 	Fabric      []ClothFormFabricSource
 	Mannequin   ClothFormMannequinSource
+	// ReadRepair is "" when the card read answers the card as stored, else a hash of the card as the
+	// read repairs it (fusingops.DropDanglingFusingRefs drops a dangling interlining reference, and with
+	// it sheets and DXF aliases of a line and a piece's fusing). The rest of the sources are read from
+	// the rows; with this, two states hash alike only when the answers the client computes on do.
+	ReadRepair string
 }
 
 func normKey(s string) string { return strings.ToUpper(strings.TrimSpace(s)) }
@@ -466,11 +550,11 @@ func (s ClothFormSources) Digest() ClothFormDigest {
 	}
 	sortClothFormRows(folds)
 
-	// FABRIC — the roll-goods lines; per piece its grain and its interlining; per strip the line it
-	// is cut from.
+	// FABRIC — the roll-goods lines with the catalogue fabric's physics; per piece its grain and its
+	// interlining; per strip the line it is cut from.
 	fabric := make([][]any, 0, len(s.Fabric))
 	for _, l := range s.Fabric {
-		fabric = append(fabric, []any{normKey(l.LineKey), strings.TrimSpace(l.Purpose), l.Section, l.MaterialId})
+		fabric = append(fabric, []any{normKey(l.LineKey), strings.TrimSpace(l.Purpose), l.Section, l.MaterialId, l.Physics})
 	}
 	sortClothFormRows(fabric)
 
@@ -488,9 +572,14 @@ func (s ClothFormSources) Digest() ClothFormDigest {
 		mannequin = []any{m.ModelId, m.Gender, meas, m.PoseSchema, m.PoseSHA256}
 	}
 
+	// A repaired answer drops sheets, aliases and a piece's fusing: the pattern part carries its hash.
+	patternIn := []any{pattern, sheetBytes, grading, stripLength}
+	if s.ReadRepair != "" {
+		patternIn = append(patternIn, []string{"read_repair", s.ReadRepair})
+	}
 	return ClothFormDigest{
 		Structure: clothFormPartDigest(ClothFormPartStructure, []any{pieces, strips, topology}),
-		Pattern:   clothFormPartDigest(ClothFormPartPattern, []any{pattern, sheetBytes, grading, stripLength}),
+		Pattern:   clothFormPartDigest(ClothFormPartPattern, patternIn),
 		Seams:     clothFormPartDigest(ClothFormPartSeams, geometry),
 		Folds:     clothFormPartDigest(ClothFormPartFolds, folds),
 		Fabric:    clothFormPartDigest(ClothFormPartFabric, []any{fabric, pieceFabric, stripFabric}),

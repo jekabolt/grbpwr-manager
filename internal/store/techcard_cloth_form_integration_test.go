@@ -54,9 +54,11 @@ func cfRTReason(t *testing.T, err error) string {
 // replacing a rest and a step limit never replacing one, the fresh row preferred over a newer stale
 // one, the per-slot cap that never drops today's row, a structure edit → none and the old token
 // refused, the undo making the old rows current again, the fit-model slot apart from the default
-// mannequin, the review's false-fresh cases (a sheet's bytes, an ungraded piece, the fusing width, a
-// strip's width and cut length, A → B → A) reading stale, a size outside the range refused, and the
-// cascade.
+// mannequin, the review's false-fresh cases (a sheet's bytes, an ungraded piece, the fusing width and
+// the seam allowance it falls back to, a strip's seam length, the catalogue fabric's weight, a
+// strip's width and cut length, A → B → A) reading stale, a fused piece's defaults spelled out moving
+// nothing, the token naming the card as the read repairs it (a dangling interlining), a size outside
+// the range refused, and the cascade.
 //
 // SAFE ONLY against a local container DSN or CI — see mysql_test.go.
 func TestTechCardClothFormRoundTrip(t *testing.T) {
@@ -92,13 +94,18 @@ func TestTechCardClothFormRoundTrip(t *testing.T) {
 		require.NoError(t, err)
 		return res
 	}
-	// The save token comes with the card, in the same snapshot; reads answer with the state id.
-	tok := func(s entity.ClothFormSlot) string {
+	// The save token comes with the card and the fit model, in the same snapshot; reads answer with
+	// the state id.
+	input := func(s entity.ClothFormSlot) entity.ClothFormCardInput {
 		t.Helper()
-		tc, token, err := T.GetTechCardWithClothFormToken(ctx, s.TechCardId, s)
+		tc, in, err := T.GetTechCardWithClothFormInput(ctx, s.TechCardId, s)
 		require.NoError(t, err)
 		require.Equal(t, s.TechCardId, tc.Id)
-		return token
+		return in
+	}
+	tok := func(s entity.ClothFormSlot) string {
+		t.Helper()
+		return input(s).Token
 	}
 	digestOf := func(token string) entity.ClothFormDigest {
 		t.Helper()
@@ -291,8 +298,19 @@ func TestTechCardClothFormRoundTrip(t *testing.T) {
 	mslot.ModelId = modelID
 	rm := read(mslot, b1)
 	require.Equal(t, entity.ClothFormStateNone, rm.State, "the default mannequin's shape is not the model's")
-	mt := tok(mslot)
+	// The measurements and the pose hash the client drapes on come in the token's answer, so the
+	// token names them; the default mannequin is a client constant and comes with nothing.
+	fitIn := input(mslot)
+	mt := fitIn.Token
+	require.Equal(t, entity.ClothFormMannequinSource{ModelId: modelID, Gender: "female",
+		Measurements: map[string]int{"chest": 880}}, fitIn.Mannequin)
+	require.Equal(t, entity.ClothFormMannequinSource{}, input(slot).Mannequin)
 	require.Equal(t, rm.CurrentToken, stateOf(mslot, mt))
+	// One snapshot: the measurements handed out are exactly the ones hashed into the token.
+	mannequinPart := func(m entity.ClothFormMannequinSource) string {
+		return entity.ClothFormSources{Mannequin: m}.Digest().Mannequin
+	}
+	require.Equal(t, mannequinPart(fitIn.Mannequin), digestOf(mt).Mannequin)
 	mtok, dtok := digestOf(mt), digestOf(today)
 	require.NotEqual(t, dtok.Mannequin, mtok.Mannequin)
 	require.Equal(t, dtok.Pattern, mtok.Pattern)
@@ -301,6 +319,10 @@ func TestTechCardClothFormRoundTrip(t *testing.T) {
 	require.Equal(t, entity.ClothFormStateFresh, read(mslot, b1).State)
 	_, err = testDB.ExecContext(ctx, "UPDATE model_measurement SET measurement_value_mm = 900 WHERE model_id = ?", modelID)
 	require.NoError(t, err)
+	fitIn2 := input(mslot)
+	require.Equal(t, map[string]int{"chest": 900}, fitIn2.Mannequin.Measurements, "the new measurement, with its token")
+	require.Equal(t, mannequinPart(fitIn2.Mannequin), digestOf(fitIn2.Token).Mannequin)
+	require.Equal(t, []entity.ClothFormPart{entity.ClothFormPartMannequin}, digestOf(fitIn2.Token).Moved(digestOf(mt)))
 	rm2 := read(mslot, b1)
 	require.Equal(t, entity.ClothFormStateStale, rm2.State)
 	require.Equal(t, []entity.ClothFormPart{entity.ClothFormPartMannequin}, rm2.StaleReasons)
@@ -352,6 +374,77 @@ func TestTechCardClothFormRoundTrip(t *testing.T) {
 		exec("UPDATE tech_card_cut_strip_size SET manual_cut_mm = 610 WHERE strip_id = ? AND size_id = ?", stripID, fx.sizeA),
 		exec("UPDATE tech_card_cut_strip_size SET manual_cut_mm = 600 WHERE strip_id = ? AND size_id = ?", stripID, fx.sizeA))
 
+	// Resolved values, not raw columns (second review): what a fallback resolves to moves the panel
+	// though no column of the piece or the strip changed. Each case saves a fresh shape on its setup
+	// first, and the card as it was gets a fresh shape again afterwards.
+	freshOn := func(what string, seed float32) {
+		t.Helper()
+		r, err := save(slot, b1, tok(slot), seed)
+		require.NoError(t, err, what)
+		require.Equal(t, entity.ClothFormStateFresh, r.State, what)
+	}
+	var fusingWidth, cardAllowance sql.NullString
+	require.NoError(t, testDB.QueryRowContext(ctx,
+		"SELECT CAST(fusing_width_mm AS CHAR) FROM tech_card_piece WHERE tech_card_id = ? AND line_key = ?", fx.cardID, rtPieceFront).Scan(&fusingWidth))
+	require.True(t, fusingWidth.Valid, "the fixture's front piece is a fusing strip with a width of its own")
+	require.NoError(t, testDB.QueryRowContext(ctx,
+		"SELECT CAST(required_seam_allowance_mm AS CHAR) FROM tech_card WHERE id = ?", fx.cardID).Scan(&cardAllowance))
+	exec("UPDATE tech_card_piece SET fusing_width_mm = NULL WHERE tech_card_id = ? AND line_key = ?", fx.cardID, rtPieceFront)()
+	exec("UPDATE tech_card SET required_seam_allowance_mm = 10 WHERE id = ?", fx.cardID)()
+	freshOn("a fusing strip on the card's seam allowance", 11)
+	expectStale("the card seam allowance a fusing strip with no width of its own falls back to", entity.ClothFormPartFabric,
+		exec("UPDATE tech_card SET required_seam_allowance_mm = 12 WHERE id = ?", fx.cardID),
+		exec("UPDATE tech_card SET required_seam_allowance_mm = 10 WHERE id = ?", fx.cardID))
+	exec("UPDATE tech_card SET required_seam_allowance_mm = ? WHERE id = ?", cardAllowance, fx.cardID)()
+	exec("UPDATE tech_card_piece SET fusing_width_mm = ? WHERE tech_card_id = ? AND line_key = ?", fusingWidth, fx.cardID, rtPieceFront)()
+
+	// An empty fusible grain is the piece's own grain, empty darts are cut out, an empty net flag is
+	// false: spelling a default out moves nothing, since the digest holds what the fallback gives.
+	var fusingGrain, fusingDarts, fusingNet sql.NullString
+	require.NoError(t, testDB.QueryRowContext(ctx,
+		"SELECT fusing_grain, fusing_darts, CAST(fusing_inset_net AS CHAR) FROM tech_card_piece WHERE tech_card_id = ? AND line_key = ?",
+		fx.cardID, rtPieceFront).Scan(&fusingGrain, &fusingDarts, &fusingNet))
+	setDefaults := func(grain, darts, net any) {
+		exec("UPDATE tech_card_piece SET fusing_grain = ?, fusing_darts = ?, fusing_inset_net = ? WHERE tech_card_id = ? AND line_key = ?",
+			grain, darts, net, fx.cardID, rtPieceFront)()
+	}
+	setDefaults(nil, nil, nil)
+	silent := tok(slot)
+	setDefaults("as_piece", "cut", false)
+	require.Equal(t, silent, tok(slot), "the defaults spelled out")
+	setDefaults("lengthwise", "cut", nil)
+	require.Equal(t, silent, tok(slot), "the piece's own grain spelled out")
+	setDefaults("bias", nil, nil)
+	require.Equal(t, []entity.ClothFormPart{entity.ClothFormPartFabric}, digestOf(tok(slot)).Moved(digestOf(silent)), "a grain of its own")
+	setDefaults(fusingGrain, fusingDarts, fusingNet)
+
+	// A strip cut from its seam: the length is seam_mm × fit + overlap, and no column of the strip
+	// itself changes when the seam gets longer. (The seam key names no seam row, which keeps the
+	// length computed — a stale seam would make it unknown.)
+	exec("UPDATE tech_card_cut_strip SET length_mode = 'from_seam', seam_key = ? WHERE id = ?", "01JCFRTZ"+strings.Repeat("0", 17)+"9", stripID)()
+	exec("UPDATE tech_card_cut_strip_size SET manual_cut_mm = NULL, seam_mm = 600 WHERE strip_id = ? AND size_id = ?", stripID, fx.sizeA)()
+	freshOn("a strip cut from its seam", 12)
+	expectStale("a longer seam the strip is cut from", entity.ClothFormPartPattern,
+		exec("UPDATE tech_card_cut_strip_size SET seam_mm = 700 WHERE strip_id = ? AND size_id = ?", stripID, fx.sizeA),
+		exec("UPDATE tech_card_cut_strip_size SET seam_mm = 600 WHERE strip_id = ? AND size_id = ?", stripID, fx.sizeA))
+	exec("UPDATE tech_card_cut_strip SET length_mode = 'per_size', seam_key = NULL WHERE id = ?", stripID)()
+	exec("UPDATE tech_card_cut_strip_size SET manual_cut_mm = 600, seam_mm = NULL WHERE strip_id = ? AND size_id = ?", stripID, fx.sizeA)()
+	freshOn("the card as it was", 13)
+
+	// The catalogue fabric the card cuts from gets heavier: the drape changes, the card does not. The
+	// fixture's material has no typed fabric attributes, so its own weight column is the one resolved.
+	var onCard int
+	require.NoError(t, testDB.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM tech_card_bom_item b JOIN material m ON m.id = b.material_id LEFT JOIN material_fabric_attr fa ON fa.material_id = m.id WHERE b.tech_card_id = ? AND m.id = ? AND m.fabric_weight_gsm IS NOT NULL AND fa.material_id IS NULL",
+		fx.cardID, fx.fabricMat).Scan(&onCard))
+	require.NotZero(t, onCard, "the fixture cuts from a catalogue fabric weighed on the material itself")
+	expectStale("a heavier catalogue fabric", entity.ClothFormPartFabric,
+		exec("UPDATE material SET fabric_weight_gsm = fabric_weight_gsm + 10 WHERE id = ?", fx.fabricMat),
+		exec("UPDATE material SET fabric_weight_gsm = fabric_weight_gsm - 10 WHERE id = ?", fx.fabricMat))
+	expectStale("the line's own fabric weight", entity.ClothFormPartFabric,
+		exec("UPDATE tech_card_bom_item SET fabric_weight_gsm = fabric_weight_gsm + 10 WHERE tech_card_id = ? AND line_key = ?", fx.cardID, rtLineShell),
+		exec("UPDATE tech_card_bom_item SET fabric_weight_gsm = fabric_weight_gsm - 10 WHERE tech_card_id = ? AND line_key = ?", fx.cardID, rtLineShell))
+
 	// A → B → A: the client computes on B with B's token from the same answer; the card goes back
 	// to A; the save is stale, not passed off as fresh on A's equal content.
 	tokA := tok(slot)
@@ -368,6 +461,76 @@ func TestTechCardClothFormRoundTrip(t *testing.T) {
 	require.Equal(t, entity.ClothFormStateFresh, rab.State, "the fresh shape stays the one read")
 	require.Equal(t, stateOf(slot, tokA), rab.FormToken)
 
+	// ── the token names the card as the read answers it (re-review): a piece whose interlining
+	// points at a line that is not an interlining is a dangling reference, and every card read drops
+	// it from the answer — the piece's fusing, and the sheets bound to that line — while the rows
+	// stay. The token, the cloth-form read and the save all hash that repaired answer. ──
+	answer := func() (*entity.TechCard, entity.ClothFormCardInput) {
+		t.Helper()
+		tc, in, err := T.GetTechCardWithClothFormInput(ctx, slot.TechCardId, slot)
+		require.NoError(t, err)
+		return tc, in
+	}
+	var shellID int
+	var frontFusing, uniLine sql.NullString
+	require.NoError(t, testDB.QueryRowContext(ctx,
+		"SELECT id FROM tech_card_bom_item WHERE tech_card_id = ? AND line_key = ?", fx.cardID, rtLineShell).Scan(&shellID))
+	require.NoError(t, testDB.QueryRowContext(ctx,
+		"SELECT CAST(fusing_bom_item_id AS CHAR) FROM tech_card_piece WHERE tech_card_id = ? AND line_key = ?", fx.cardID, rtPieceFront).Scan(&frontFusing))
+	require.NoError(t, testDB.QueryRowContext(ctx,
+		"SELECT bom_line_key FROM tech_card_size_pattern WHERE tech_card_id = ? AND line_key = ?", fx.cardID, rtSheetUni).Scan(&uniLine))
+	// Setup: the ungraded sheet is bound to the shell line as well (its purpose still decides its
+	// scope), so the repair has a sheet to drop.
+	exec("UPDATE tech_card_size_pattern SET bom_line_key = ? WHERE tech_card_id = ? AND line_key = ?", rtLineShell, fx.cardID, rtSheetUni)()
+	freshOn("a sheet bound to the shell line", 14)
+	hasSheet := func(tc *entity.TechCard, key string) bool {
+		for _, p := range tc.Patterns {
+			if p.LineKey == key {
+				return true
+			}
+		}
+		return false
+	}
+	frontOf := func(tc *entity.TechCard) entity.TechCardPiece {
+		for _, p := range tc.Pieces {
+			if p.LineKey == rtPieceFront {
+				return p
+			}
+		}
+		t.Fatalf("no front piece")
+		return entity.TechCardPiece{}
+	}
+	cleanCard, cleanIn := answer()
+	require.True(t, hasSheet(cleanCard, rtSheetUni) && frontOf(cleanCard).Fused, "the clean answer is the stored card")
+	require.Contains(t, cleanIn.FusingWidthMm, rtPieceFront, "a strip-fused piece comes with its resolved width")
+	clean := cleanIn.Token
+
+	exec("UPDATE tech_card_piece SET fusing_bom_item_id = ? WHERE tech_card_id = ? AND line_key = ?", shellID, fx.cardID, rtPieceFront)()
+	brokenCard, brokenIn := answer()
+	require.False(t, frontOf(brokenCard).Fused, "the answer drops the dangling fusing")
+	require.False(t, hasSheet(brokenCard, rtSheetUni), "and the sheets of the line it pointed at")
+	require.NotContains(t, brokenIn.FusingWidthMm, rtPieceFront, "no width for a piece the answer does not fuse")
+	broken := brokenIn.Token
+	// The rows still hold the sheet, so only the repair moves the pattern part.
+	require.ElementsMatch(t, []entity.ClothFormPart{entity.ClothFormPartPattern, entity.ClothFormPartFabric},
+		digestOf(broken).Moved(digestOf(clean)))
+	require.Equal(t, broken, tok(slot), "the repaired answer hashes the same on every read")
+	rBroken := read(slot, b1)
+	require.Equal(t, stateOf(slot, broken), rBroken.CurrentToken, "the cloth-form read hashes the same repaired answer")
+	require.Equal(t, entity.ClothFormStateStale, rBroken.State, "the shape computed on the clean answer is stale")
+	sc, err := save(slot, b1, clean, 15)
+	require.NoError(t, err)
+	require.Equal(t, entity.ClothFormStateStale, sc.State, "a save on the clean token lands stale")
+	require.Equal(t, stateOf(slot, broken), sc.CurrentToken, "the save hashes the same repaired answer")
+	sr, err := save(slot, b1, broken, 16)
+	require.NoError(t, err)
+	require.Equal(t, entity.ClothFormStateFresh, sr.State, "a shape computed on the repaired answer is fresh")
+	exec("UPDATE tech_card_piece SET fusing_bom_item_id = ? WHERE tech_card_id = ? AND line_key = ?", frontFusing, fx.cardID, rtPieceFront)()
+	require.Equal(t, clean, tok(slot), "the undo restores the clean token")
+	require.Equal(t, entity.ClothFormStateFresh, read(slot, b1).State, "and the clean shape is fresh again")
+	exec("UPDATE tech_card_size_pattern SET bom_line_key = ? WHERE tech_card_id = ? AND line_key = ?", uniLine, fx.cardID, rtSheetUni)()
+	freshOn("the card as it was", 17)
+
 	// ── refusals: the field is named; a missing card is NotFound ──
 	var sizeOut int
 	require.NoError(t, testDB.QueryRowContext(ctx, "SELECT MIN(id) FROM size WHERE id > ?", fx.sizeB).Scan(&sizeOut))
@@ -375,7 +538,7 @@ func TestTechCardClothFormRoundTrip(t *testing.T) {
 	outSlot := entity.ClothFormSlot{TechCardId: fx.cardID, SizeId: sizeOut}
 	_, err = T.GetTechCardClothForm(ctx, entity.ClothFormRead{Slot: outSlot, Build: b1})
 	require.Equal(t, "size_not_in_range", cfRTReason(t, err), "a size outside the card's range")
-	_, _, err = T.GetTechCardWithClothFormToken(ctx, fx.cardID, outSlot)
+	_, _, err = T.GetTechCardWithClothFormInput(ctx, fx.cardID, outSlot)
 	require.Equal(t, "size_not_in_range", cfRTReason(t, err))
 	_, err = save(outSlot, b1, dtok.Token(outSlot), 1)
 	require.Equal(t, "size_not_in_range", cfRTReason(t, err))
@@ -389,7 +552,7 @@ func TestTechCardClothFormRoundTrip(t *testing.T) {
 	gone := entity.ClothFormSlot{TechCardId: 999999999, SizeId: fx.sizeA}
 	_, err = save(gone, b1, dtok.Token(gone), 1)
 	require.ErrorIs(t, err, sql.ErrNoRows)
-	_, _, err = T.GetTechCardWithClothFormToken(ctx, gone.TechCardId, gone)
+	_, _, err = T.GetTechCardWithClothFormInput(ctx, gone.TechCardId, gone)
 	require.ErrorIs(t, err, sql.ErrNoRows)
 
 	// ── the shape is a cache: the card's lock_version never moved ──

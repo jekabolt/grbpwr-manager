@@ -2,15 +2,19 @@ package techcard
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"strconv"
 	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/dependency"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
+	"github.com/jekabolt/grbpwr-manager/internal/fusingops"
 	"github.com/jekabolt/grbpwr-manager/internal/store/storeutil"
 )
 
@@ -72,44 +76,48 @@ func clothFormSlotArgs(slot entity.ClothFormSlot) map[string]any {
 	return map[string]any{"card": slot.TechCardId, "size": slot.SizeId, "model": slot.ModelId}
 }
 
-// GetTechCardWithClothFormToken is GetTechCardByIdConsistent plus the save token of one slot, read in
-// the same REPEATABLE READ snapshot as the card: the token names exactly the data the client computes
-// a shape on, so an edit made after this read — or an edit and its undo — can never pass for fresh.
-func (s *Store) GetTechCardWithClothFormToken(ctx context.Context, id int, slot entity.ClothFormSlot) (*entity.TechCard, string, error) {
+// GetTechCardWithClothFormInput is GetTechCardByIdConsistent plus the save token of one slot and the
+// hashed inputs the card does not carry (entity.ClothFormSources.CardInput), read in the same
+// REPEATABLE READ snapshot as the card: the token names exactly the data the client computes a shape
+// on — the card and the model alike — so an edit made after this read, or an edit and its undo, can
+// never pass for fresh. The card comes back as the read answers it, already repaired
+// (clothFormReadRepair): the token is computed on that answer, not on the rows behind it.
+func (s *Store) GetTechCardWithClothFormInput(ctx context.Context, id int, slot entity.ClothFormSlot) (*entity.TechCard, entity.ClothFormCardInput, error) {
 	slot.TechCardId = id
 	if err := entity.ValidateClothFormSlot(slot); err != nil {
-		return nil, "", err
+		return nil, entity.ClothFormCardInput{}, err
 	}
 	var (
-		card  *entity.TechCard
-		token string
+		card *entity.TechCard
+		in   entity.ClothFormCardInput
 	)
 	err := s.readTxFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
 		c, err := rep.TechCards().GetTechCardById(ctx, id)
 		if err != nil {
 			return err
 		}
-		db := rep.DB()
-		if err := requireClothFormSlot(ctx, db, slot); err != nil {
+		if err := requireClothFormSlot(ctx, rep.DB(), slot); err != nil {
 			return err
 		}
-		src, err := loadClothFormSources(ctx, db, slot)
+		src, err := loadClothFormSources(ctx, rep, slot, c)
 		if err != nil {
 			return err
 		}
-		card, token = c, src.Digest().Token(slot) // assigned, never appended: the tx func may retry
+		// Assigned, never appended: the tx func may retry.
+		card, in = c, src.CardInput(slot)
+		keepAnsweredFusingWidths(&in, c)
 		return nil
 	})
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to get tech card with cloth form token: %w", err)
+		return nil, entity.ClothFormCardInput{}, fmt.Errorf("failed to get tech card with cloth form input: %w", err)
 	}
-	return card, token, nil
+	return card, in, nil
 }
 
 // GetTechCardClothForm returns the best shape of a slot: the one computed on today's inputs and this
 // build (fresh), else the newest one with today's structure and format (stale, with the moved parts),
 // else none. The tokens of the answer are cf1 state ids, for comparison; the save token comes from
-// GetTechCardWithClothFormToken, with the card data.
+// GetTechCardWithClothFormInput, with the card data.
 func (s *Store) GetTechCardClothForm(ctx context.Context, in entity.ClothFormRead) (entity.ClothFormResult, error) {
 	if err := entity.ValidateClothFormRead(&in); err != nil {
 		return entity.ClothFormResult{}, err
@@ -122,7 +130,7 @@ func (s *Store) GetTechCardClothForm(ctx context.Context, in entity.ClothFormRea
 		if err := requireClothFormSlot(ctx, db, in.Slot); err != nil {
 			return err
 		}
-		src, err := loadClothFormSources(ctx, db, in.Slot)
+		src, err := loadClothFormSources(ctx, rep, in.Slot, nil)
 		if err != nil {
 			return err
 		}
@@ -195,7 +203,7 @@ func (s *Store) SaveTechCardClothForm(ctx context.Context, in entity.ClothFormSa
 		if err := requireClothFormSlot(ctx, db, in.Slot); err != nil {
 			return err
 		}
-		src, err := loadClothFormSources(ctx, db, in.Slot)
+		src, err := loadClothFormSources(ctx, rep, in.Slot, nil)
 		if err != nil {
 			return err
 		}
@@ -422,8 +430,23 @@ func pruneClothForms(ctx context.Context, db dependency.DB, slot entity.ClothFor
 // loadClothFormSources reads every server input of a shape: pieces and strips, confirmed seams,
 // cloth-scope sheets (with their bytes' sha256) and block links, folds, roll-goods lines, and the fit
 // model. Nullable columns are read as text ("" for NULL), so NULL and a value never hash alike.
-func loadClothFormSources(ctx context.Context, db dependency.DB, slot entity.ClothFormSlot) (entity.ClothFormSources, error) {
+func loadClothFormSources(ctx context.Context, rep dependency.Repository, slot entity.ClothFormSlot, card *entity.TechCard) (entity.ClothFormSources, error) {
 	var src entity.ClothFormSources
+	db := rep.DB()
+	// The card as the read answers it: GetTechCard passes the one it returns, the cloth-form read and
+	// save load it the same way in their own snapshot, so all three name the same repaired answer.
+	if card == nil {
+		c, err := rep.TechCards().GetTechCardById(ctx, slot.TechCardId)
+		if err != nil {
+			return src, fmt.Errorf("load cloth form card %d: %w", slot.TechCardId, err)
+		}
+		card = c
+	}
+	readRepair, err := clothFormReadRepair(card)
+	if err != nil {
+		return src, err
+	}
+	src.ReadRepair = readRepair
 	args := clothFormSlotArgs(slot)
 	// A BOM line is named by its line_key: a card save re-inserts the lines under new ids.
 	pieces, err := storeutil.QueryListNamed[struct {
@@ -447,23 +470,38 @@ func loadClothFormSources(ctx context.Context, db dependency.DB, slot entity.Clo
 	}](ctx, db, `
 		SELECT p.line_key, p.pieces_per_garment, p.mirrored, COALESCE(p.cut_symmetry, '') AS cut_symmetry,
 		       p.ungraded, p.grainline, CAST(p.fused AS CHAR) AS fused,
-		       COALESCE(p.fusing_mode, '') AS fusing_mode,
+		       IF(p.fused, COALESCE(p.fusing_mode, '`+string(entity.PieceFusingModeFull)+`'), '') AS fusing_mode,
 		       COALESCE(CAST(p.fusing_edges AS CHAR), '') AS fusing_edges,
 		       COALESCE(CAST(p.fusing_zone AS CHAR), '') AS fusing_zone,
-		       COALESCE(CAST(p.fusing_width_mm AS CHAR), '') AS fusing_width_mm,
-		       COALESCE(CAST(p.fusing_inset_mm AS CHAR), '') AS fusing_inset_mm,
-		       COALESCE(CAST(p.fusing_inset_net AS CHAR), '') AS fusing_inset_net,
-		       COALESCE(p.fusing_darts, '') AS fusing_darts,
-		       COALESCE(p.fusing_grain, '') AS fusing_grain,
+		       COALESCE(CAST(IF(p.fused AND p.fusing_mode = '`+string(entity.PieceFusingModeStrip)+`',
+		           COALESCE(p.fusing_width_mm, tc.required_seam_allowance_mm, ws.default_seam_allowance_mm),
+		           NULL) AS CHAR), '') AS fusing_width_mm,
+		       COALESCE(CAST(IF(p.fused AND NOT COALESCE(p.fusing_inset_net, FALSE),
+		           COALESCE(p.fusing_inset_mm, `+clothFormFusingInsetDefaultMm+`), NULL) AS CHAR), '') AS fusing_inset_mm,
+		       IF(p.fused, IF(COALESCE(p.fusing_inset_net, FALSE), '1', '0'), '') AS fusing_inset_net,
+		       IF(p.fused, COALESCE(p.fusing_darts, '`+clothFormFusingDartsDefault+`'), '') AS fusing_darts,
+		       IF(p.fused, IF(COALESCE(p.fusing_grain, '`+clothFormFusingGrainAsPiece+`') = '`+clothFormFusingGrainAsPiece+`',
+		           p.grainline, p.fusing_grain), '') AS fusing_grain,
 		       COALESCE(CAST(p.fusing_base_size_id AS CHAR), '') AS fusing_base_size_id,
 		       COALESCE(fb.line_key, '') AS fusing_line
 		FROM tech_card_piece p
+		JOIN tech_card tc ON tc.id = p.tech_card_id
+		LEFT JOIN workshop_settings ws ON ws.id = 1
 		LEFT JOIN tech_card_bom_item fb ON fb.id = p.fusing_bom_item_id
 		WHERE p.tech_card_id = :card AND p.line_key IS NOT NULL`, args)
 	if err != nil {
 		return src, fmt.Errorf("load cloth form pieces of tech card %d: %w", slot.TechCardId, err)
 	}
+	// A fused piece with no interlining line chosen reads the card's sole interlining line (the rule of
+	// TechCardPiece.FusingBomItemId), so the resolved line is hashed, not the NULL.
+	soleInterlining, err := soleInterliningLineKey(ctx, db, slot.TechCardId)
+	if err != nil {
+		return src, err
+	}
 	for _, p := range pieces {
+		if p.Fused == "1" && p.FusingLine == "" {
+			p.FusingLine = soleInterlining
+		}
 		src.Pieces = append(src.Pieces, entity.ClothFormPieceSource{
 			LineKey: p.LineKey, PiecesPerGarment: p.PiecesPerGarment, Mirrored: p.Mirrored,
 			CutSymmetry: p.CutSymmetry, Ungraded: p.Ungraded, Grainline: p.Grainline,
@@ -472,38 +510,28 @@ func loadClothFormSources(ctx context.Context, db dependency.DB, slot entity.Clo
 		})
 	}
 
-	// Every length column of every mode is read, not only the current mode's: a field the client might
-	// read costs at most a false «stale», a field left out could cost a false «fresh».
-	strips, err := storeutil.QueryListNamed[struct {
-		LineKey     string `db:"line_key"`
-		Qty         int    `db:"qty"`
-		SeamKey     string `db:"seam_key"`
-		LengthMode  string `db:"length_mode"`
-		WidthMm     string `db:"width_mm"`
-		FitPct      string `db:"fit_pct"`
-		OverlapMm   string `db:"overlap_mm"`
-		OneLengthMm string `db:"one_length_mm"`
-		ManualCutMm string `db:"manual_cut_mm"`
-		FabricLine  string `db:"fabric_line"`
-	}](ctx, db, `
-		SELECT s.line_key, s.qty, COALESCE(s.seam_key, '') AS seam_key, s.length_mode,
-		       CAST(s.width_mm AS CHAR) AS width_mm, CAST(s.fit_pct AS CHAR) AS fit_pct,
-		       CAST(s.overlap_mm AS CHAR) AS overlap_mm,
-		       COALESCE(CAST(s.one_length_mm AS CHAR), '') AS one_length_mm,
-		       COALESCE(CAST(z.manual_cut_mm AS CHAR), '') AS manual_cut_mm,
-		       COALESCE(b.line_key, '') AS fabric_line
-		FROM tech_card_cut_strip s
-		LEFT JOIN tech_card_cut_strip_size z ON z.strip_id = s.id AND z.size_id = :size
-		LEFT JOIN tech_card_bom_item b ON b.id = s.bom_item_id
-		WHERE s.tech_card_id = :card`, args)
+	// Strips through the one length function (CutStripLengthMm, with the stale-seam mark the card read
+	// sets): what is hashed is the panel the client drapes — its cut and sewn length on this size and
+	// its width — so seam_mm, a seam going stale or a manual cut moves it, and an edit of a column the
+	// length does not read (fit on a manual-cut strip) does not.
+	strips, err := cutStripRows(ctx, db, []int{slot.TechCardId})
 	if err != nil {
 		return src, fmt.Errorf("load cloth form strips of tech card %d: %w", slot.TechCardId, err)
 	}
-	for _, st := range strips {
+	for i := range strips {
+		st := &strips[i]
+		cut, sewn := "", ""
+		if mm, ok := entity.CutStripLengthMm(st, slot.SizeId); ok {
+			cut, sewn = strconv.Itoa(mm), entity.CutStripSewnMm(st, mm).String()
+		}
+		seamKey := ""
+		if st.SeamKey.Valid {
+			seamKey = st.SeamKey.String
+		}
 		src.Strips = append(src.Strips, entity.ClothFormStripSource{
-			LineKey: st.LineKey, Qty: st.Qty, SeamKey: st.SeamKey,
-			Length:     []string{st.LengthMode, st.WidthMm, st.FitPct, st.OverlapMm, st.OneLengthMm, st.ManualCutMm},
-			FabricLine: st.FabricLine,
+			LineKey: st.LineKey, Qty: st.Qty, SeamKey: seamKey,
+			Length:     []string{cut, sewn, st.WidthMm.String()},
+			FabricLine: st.BomLineKey,
 		})
 	}
 
@@ -591,10 +619,22 @@ func loadClothFormSources(ctx context.Context, db dependency.DB, slot entity.Clo
 		Purpose    string `db:"purpose"`
 		Section    string `db:"section"`
 		MaterialId int64  `db:"material_id"`
-	}](ctx, db, `SELECT COALESCE(line_key, '') AS line_key, COALESCE(purpose, '') AS purpose, section,
-		COALESCE(material_id, 0) AS material_id
-		FROM tech_card_bom_item
-		WHERE tech_card_id = :id AND `+rollGoodsSectionIn,
+		LineWeight string `db:"line_weight_gsm"`
+		LineNap    string `db:"line_direction"`
+		WeightGsm  string `db:"weight_gsm"`
+		Direction  string `db:"fabric_direction"`
+		Shrinkage  string `db:"shrinkage_pct"`
+	}](ctx, db, `SELECT COALESCE(b.line_key, '') AS line_key, COALESCE(b.purpose, '') AS purpose, b.section,
+		COALESCE(b.material_id, 0) AS material_id,
+		COALESCE(CAST(b.fabric_weight_gsm AS CHAR), '') AS line_weight_gsm,
+		COALESCE(b.fabric_direction, '') AS line_direction,
+		COALESCE(CAST(COALESCE(fa.weight_gsm, m.fabric_weight_gsm) AS CHAR), '') AS weight_gsm,
+		COALESCE(fa.fabric_direction, '') AS fabric_direction,
+		COALESCE(CAST(fa.shrinkage_pct AS CHAR), '') AS shrinkage_pct
+		FROM tech_card_bom_item b
+		LEFT JOIN material m ON m.id = b.material_id
+		LEFT JOIN material_fabric_attr fa ON fa.material_id = b.material_id
+		WHERE b.tech_card_id = :id AND `+rollGoodsSectionInOn("b"),
 		rollGoodsSectionArgs(map[string]any{"id": slot.TechCardId}))
 	if err != nil {
 		return src, fmt.Errorf("load cloth form fabric of tech card %d: %w", slot.TechCardId, err)
@@ -602,6 +642,7 @@ func loadClothFormSources(ctx context.Context, db dependency.DB, slot entity.Clo
 	for _, l := range fabric {
 		src.Fabric = append(src.Fabric, entity.ClothFormFabricSource{
 			LineKey: l.LineKey, Purpose: l.Purpose, Section: l.Section, MaterialId: l.MaterialId,
+			Physics: []string{l.LineWeight, l.LineNap, l.WeightGsm, l.Direction, l.Shrinkage},
 		})
 	}
 
@@ -636,4 +677,73 @@ func loadClothFormSources(ctx context.Context, db dependency.DB, slot entity.Clo
 		}
 	}
 	return src, nil
+}
+
+// keepAnsweredFusingWidths keeps the strip width of the pieces the answered (repaired) card fuses
+// with a strip: a piece whose dangling interlining the read dropped is not fused in the answer, though
+// its row still is. The token hashes the rows and the repair, so it is unchanged.
+func keepAnsweredFusingWidths(in *entity.ClothFormCardInput, card *entity.TechCard) {
+	if card == nil || len(in.FusingWidthMm) == 0 {
+		return
+	}
+	strip := make(map[string]bool, len(card.Pieces))
+	for _, p := range card.Pieces {
+		if p.Fused && p.FusingMode.Valid && p.FusingMode.String == string(entity.PieceFusingModeStrip) {
+			strip[p.LineKey] = true
+		}
+	}
+	for k := range in.FusingWidthMm {
+		if !strip[k] {
+			delete(in.FusingWidthMm, k)
+		}
+	}
+}
+
+// clothFormReadRepair repairs card in place exactly as every card read repairs its answer
+// (fusingops.DropDanglingFusingRefs, the first step of readTechCardForResponseWith; the handler's own
+// call then changes nothing) and returns "" when the answer is the stored card, else a hash of the
+// repaired card. The other sources are read from the rows, which still hold what the repair drops —
+// a dangling interlining reference takes the sheets and DXF aliases of its line and a piece's fusing
+// out of the answer — so without this a corrupt card would hash like a clean one whose answer is
+// different. The whole repaired card is hashed: any future step of the repair is covered, and a
+// repaired card converges on its next save anyway.
+func clothFormReadRepair(card *entity.TechCard) (string, error) {
+	if card == nil || !fusingops.DropDanglingFusingRefs(&card.TechCardInsert) {
+		return "", nil
+	}
+	b, err := json.Marshal(card.TechCardInsert)
+	if err != nil {
+		return "", fmt.Errorf("hash the repaired tech card %d: %w", card.Id, err)
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// clothFormFusingInsetDefaultMm is the inset a fused piece with no inset of its own is cut with
+// (TechCardPiece.FusingInsetMm: NULL means 3 mm), written into the digest query as a literal.
+const clothFormFusingInsetDefaultMm = "3"
+
+// The other two silent fallbacks of a fused piece (0427): a fusible grain left empty is the piece's
+// own grain, darts left empty are cut out. The digest hashes the grain the interlining is cut on and
+// the dart treatment used, so an empty column and its spelled-out value hash alike.
+const (
+	clothFormFusingGrainAsPiece = "as_piece"
+	clothFormFusingDartsDefault = "cut"
+)
+
+// soleInterliningLineKey is the line_key of the card's only interlining BOM line, or "" when it has
+// none or several — the line a fused piece with no interlining chosen reads.
+func soleInterliningLineKey(ctx context.Context, db dependency.DB, techCardID int) (string, error) {
+	keys, err := storeutil.QueryListNamed[struct {
+		LineKey string `db:"line_key"`
+	}](ctx, db, `SELECT COALESCE(line_key, '') AS line_key FROM tech_card_bom_item
+		WHERE tech_card_id = :id AND section = :interlining`,
+		map[string]any{"id": techCardID, "interlining": string(entity.BomSectionInterlining)})
+	if err != nil {
+		return "", fmt.Errorf("load interlining lines of tech card %d: %w", techCardID, err)
+	}
+	if len(keys) != 1 {
+		return "", nil
+	}
+	return keys[0].LineKey, nil
 }

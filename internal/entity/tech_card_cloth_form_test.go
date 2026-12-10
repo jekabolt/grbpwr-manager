@@ -18,7 +18,7 @@ func cfSources() ClothFormSources {
 				Fusing: []string{"0", "", "", "", "", "", "", "", "", "", ""}},
 		},
 		Strips: []ClothFormStripSource{
-			{LineKey: "01BIND", Qty: 1, SeamKey: "S1", Length: []string{"from_seam", "30.00", "95.00", "10.00", "", ""}, FabricLine: "BOM1"},
+			{LineKey: "01BIND", Qty: 1, SeamKey: "S1", Length: []string{"580", "570.00", "30.00"}, FabricLine: "BOM1"},
 		},
 		Seams: []ClothFormSeamSource{
 			{SeamKey: "S1", Kind: TechCardSeamKindEdge, Direction: "reversed",
@@ -31,7 +31,7 @@ func cfSources() ClothFormSources {
 		SheetSHA256: map[string]string{"SH1": strings.Repeat("1", 64), "SHFUSE": strings.Repeat("2", 64)},
 		Blocks:      map[string][]PieceAreaBlockRef{"MAIN": {{BlockName: "front", PieceLineKey: "01FRONT"}, {BlockName: "back", PieceLineKey: "01BACK"}}},
 		Folds:       []ClothFormFoldSource{{FoldKey: "F1/0", Body: []string{"01BACK", "1", "fold", `[0,0,0,1]`}}},
-		Fabric:      []ClothFormFabricSource{{LineKey: "BOM1", Purpose: "main", Section: "fabric", MaterialId: 7}},
+		Fabric:      []ClothFormFabricSource{{LineKey: "BOM1", Purpose: "main", Section: "fabric", MaterialId: 7, Physics: []string{"320.00", "any", "320.00", "lengthwise", ""}}},
 		Mannequin: ClothFormMannequinSource{ModelId: 3, Gender: "female",
 			Measurements: map[string]int{"chest": 880, "waist": 700}, PoseSchema: 2, PoseSHA256: strings.Repeat("a", 64)},
 	}
@@ -87,9 +87,10 @@ func TestClothFormDigestEachEditMovesItsPart(t *testing.T) {
 		{"grainline turned", func(s *ClothFormSources) { s.Pieces[0].Grainline = "bias" }, []ClothFormPart{ClothFormPartFabric}},
 		{"fusing width changed", func(s *ClothFormSources) { s.Pieces[0].Fusing[4] = "25.0" }, []ClothFormPart{ClothFormPartFabric}},
 		{"piece fused", func(s *ClothFormSources) { s.Pieces[1].Fusing[0] = "1" }, []ClothFormPart{ClothFormPartFabric}},
-		{"strip widened", func(s *ClothFormSources) { s.Strips[0].Length[1] = "35.00" }, []ClothFormPart{ClothFormPartPattern}},
-		{"strip length mode changed", func(s *ClothFormSources) { s.Strips[0].Length[0] = "one_length" }, []ClothFormPart{ClothFormPartPattern}},
-		{"strip cut typed for the size", func(s *ClothFormSources) { s.Strips[0].Length[5] = "640" }, []ClothFormPart{ClothFormPartPattern}},
+		{"strip widened", func(s *ClothFormSources) { s.Strips[0].Length[2] = "35.00" }, []ClothFormPart{ClothFormPartPattern}},
+		{"strip cut longer (a longer seam, a typed cut)", func(s *ClothFormSources) { s.Strips[0].Length[0] = "640" }, []ClothFormPart{ClothFormPartPattern}},
+		{"strip overlap changed the sewn length", func(s *ClothFormSources) { s.Strips[0].Length[1] = "560.00" }, []ClothFormPart{ClothFormPartPattern}},
+		{"strip length became unknown (stale seam)", func(s *ClothFormSources) { s.Strips[0].Length[0], s.Strips[0].Length[1] = "", "" }, []ClothFormPart{ClothFormPartPattern}},
 		{"strip count changed", func(s *ClothFormSources) { s.Strips[0].Qty = 2 }, []ClothFormPart{ClothFormPartStructure}},
 		{"strip moved to another seam", func(s *ClothFormSources) { s.Strips[0].SeamKey = "S2" }, []ClothFormPart{ClothFormPartStructure}},
 		{"strip cut from another line", func(s *ClothFormSources) { s.Strips[0].FabricLine = "BOM2" }, []ClothFormPart{ClothFormPartFabric}},
@@ -97,10 +98,15 @@ func TestClothFormDigestEachEditMovesItsPart(t *testing.T) {
 		{"sheet bytes replaced in place", func(s *ClothFormSources) { s.SheetSHA256["SH1"] = strings.Repeat("3", 64) }, []ClothFormPart{ClothFormPartPattern}},
 		{"fold edited", func(s *ClothFormSources) { s.Folds[0].Body[3] = `[0,0,0,2]` }, []ClothFormPart{ClothFormPartFolds}},
 		{"fabric swapped", func(s *ClothFormSources) { s.Fabric[0].MaterialId = 8 }, []ClothFormPart{ClothFormPartFabric}},
+		{"line weight typed on the card", func(s *ClothFormSources) { s.Fabric[0].Physics[0] = "300.00" }, []ClothFormPart{ClothFormPartFabric}},
+		{"catalogue fabric heavier", func(s *ClothFormSources) { s.Fabric[0].Physics[2] = "340.00" }, []ClothFormPart{ClothFormPartFabric}},
+		{"catalogue fabric shrinks", func(s *ClothFormSources) { s.Fabric[0].Physics[4] = "3.00" }, []ClothFormPart{ClothFormPartFabric}},
 		{"measurement changed", func(s *ClothFormSources) { s.Mannequin.Measurements["chest"] = 900 }, []ClothFormPart{ClothFormPartMannequin}},
 		// A sheet outside the cloth scopes (an interlining sheet) is not read.
 		{"sheet outside the cloth scopes replaced", func(s *ClothFormSources) { s.SheetSHA256["SHFUSE"] = strings.Repeat("4", 64) }, nil},
 		{"pose of the model changed", func(s *ClothFormSources) { s.Mannequin.PoseSHA256 = strings.Repeat("b", 64) }, []ClothFormPart{ClothFormPartMannequin}},
+		// Re-review: the card read repairs a dangling interlining reference after the rows are read.
+		{"the read repairs the card", func(s *ClothFormSources) { s.ReadRepair = strings.Repeat("c", 64) }, []ClothFormPart{ClothFormPartPattern}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -110,6 +116,41 @@ func TestClothFormDigestEachEditMovesItsPart(t *testing.T) {
 				t.Fatalf("moved = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestClothFormReadRepairNamesTheRepairedAnswer(t *testing.T) {
+	a, b := cfSources(), cfSources()
+	a.ReadRepair, b.ReadRepair = strings.Repeat("c", 64), strings.Repeat("d", 64)
+	if a.Digest() == b.Digest() {
+		t.Fatal("two repaired answers must not hash alike")
+	}
+	if a.Digest() == cfSources().Digest() {
+		t.Fatal("a repaired answer must not hash like the stored card")
+	}
+}
+
+// CardInput hands out the very values the token hashes: the mannequin, the resolved strip width of a
+// strip-fused piece only, the catalogue fabric of a material line only.
+func TestClothFormCardInput(t *testing.T) {
+	slot := ClothFormSlot{TechCardId: 12, SizeId: 3, ModelId: 3}
+	s := cfSources()
+	s.Fabric = append(s.Fabric, ClothFormFabricSource{LineKey: "BOM2", Section: "fabric", Physics: []string{"", "", "", "", ""}})
+	in := s.CardInput(slot)
+	if in.Token != s.Digest().Token(slot) {
+		t.Fatal("the token is the token of these sources")
+	}
+	if !reflect.DeepEqual(in.Mannequin, s.Mannequin) {
+		t.Fatalf("mannequin = %+v", in.Mannequin)
+	}
+	if !reflect.DeepEqual(in.FusingWidthMm, map[string]string{"01FRONT": "20.0"}) {
+		t.Fatalf("fusing widths = %v", in.FusingWidthMm)
+	}
+	if len(in.Fabric) != 1 || in.Fabric[0].LineKey != "BOM1" {
+		t.Fatalf("fabric = %+v", in.Fabric)
+	}
+	if w, d, sh := in.Fabric[0].Catalogue(); w != "320.00" || d != "lengthwise" || sh != "" {
+		t.Fatalf("catalogue = %q %q %q", w, d, sh)
 	}
 }
 
@@ -136,11 +177,25 @@ func TestClothFormTokenRoundTrip(t *testing.T) {
 	if !strings.HasPrefix(good, "cf2.") {
 		t.Fatalf("the save token is cf2: %q", good)
 	}
-	// The state id is the same digest under cf1, and a save refuses it: the save token comes only
-	// from GetTechCard, with the data it describes.
+	// The state id is a hash of the token, not the token under another prefix: equal states give
+	// equal ids, the token cannot be rebuilt from it, and a save refuses it — the save token comes
+	// only from GetTechCard, with the data it describes.
 	state := d.StateId(slot)
-	if strings.TrimPrefix(state, "cf1.") != strings.TrimPrefix(good, "cf2.") {
-		t.Fatalf("state id and token must differ only in the prefix: %q %q", state, good)
+	if !strings.HasPrefix(state, "cf1.") || len(state) != len("cf1.")+32 || !isLowerHex(state[4:], 32) {
+		t.Fatalf("the state id is cf1.<32 hex>: %q", state)
+	}
+	if state != cfSources().Digest().StateId(slot) {
+		t.Fatal("equal states must give equal state ids")
+	}
+	for _, p := range d.parts() {
+		if strings.Contains(state, p) {
+			t.Fatalf("the state id must not carry a part of the token: %q", state)
+		}
+	}
+	other := d
+	other.Fabric = strings.Repeat("0", 32)
+	if other.StateId(slot) == state || d.StateId(ClothFormSlot{TechCardId: 12, SizeId: 4}) == state {
+		t.Fatal("another digest or slot must give another state id")
 	}
 	_, _, err = ParseClothFormToken(state)
 	var ve *ValidationError
@@ -318,6 +373,14 @@ func TestValidateClothFormSaveChecksTheTokenSlot(t *testing.T) {
 	var ve *ValidationError
 	if !errors.As(err, &ve) || ve.Reason != "token_slot_mismatch" || ve.Field != "computed_on_token" {
 		t.Fatalf("err = %v, want token_slot_mismatch", err)
+	}
+	// A state id is not a save token, under its own prefix or under the token's.
+	for _, state := range []string{d.StateId(slot), "cf2." + strings.TrimPrefix(d.StateId(slot), "cf1.")} {
+		in.ComputedOnToken = state
+		_, err = ValidateClothFormSave(&in)
+		if !errors.As(err, &ve) || ve.Reason != "invalid_token" || ve.Field != "computed_on_token" {
+			t.Fatalf("state id %q: err = %v, want invalid_token", state, err)
+		}
 	}
 }
 

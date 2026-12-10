@@ -1,8 +1,12 @@
 package dto
 
 import (
+	"slices"
+	"sort"
+
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	pb_admin "github.com/jekabolt/grbpwr-manager/proto/gen/admin"
+	pb_decimal "google.golang.org/genproto/googleapis/type/decimal"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -83,6 +87,52 @@ func ClothFormSaveFromPb(req *pb_admin.SaveTechCardClothFormRequest, by string) 
 		Form:            payload,
 		By:              by,
 	}
+}
+
+// ClothFormMannequinToPb is the fit model GetTechCard answers with beside the save token; nil for the
+// default mannequin, which is a client constant.
+func ClothFormMannequinToPb(m entity.ClothFormMannequinSource) *pb_admin.TechCardClothFormMannequin {
+	if m.ModelId <= 0 {
+		return nil
+	}
+	meas := make(map[string]int32, len(m.Measurements))
+	for k, v := range m.Measurements {
+		meas[k] = int32(v)
+	}
+	return &pb_admin.TechCardClothFormMannequin{ModelId: int32(m.ModelId), Gender: m.Gender,
+		MeasurementsMm: meas, PoseSchema: int32(m.PoseSchema), PoseSha256: m.PoseSHA256}
+}
+
+// ClothFormInputsToPb maps the hashed inputs the card does not carry, in key order; nil without a token
+// (no slot asked). The values are the hashed strings verbatim, so the client drapes on what was hashed.
+func ClothFormInputsToPb(in entity.ClothFormCardInput) *pb_admin.TechCardClothFormInputs {
+	if in.Token == "" {
+		return nil
+	}
+	dec := func(v string) *pb_decimal.Decimal {
+		if v == "" {
+			return nil
+		}
+		return &pb_decimal.Decimal{Value: v}
+	}
+	out := &pb_admin.TechCardClothFormInputs{}
+	keys := make([]string, 0, len(in.FusingWidthMm))
+	for k := range in.FusingWidthMm {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		out.FusingWidths = append(out.FusingWidths,
+			&pb_admin.TechCardClothFormFusingWidth{PieceLineKey: k, WidthMm: dec(in.FusingWidthMm[k])})
+	}
+	fabric := slices.Clone(in.Fabric)
+	sort.SliceStable(fabric, func(i, j int) bool { return fabric[i].LineKey < fabric[j].LineKey })
+	for _, f := range fabric {
+		weight, direction, shrinkage := f.Catalogue()
+		out.Fabric = append(out.Fabric, &pb_admin.TechCardClothFormFabric{
+			BomLineKey: f.LineKey, WeightGsm: dec(weight), FabricDirection: direction, ShrinkagePct: dec(shrinkage)})
+	}
+	return out
 }
 
 // ClothFormStateToPb maps the state; an unknown value is UNKNOWN, never a guess.

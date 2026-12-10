@@ -185,8 +185,9 @@ func TestGetTechCardClothForm(t *testing.T) {
 	require.Equal(t, codes.InvalidArgument, status.Code(err), "no solver_version is refused before the store")
 }
 
-// GetTechCard with a cloth-form slot reads the card and the save token in one store call (one
-// snapshot); a size outside the range is InvalidArgument on size_id; without a slot nothing changes.
+// GetTechCard with a cloth-form slot reads the card, the save token and the fit model in one store
+// call (one snapshot); a size outside the range is InvalidArgument on size_id; without a slot nothing
+// changes.
 func TestGetTechCardReturnsTheClothFormTokenWithTheCard(t *testing.T) {
 	slot := entity.ClothFormSlot{TechCardId: 7, SizeId: 2, ModelId: 3}
 	t.Run("token in the same answer", func(t *testing.T) {
@@ -198,19 +199,45 @@ func TestGetTechCardReturnsTheClothFormTokenWithTheCard(t *testing.T) {
 		accounting.EXPECT().GetVatRatesFor(mock.Anything, mock.Anything).Return(nil, nil).Maybe()
 		cards.EXPECT().GetCostingFxRatesToBase(mock.Anything).Return(nil, nil).Maybe()
 		// Strict mock: GetTechCardByIdConsistent is not expected — the card comes with the token.
-		cards.EXPECT().GetTechCardWithClothFormToken(mock.Anything, 7, slot).
-			Return(&entity.TechCard{Id: 7}, clothFormToken(slot), nil).Once()
+		cards.EXPECT().GetTechCardWithClothFormInput(mock.Anything, 7, slot).
+			Return(&entity.TechCard{Id: 7}, entity.ClothFormCardInput{Token: clothFormToken(slot),
+				Mannequin: entity.ClothFormMannequinSource{ModelId: 3, Gender: "female",
+					Measurements: map[string]int{"chest": 880}, PoseSchema: 2, PoseSHA256: "ab"},
+				FusingWidthMm: map[string]string{"P2": "10.00", "P1": "12.00"},
+				Fabric: []entity.ClothFormFabricSource{
+					{LineKey: "L2", MaterialId: 5, Physics: []string{"", "", "", "", ""}},
+					{LineKey: "L1", MaterialId: 4, Physics: []string{"300.00", "any", "320.00", "lengthwise", "2.50"}},
+				}}, nil).Once()
 		resp, err := (&Server{repo: repo}).GetTechCard(fullAccessCtx(),
 			&pb_admin.GetTechCardRequest{Id: 7, ClothFormSizeId: 2, ClothFormModelId: 3})
 		require.NoError(t, err)
 		require.Equal(t, clothFormToken(slot), resp.GetClothFormToken())
 		require.EqualValues(t, 7, resp.GetTechCard().GetId())
+		m := resp.GetClothFormMannequin()
+		require.EqualValues(t, 3, m.GetModelId())
+		require.Equal(t, "female", m.GetGender())
+		require.Equal(t, map[string]int32{"chest": 880}, m.GetMeasurementsMm())
+		require.EqualValues(t, 2, m.GetPoseSchema())
+		require.Equal(t, "ab", m.GetPoseSha256())
+		// The hashed values the card does not carry, verbatim and in key order; unknown stays unset.
+		in := resp.GetClothFormInputs()
+		require.Len(t, in.GetFusingWidths(), 2)
+		require.Equal(t, "P1", in.GetFusingWidths()[0].GetPieceLineKey())
+		require.Equal(t, "12.00", in.GetFusingWidths()[0].GetWidthMm().GetValue())
+		require.Equal(t, "10.00", in.GetFusingWidths()[1].GetWidthMm().GetValue())
+		require.Len(t, in.GetFabric(), 2)
+		f := in.GetFabric()[0]
+		require.Equal(t, "L1", f.GetBomLineKey())
+		require.Equal(t, "320.00", f.GetWeightGsm().GetValue(), "the catalogue weight, not the line's own")
+		require.Equal(t, "lengthwise", f.GetFabricDirection())
+		require.Equal(t, "2.50", f.GetShrinkagePct().GetValue())
+		require.Nil(t, in.GetFabric()[1].GetWeightGsm())
 	})
 	t.Run("size outside the range", func(t *testing.T) {
 		repo := mocks.NewMockRepository(t)
 		cards := mocks.NewMockTechCards(t)
 		repo.EXPECT().TechCards().Return(cards)
-		cards.EXPECT().GetTechCardWithClothFormToken(mock.Anything, 7, slot).Return(nil, "",
+		cards.EXPECT().GetTechCardWithClothFormInput(mock.Anything, 7, slot).Return(nil, entity.ClothFormCardInput{},
 			fmt.Errorf("read: %w", entity.NewFieldViolation("size_id", "size_not_in_range", "", ""))).Once()
 		_, err := (&Server{repo: repo}).GetTechCard(fullAccessCtx(),
 			&pb_admin.GetTechCardRequest{Id: 7, ClothFormSizeId: 2, ClothFormModelId: 3})
@@ -227,7 +254,7 @@ func TestGetTechCardReturnsTheClothFormTokenWithTheCard(t *testing.T) {
 		repo := mocks.NewMockRepository(t)
 		cards := mocks.NewMockTechCards(t)
 		repo.EXPECT().TechCards().Return(cards)
-		cards.EXPECT().GetTechCardWithClothFormToken(mock.Anything, 7, slot).Return(nil, "",
+		cards.EXPECT().GetTechCardWithClothFormInput(mock.Anything, 7, slot).Return(nil, entity.ClothFormCardInput{},
 			fmt.Errorf("read: %w", sql.ErrNoRows)).Once()
 		_, err := (&Server{repo: repo}).GetTechCard(fullAccessCtx(),
 			&pb_admin.GetTechCardRequest{Id: 7, ClothFormSizeId: 2, ClothFormModelId: 3})
