@@ -246,6 +246,26 @@ func (s *Server) SaveTaskFileContent(ctx context.Context, req *pb_admin.SaveTask
 	if err != nil {
 		return nil, err
 	}
+	res, err := s.saveSheetContent(ctx, f, req.GetContent(), req.GetBaseSha256(), req.GetForce(), slog.Int("task_id", int(req.GetTaskId())))
+	if err != nil {
+		return nil, err
+	}
+	return &pb_admin.SaveTaskFileContentResponse{
+		Conflict:      res.Conflict,
+		CurrentSha256: res.CurrentSha256,
+		LastEditedBy:  res.LastEditedBy,
+		LastEditedAt:  nullTimeToPb(res.LastEditedAt),
+		SizeBytes:     res.SizeBytes,
+	}, nil
+}
+
+// saveSheetContent is the one write of a sheet's bytes, shared by the task panel and the library
+// card: they differ only in how the row is resolved and which section gates the call.
+//
+// The order is the note editor's: bytes into the bucket, then the row, and only after that the old
+// objects go. A failed upload never touches the row, and an orphaned object costs far less than a row
+// that points at nothing.
+func (s *Server) saveSheetContent(ctx context.Context, f *entity.LibraryFile, content []byte, baseSha256 string, force bool, where slog.Attr) (*entity.LibraryFileContentSaveResult, error) {
 	if f.IsPatternMirror() {
 		// The bytes are the tech card's pattern version: never rewritten, never deleted from here.
 		return nil, status.Error(codes.FailedPrecondition, "pattern files can't be edited")
@@ -254,7 +274,6 @@ func (s *Server) SaveTaskFileContent(ctx context.Context, req *pb_admin.SaveTask
 	if ext != taskSheetXLSX && ext != taskSheetCSV {
 		return nil, status.Error(codes.FailedPrecondition, "only .xlsx and .csv files can be edited")
 	}
-	content := req.GetContent()
 	if err := validateTaskSheetBytes(ext, content); err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "%v", err)
 	}
@@ -262,15 +281,15 @@ func (s *Server) SaveTaskFileContent(ctx context.Context, req *pb_admin.SaveTask
 
 	objectKey, sha256hex, size, err := s.bucket.UploadLibraryObject(ctx, bytes.NewReader(content), f.ContentType, strings.TrimPrefix(ext, "."))
 	if err != nil {
-		slog.Default().ErrorContext(ctx, "can't store task file object",
+		slog.Default().ErrorContext(ctx, "can't store sheet object",
 			slog.String("username", username), slog.Int("file_id", f.Id), slog.String("err", err.Error()))
 		return nil, status.Error(codes.Internal, "could not store the file")
 	}
 
 	res, err := s.repo.Files().SaveFileContent(ctx, entity.LibraryFileContentSave{
 		FileId:     f.Id,
-		BaseSha256: req.GetBaseSha256(),
-		Force:      req.GetForce(),
+		BaseSha256: baseSha256,
+		Force:      force,
 		ObjectKey:  objectKey,
 		Sha256:     sha256hex,
 		SizeBytes:  size,
@@ -281,25 +300,18 @@ func (s *Server) SaveTaskFileContent(ctx context.Context, req *pb_admin.SaveTask
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, status.Error(codes.NotFound, "file not found")
 		}
-		slog.Default().ErrorContext(ctx, "can't save task file content",
+		slog.Default().ErrorContext(ctx, "can't save sheet content",
 			slog.String("username", username), slog.Int("file_id", f.Id), slog.String("err", err.Error()))
 		return nil, status.Error(codes.Internal, "could not save the file")
 	}
 
-	resp := &pb_admin.SaveTaskFileContentResponse{
-		Conflict:      res.Conflict,
-		CurrentSha256: res.CurrentSha256,
-		LastEditedBy:  res.LastEditedBy,
-		LastEditedAt:  nullTimeToPb(res.LastEditedAt),
-		SizeBytes:     res.SizeBytes,
-	}
 	if res.Conflict {
 		// Nothing was written, so the object just uploaded belongs to nobody.
 		cleanupObjects(ctx, s.bucket, objectKey)
-		slog.Default().InfoContext(ctx, "task file save conflicted",
-			slog.String("username", username), slog.Int("file_id", f.Id),
+		slog.Default().InfoContext(ctx, "sheet save conflicted",
+			slog.String("username", username), slog.Int("file_id", f.Id), where,
 			slog.String("last_edited_by", res.LastEditedBy))
-		return resp, nil
+		return res, nil
 	}
 
 	// The row comes before the bytes: removing the old object first would leave a failed write
@@ -314,10 +326,10 @@ func (s *Server) SaveTaskFileContent(ctx context.Context, req *pb_admin.SaveTask
 	if len(previous) > 0 {
 		cleanupObjects(ctx, s.bucket, previous...)
 	}
-	slog.Default().InfoContext(ctx, "task file saved",
-		slog.String("username", username), slog.Int("file_id", f.Id), slog.Int("task_id", int(req.GetTaskId())),
-		slog.Int64("size_bytes", size), slog.Bool("forced", req.GetForce()))
-	return resp, nil
+	slog.Default().InfoContext(ctx, "sheet saved",
+		slog.String("username", username), slog.Int("file_id", f.Id), where,
+		slog.Int64("size_bytes", size), slog.Bool("forced", force))
+	return res, nil
 }
 
 const (

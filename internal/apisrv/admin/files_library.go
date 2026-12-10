@@ -154,19 +154,55 @@ func (s *Server) GetLibraryFileContent(ctx context.Context, req *pb_admin.GetLib
 		slog.Default().ErrorContext(ctx, "can't get library file for content", slog.String("err", err.Error()))
 		return nil, status.Error(codes.Internal, "can't get file")
 	}
+	resp := &pb_admin.GetLibraryFileContentResponse{
+		Sha256:       f.Sha256,
+		LastEditedBy: f.ContentUpdatedBy,
+		LastEditedAt: nullTimeToPb(f.ContentUpdatedAt),
+	}
 	if f.SizeBytes > taskFileViewLimit {
-		return &pb_admin.GetLibraryFileContentResponse{TooLarge: true}, nil
+		resp.TooLarge = true
+		return resp, nil
 	}
 	content, err := s.readLibraryFileWithin(ctx, f, taskFileViewLimit)
 	if err != nil {
 		// The row can understate the object, so the bucket read has the last word on the ceiling.
 		if errors.Is(err, bucket.ErrLibraryObjectTooLarge) {
-			return &pb_admin.GetLibraryFileContentResponse{TooLarge: true}, nil
+			resp.TooLarge = true
+			return resp, nil
 		}
 		slog.Default().ErrorContext(ctx, "can't read library file", slog.Int("file_id", f.Id), slog.String("err", err.Error()))
 		return nil, status.Error(codes.Internal, "can't read file")
 	}
-	return &pb_admin.GetLibraryFileContentResponse{Content: content}, nil
+	resp.Content = content
+	return resp, nil
+}
+
+// SaveLibraryFileContent replaces the bytes of an .xlsx or .csv from its library card. The row comes
+// through GetFileById, the read of the card itself, so a file the caller may not see is NotFound
+// before anything reaches the bucket. The write is the task panel's, see saveSheetContent.
+func (s *Server) SaveLibraryFileContent(ctx context.Context, req *pb_admin.SaveLibraryFileContentRequest) (*pb_admin.SaveLibraryFileContentResponse, error) {
+	if req.GetFileId() <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "file id is required")
+	}
+	f, err := s.repo.Files().GetFileById(ctx, int(req.GetFileId()))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, status.Error(codes.NotFound, "file not found")
+		}
+		slog.Default().ErrorContext(ctx, "can't get library file for save", slog.String("err", err.Error()))
+		return nil, status.Error(codes.Internal, "can't get file")
+	}
+	res, err := s.saveSheetContent(ctx, f, req.GetContent(), req.GetBaseSha256(), req.GetForce(), slog.String("from", "library"))
+	if err != nil {
+		return nil, err
+	}
+	return &pb_admin.SaveLibraryFileContentResponse{
+		Conflict:      res.Conflict,
+		CurrentSha256: res.CurrentSha256,
+		LastEditedBy:  res.LastEditedBy,
+		LastEditedAt:  nullTimeToPb(res.LastEditedAt),
+		SizeBytes:     res.SizeBytes,
+	}, nil
 }
 
 // ListLibraryFiles is the grid.
