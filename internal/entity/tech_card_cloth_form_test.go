@@ -1,0 +1,326 @@
+package entity
+
+import (
+	"encoding/binary"
+	"errors"
+	"math"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func cfSources() ClothFormSources {
+	return ClothFormSources{
+		Pieces: []ClothFormPieceSource{
+			{Kind: "piece", LineKey: "01FRONT", PiecesPerGarment: 2, CutSymmetry: "mirrored"},
+			{Kind: "piece", LineKey: "01BACK", PiecesPerGarment: 1, CutSymmetry: "fold"},
+			{Kind: "strip", LineKey: "01BIND", PiecesPerGarment: 1},
+		},
+		Seams: []ClothFormSeamSource{
+			{SeamKey: "S1", Kind: TechCardSeamKindEdge, Direction: "reversed",
+				SideA: []byte(`[{"piece_line_key":"01FRONT","samples":[[0,0],[1,0]]}]`),
+				SideB: []byte(`[{"piece_line_key":"01BACK","samples":[[0,0],[1,0]]}]`)},
+			{SeamKey: "P1", Kind: TechCardSeamKindPose, Direction: "unknown",
+				SideA: []byte(`[{"piece_line_key":"01FRONT","placement":{"x":1}}]`), SideB: []byte(`[]`)},
+		},
+		Sheets: map[string][]PatternSheetRef{"MAIN": {{LineKey: "SH1", URL: "u1", Version: 1}}},
+		Blocks: map[string][]PieceAreaBlockRef{"MAIN": {{BlockName: "front", PieceLineKey: "01FRONT"}, {BlockName: "back", PieceLineKey: "01BACK"}}},
+		Folds:  []ClothFormFoldSource{{FoldKey: "F1/0", Body: []string{"01BACK", "1", "fold", `[0,0,0,1]`}}},
+		Fabric: []ClothFormFabricSource{{LineKey: "BOM1", Purpose: "main", Section: "fabric", MaterialId: 7}},
+		Mannequin: ClothFormMannequinSource{ModelId: 3, Gender: "female",
+			Measurements: map[string]int{"chest": 880, "waist": 700}, PoseSchema: 2, PoseSHA256: strings.Repeat("a", 64)},
+	}
+}
+
+func TestClothFormDigestIgnoresOrderAndCase(t *testing.T) {
+	a := cfSources()
+	b := cfSources()
+	b.Pieces[0], b.Pieces[2] = b.Pieces[2], b.Pieces[0]
+	b.Pieces[1].LineKey = " 01back "
+	b.Seams[0], b.Seams[1] = b.Seams[1], b.Seams[0]
+	b.Blocks["MAIN"][0], b.Blocks["MAIN"][1] = b.Blocks["MAIN"][1], b.Blocks["MAIN"][0]
+	b.Fabric = append([]ClothFormFabricSource{{LineKey: "BOM2", Section: "fabric", MaterialId: 9}}, b.Fabric...)
+	a.Fabric = append(a.Fabric, ClothFormFabricSource{LineKey: "bom2", Section: "fabric", MaterialId: 9})
+	if da, db := a.Digest(), b.Digest(); da != db {
+		t.Fatalf("digest depends on order or case:\n%+v\n%+v", da, db)
+	}
+}
+
+func TestClothFormDigestEachEditMovesItsPart(t *testing.T) {
+	base := cfSources().Digest()
+	for _, part := range base.parts() {
+		if !isLowerHex(part, clothFormPartHexLen) {
+			t.Fatalf("part %q is not 32 lower hex", part)
+		}
+	}
+	cases := []struct {
+		name string
+		edit func(s *ClothFormSources)
+		want []ClothFormPart
+	}{
+		{"sheet re-uploaded", func(s *ClothFormSources) { s.Sheets["MAIN"][0].Version = 2 }, []ClothFormPart{ClothFormPartPattern}},
+		{"block relinked", func(s *ClothFormSources) { s.Blocks["MAIN"][0].BlockName = "front2" }, []ClothFormPart{ClothFormPartPattern}},
+		{"seam edge redrawn on the same pieces", func(s *ClothFormSources) {
+			s.Seams[0].SideA = []byte(`[{"piece_line_key":"01FRONT","samples":[[0,0],[2,0]]}]`)
+		}, []ClothFormPart{ClothFormPartSeams}},
+		{"pose moved", func(s *ClothFormSources) {
+			s.Seams[1].SideA = []byte(`[{"piece_line_key":"01FRONT","placement":{"x":2}}]`)
+		}, []ClothFormPart{ClothFormPartSeams}},
+		{"seam moved to another piece", func(s *ClothFormSources) {
+			s.Seams[0].SideB = []byte(`[{"piece_line_key":"01BIND","samples":[[0,0],[1,0]]}]`)
+		}, []ClothFormPart{ClothFormPartStructure, ClothFormPartSeams}},
+		{"seam direction flipped", func(s *ClothFormSources) { s.Seams[0].Direction = "same" }, []ClothFormPart{ClothFormPartStructure}},
+		{"piece added", func(s *ClothFormSources) {
+			s.Pieces = append(s.Pieces, ClothFormPieceSource{Kind: "piece", LineKey: "01CUFF", PiecesPerGarment: 2})
+		}, []ClothFormPart{ClothFormPartStructure}},
+		{"cut count changed", func(s *ClothFormSources) { s.Pieces[0].PiecesPerGarment = 4 }, []ClothFormPart{ClothFormPartStructure}},
+		{"fold edited", func(s *ClothFormSources) { s.Folds[0].Body[3] = `[0,0,0,2]` }, []ClothFormPart{ClothFormPartFolds}},
+		{"fabric swapped", func(s *ClothFormSources) { s.Fabric[0].MaterialId = 8 }, []ClothFormPart{ClothFormPartFabric}},
+		{"measurement changed", func(s *ClothFormSources) { s.Mannequin.Measurements["chest"] = 900 }, []ClothFormPart{ClothFormPartMannequin}},
+		{"pose of the model changed", func(s *ClothFormSources) { s.Mannequin.PoseSHA256 = strings.Repeat("b", 64) }, []ClothFormPart{ClothFormPartMannequin}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := cfSources()
+			tc.edit(&s)
+			if got := base.Moved(s.Digest()); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("moved = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestClothFormDefaultMannequinIgnoresModelFields(t *testing.T) {
+	a, b := cfSources(), cfSources()
+	a.Mannequin = ClothFormMannequinSource{}
+	b.Mannequin = ClothFormMannequinSource{Gender: "male"}
+	if a.Digest().Mannequin != b.Digest().Mannequin {
+		t.Fatal("model 0 is the default mannequin whatever else is set")
+	}
+	if a.Digest().Mannequin == cfSources().Digest().Mannequin {
+		t.Fatal("a fit model must not hash as the default mannequin")
+	}
+}
+
+func TestClothFormTokenRoundTrip(t *testing.T) {
+	slot := ClothFormSlot{TechCardId: 12, SizeId: 3, ModelId: 0}
+	d := cfSources().Digest()
+	gotSlot, gotD, err := ParseClothFormToken(d.Token(slot))
+	if err != nil || gotSlot != slot || gotD != d {
+		t.Fatalf("round trip: %v %+v %+v", err, gotSlot, gotD)
+	}
+	good := d.Token(slot)
+	bad := []string{
+		"",
+		strings.Replace(good, "cf1.", "cf2.", 1),
+		strings.TrimSuffix(good, "."+d.Mannequin),
+		good + ".00",
+		strings.Replace(good, ".12.", ".012.", 1),
+		strings.Replace(good, ".12.", ".-12.", 1),
+		strings.Replace(good, d.Pattern, strings.ToUpper(d.Pattern), 1),
+		strings.Replace(good, d.Pattern, d.Pattern[:31], 1),
+	}
+	for _, tok := range bad {
+		if _, _, err := ParseClothFormToken(tok); err == nil {
+			t.Errorf("token %q parsed", tok)
+		}
+	}
+}
+
+func TestClothFormBuildDigest(t *testing.T) {
+	a := ClothFormBuild{SolverVersion: "s1", FabricByPanel: map[string]string{"BP": "cotton", "FP": "cotton"}}
+	b := ClothFormBuild{SolverVersion: " s1 ", FabricByPanel: map[string]string{" FP": "cotton ", "BP": "cotton"}}
+	if err := NormalizeClothFormBuild(&a); err != nil {
+		t.Fatal(err)
+	}
+	if err := NormalizeClothFormBuild(&b); err != nil {
+		t.Fatal(err)
+	}
+	if a.Digest() != b.Digest() {
+		t.Fatal("normalised builds must hash alike")
+	}
+	c := a
+	c.SolverVersion = "s2"
+	if a.Digest() == c.Digest() {
+		t.Fatal("solver version must move the build digest")
+	}
+	if (ClothFormBuild{SolverVersion: "s1"}).Digest() != (ClothFormBuild{SolverVersion: "s1", FabricByPanel: map[string]string{}}).Digest() {
+		t.Fatal("nil and empty fabric maps must hash alike")
+	}
+	if err := NormalizeClothFormBuild(&ClothFormBuild{}); err == nil {
+		t.Fatal("solver_version is required")
+	}
+	if err := NormalizeClothFormBuild(&ClothFormBuild{SolverVersion: "s", FabricByPanel: map[string]string{" a": "x", "a ": "y"}}); err == nil {
+		t.Fatal("panel ids equal after trim must be refused")
+	}
+}
+
+func TestJudgeClothForm(t *testing.T) {
+	cur := cfSources().Digest()
+	if st, moved, ok := JudgeClothForm(cur, "b", ClothFormFormatV1, cur, "b"); !ok || st != ClothFormStateFresh || moved != nil {
+		t.Fatalf("same input: %v %v %v", st, moved, ok)
+	}
+	old := cur
+	old.Pattern = strings.Repeat("0", 32)
+	st, moved, ok := JudgeClothForm(old, "a", ClothFormFormatV1, cur, "b")
+	if !ok || st != ClothFormStateStale || !reflect.DeepEqual(moved, []ClothFormPart{ClothFormPartPattern, ClothFormPartBuild}) {
+		t.Fatalf("pattern + build moved: %v %v %v", st, moved, ok)
+	}
+	old.Structure = strings.Repeat("0", 32)
+	if _, _, ok := JudgeClothForm(old, "b", ClothFormFormatV1, cur, "b"); ok {
+		t.Fatal("a moved structure is unusable")
+	}
+	if _, _, ok := JudgeClothForm(cur, "b", 2, cur, "b"); ok {
+		t.Fatal("another format is unusable")
+	}
+}
+
+func TestClothFormInputDigest(t *testing.T) {
+	d := cfSources().Digest()
+	a := ClothFormInputDigest(d, "b1", 1)
+	if len(a) != 64 || a == ClothFormInputDigest(d, "b2", 1) || a == ClothFormInputDigest(d, "b1", 2) {
+		t.Fatal("input digest must cover the build and the format")
+	}
+}
+
+// cfPayload builds a valid square of two triangles split into two panels.
+func cfPayload() ClothFormPayload {
+	f32 := func(vals ...float32) []byte {
+		b := make([]byte, 4*len(vals))
+		for i, v := range vals {
+			binary.LittleEndian.PutUint32(b[4*i:], math.Float32bits(v))
+		}
+		return b
+	}
+	u32 := func(vals ...uint32) []byte {
+		b := make([]byte, 4*len(vals))
+		for i, v := range vals {
+			binary.LittleEndian.PutUint32(b[4*i:], v)
+		}
+		return b
+	}
+	return ClothFormPayload{
+		FormatVersion: ClothFormFormatV1, VertexCount: 4, TriangleCount: 2,
+		Positions: f32(0, 1, 0, 0.5, 1, 0, 0.5, 1.5, 0, 0, 1.5, 0.1),
+		Flat:      f32(0, 0, 0.5, 0, 0.5, 0.5, 0, 0.5),
+		Triangles: u32(0, 1, 2, 0, 2, 3),
+		Panels:    []ClothFormPanel{{Id: "FP", VertexStart: 0, VertexCount: 3}, {Id: "BP", VertexStart: 3, VertexCount: 1}},
+		Settle:    ClothFormSettle{Reason: ClothFormSettleRest, ThresholdMm: 0.5, WindowSteps: 12, Steps: 340, ResidualMm: 0.31},
+	}
+}
+
+func TestValidateClothFormPayload(t *testing.T) {
+	ok := cfPayload()
+	if err := ValidateClothFormPayload(&ok); err != nil {
+		t.Fatalf("valid payload refused: %v", err)
+	}
+	nan := math.Float32bits(float32(math.NaN()))
+	cases := []struct {
+		name   string
+		edit   func(p *ClothFormPayload)
+		reason string
+	}{
+		{"format", func(p *ClothFormPayload) { p.FormatVersion = 2 }, "unsupported"},
+		{"no vertices", func(p *ClothFormPayload) { p.VertexCount = 0 }, "out_of_range"},
+		{"too many vertices", func(p *ClothFormPayload) { p.VertexCount = ClothFormMaxVertices + 1 }, "out_of_range"},
+		{"short positions", func(p *ClothFormPayload) { p.Positions = p.Positions[:44] }, "wrong_length"},
+		{"short flat", func(p *ClothFormPayload) { p.Flat = p.Flat[:28] }, "wrong_length"},
+		{"short triangles", func(p *ClothFormPayload) { p.Triangles = p.Triangles[:20] }, "wrong_length"},
+		{"nan", func(p *ClothFormPayload) { binary.LittleEndian.PutUint32(p.Positions[8:], nan) }, "not_finite_or_out_of_range"},
+		{"exploded", func(p *ClothFormPayload) { binary.LittleEndian.PutUint32(p.Flat[4:], math.Float32bits(1e5)) }, "not_finite_or_out_of_range"},
+		{"index past the end", func(p *ClothFormPayload) { binary.LittleEndian.PutUint32(p.Triangles[20:], 4) }, "index_out_of_range"},
+		{"degenerate", func(p *ClothFormPayload) { binary.LittleEndian.PutUint32(p.Triangles[4:], 0) }, "degenerate"},
+		{"no panels", func(p *ClothFormPayload) { p.Panels = nil }, "out_of_range"},
+		{"gap", func(p *ClothFormPayload) { p.Panels[1].VertexStart = 4 }, "not_contiguous"},
+		{"short cover", func(p *ClothFormPayload) { p.Panels = p.Panels[:1] }, "not_contiguous"},
+		{"overrun", func(p *ClothFormPayload) { p.Panels[1].VertexCount = 2 }, "not_contiguous"},
+		{"duplicate id", func(p *ClothFormPayload) { p.Panels[1].Id = " FP " }, "duplicate"},
+		{"empty id", func(p *ClothFormPayload) { p.Panels[0].Id = " " }, "required"},
+		{"no settle", func(p *ClothFormPayload) { p.Settle = ClothFormSettle{} }, "unsupported"},
+		{"settle reason", func(p *ClothFormPayload) { p.Settle.Reason = "converged" }, "unsupported"},
+		{"rest without threshold", func(p *ClothFormPayload) { p.Settle.ThresholdMm = 0 }, "out_of_range"},
+		{"rest with a nan threshold", func(p *ClothFormPayload) { p.Settle.ThresholdMm = math.NaN() }, "out_of_range"},
+		{"rest without window", func(p *ClothFormPayload) { p.Settle.WindowSteps = 0 }, "out_of_range"},
+		{"no steps", func(p *ClothFormPayload) { p.Settle.Steps = 0 }, "out_of_range"},
+		{"negative residual", func(p *ClothFormPayload) { p.Settle.ResidualMm = -0.1 }, "out_of_range"},
+		{"infinite residual", func(p *ClothFormPayload) { p.Settle.ResidualMm = math.Inf(1) }, "out_of_range"},
+		{"fixed with a threshold", func(p *ClothFormPayload) { p.Settle.Reason = ClothFormSettleFixed }, "not_used_by_fixed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := cfPayload()
+			tc.edit(&p)
+			err := ValidateClothFormPayload(&p)
+			var ve *ValidationError
+			if !errors.As(err, &ve) || ve.Reason != tc.reason {
+				t.Fatalf("err = %v, want reason %q", err, tc.reason)
+			}
+		})
+	}
+}
+
+func TestValidateClothFormSaveChecksTheTokenSlot(t *testing.T) {
+	slot := ClothFormSlot{TechCardId: 5, SizeId: 2}
+	d := cfSources().Digest()
+	in := ClothFormSave{Slot: slot, Build: ClothFormBuild{SolverVersion: "s1"}, ComputedOnToken: d.Token(slot), Form: cfPayload()}
+	got, err := ValidateClothFormSave(&in)
+	if err != nil || got != d {
+		t.Fatalf("valid save refused: %v", err)
+	}
+	in.ComputedOnToken = d.Token(ClothFormSlot{TechCardId: 5, SizeId: 2, ModelId: 1})
+	_, err = ValidateClothFormSave(&in)
+	var ve *ValidationError
+	if !errors.As(err, &ve) || ve.Reason != "token_slot_mismatch" || ve.Field != "computed_on_token" {
+		t.Fatalf("err = %v, want token_slot_mismatch", err)
+	}
+}
+
+func TestValidateClothFormSettleAcceptsEachReason(t *testing.T) {
+	for _, st := range []ClothFormSettle{
+		{Reason: ClothFormSettleRest, ThresholdMm: 0.5, WindowSteps: 12, Steps: 340, ResidualMm: 0.31},
+		{Reason: ClothFormSettleStepLimit, ThresholdMm: 0.5, WindowSteps: 12, Steps: 480, ResidualMm: 2.4},
+		{Reason: ClothFormSettleFixed, Steps: 120, ResidualMm: 2.27},
+		// The residual is the client's measurement, recorded as sent — not checked against the threshold.
+		{Reason: ClothFormSettleRest, ThresholdMm: 0.5, WindowSteps: 12, Steps: 340, ResidualMm: 0.7},
+	} {
+		if err := ValidateClothFormSettle(st); err != nil {
+			t.Errorf("%+v refused: %v", st, err)
+		}
+	}
+}
+
+// The better-settled shape of one input wins; a tie goes to the newer bytes.
+func TestClothFormSettleReplaces(t *testing.T) {
+	rest := func(th, res float64) ClothFormSettle {
+		return ClothFormSettle{Reason: ClothFormSettleRest, ThresholdMm: th, WindowSteps: 12, Steps: 300, ResidualMm: res}
+	}
+	limit := func(res float64) ClothFormSettle {
+		return ClothFormSettle{Reason: ClothFormSettleStepLimit, ThresholdMm: 0.5, WindowSteps: 12, Steps: 480, ResidualMm: res}
+	}
+	fixed := func(res float64) ClothFormSettle {
+		return ClothFormSettle{Reason: ClothFormSettleFixed, Steps: 120, ResidualMm: res}
+	}
+	cases := []struct {
+		name         string
+		next, stored ClothFormSettle
+		want         bool
+	}{
+		{"rest beats a fixed run", rest(0.5, 0.4), fixed(0.1), true},
+		{"a fixed run never beats rest", fixed(0.01), rest(0.5, 0.4), false},
+		{"rest beats the step limit", rest(0.5, 0.49), limit(0.2), true},
+		{"the step limit never beats rest", limit(0.01), rest(0.5, 0.49), false},
+		{"a stricter threshold wins", rest(0.25, 0.24), rest(0.5, 0.1), true},
+		{"a looser threshold loses", rest(0.5, 0.1), rest(0.25, 0.24), false},
+		{"same threshold, smaller residual wins", rest(0.5, 0.2), rest(0.5, 0.3), true},
+		{"same threshold, larger residual loses", rest(0.5, 0.3), rest(0.5, 0.2), false},
+		{"tie: the newer bytes", rest(0.5, 0.3), rest(0.5, 0.3), true},
+		{"two non-rests: smaller residual wins", fixed(1.2), limit(2.4), true},
+		{"two non-rests: larger residual loses", limit(2.4), fixed(1.2), false},
+		{"two fixed runs, tie: the newer bytes", fixed(2.27), fixed(2.27), true},
+	}
+	for _, tc := range cases {
+		if got := ClothFormSettleReplaces(tc.next, tc.stored); got != tc.want {
+			t.Errorf("%s: ClothFormSettleReplaces = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

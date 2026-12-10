@@ -1264,6 +1264,13 @@ type (
 		// (entity.ErrTechCardLockVersionMoved otherwise, nothing written), one bump when anything
 		// changed, the response read in the same transaction.
 		ChangeTechCardSeams(ctx context.Context, in entity.TechCardSeamsChange) (entity.TechCardSeamsChangeResult, error)
+		// CLOTH FORM (0497). GetTechCardClothForm returns the best stored shape of a card × size ×
+		// fit model slot — fresh (computed on today's inputs and this build), else the newest stale
+		// one with today's structure, else none — and always today's input token.
+		GetTechCardClothForm(ctx context.Context, in entity.ClothFormRead) (entity.ClothFormResult, error)
+		// SaveTechCardClothForm stores a shape under the input its token names; a moved input is
+		// accepted as stale, a moved structure is entity.ErrClothFormStructureMoved (nothing written).
+		SaveTechCardClothForm(ctx context.Context, in entity.ClothFormSave) (entity.ClothFormResult, error)
 		// PIECE FOLDS (0443). GetTechCardPieceFolds returns a card's fold lines in (piece, seq) order
 		// with staleness resolved against the piece's fabric scopes (the seams' fingerprint).
 		GetTechCardPieceFolds(ctx context.Context, techCardID int) ([]entity.TechCardPieceFold, error)

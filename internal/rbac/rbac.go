@@ -487,6 +487,10 @@ var methodRequirements = map[string]Requirement{
 	"UpsertTechCardPieceFolds":  wr(SectionTechCards),
 	"DeleteTechCardPieceFolds":  wr(SectionTechCards),
 	"ReplaceTechCardPieceFolds": wr(SectionTechCards),
+	// 3D-форма вещи (tech_card_cloth_form): кэш, посчитанный в браузере по выкройкам карточки.
+	// Читать — право чтения карточки; сохранять — то же право, что у швов.
+	"GetTechCardClothForm":  rd(SectionTechCards),
+	"SaveTechCardClothForm": wr(SectionTechCards),
 	// Журнал решений по догадкам швов (tech_card_seam_decision): пишется тем же жестом, что и шов,
 	// поэтому то же право. Только дописывание; читать — через db.sh.
 	"AddTechCardSeamDecisions": wr(SectionTechCards),

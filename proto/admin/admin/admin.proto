@@ -3061,6 +3061,33 @@ service AdminService {
     };
   }
 
+  // GetTechCardClothForm returns the best stored 3D shape of a card on one size and one fit model
+  // (model_id 0 = the default mannequin), judged by the SERVER against today's inputs: FRESH when
+  // it was computed on today's pieces, patterns, seams, folds, fabric, mannequin and this build;
+  // STALE when only the structure and the format still match (stale_reasons names what moved, the
+  // solver re-fits from it); NONE otherwise. current_token is always today's input: take it BEFORE
+  // reading the card data a new shape is computed on, and send it back with the save.
+  // rd(tech_cards). A POST because the build rides in the body.
+  rpc GetTechCardClothForm(GetTechCardClothFormRequest) returns (GetTechCardClothFormResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/tech-card/{tech_card_id}/cloth-form:read"
+      body: "*"
+    };
+  }
+
+  // SaveTechCardClothForm stores a computed shape under the input computed_on_token names. When the
+  // inputs moved meanwhile the shape is ACCEPTED AS STALE (a first drape takes minutes; it is the
+  // best start for a re-fit); when the pieces or the seam topology moved it is FailedPrecondition
+  // `structure_moved` on computed_on_token and nothing is written. At most 3 shapes per slot; the
+  // one matching today's input is never pruned. A cache, not card content: no lock_version bump, no
+  // released-card refusal. wr(tech_cards), the same right as the seams.
+  rpc SaveTechCardClothForm(SaveTechCardClothFormRequest) returns (SaveTechCardClothFormResponse) {
+    option (google.api.http) = {
+      put: "/api/admin/tech-card/{tech_card_id}/cloth-form"
+      body: "*"
+    };
+  }
+
   // ChangeTechCardSeams applies one seam gesture atomically: upsert rows, link them to steps, detach
   // them from steps and delete rows, all in ONE transaction under the card's lock_version.
   //
@@ -12813,6 +12840,107 @@ message DeleteTechCardSeamsRequest {
 message DeleteTechCardSeamsResponse {
   repeated common.TechCardSeam seams = 1; // the card's full list after the delete, stale resolved
   int32 deleted = 2; // rows actually removed
+}
+
+// TechCardClothFormBuild describes how a shape was made: the inputs the server does not hold. Equal
+// builds on equal server inputs give interchangeable shapes. solver_version is required.
+message TechCardClothFormBuild {
+  string solver_version = 1;
+  string mesher = 2; // mesher id + parameters (edge length, ...)
+  string scene_builder = 3;
+  string body = 4; // mannequin body asset id
+  map<string, string> fabric_by_panel = 5; // scene panel id -> fabric / physical preset id
+}
+
+// TechCardClothFormPanel is one scene panel's contiguous vertex range.
+message TechCardClothFormPanel {
+  string id = 1;
+  int32 vertex_start = 2;
+  int32 vertex_count = 3;
+}
+
+// TechCardClothFormSettleReason says why the solver stopped.
+enum TechCardClothFormSettleReason {
+  TECH_CARD_CLOTH_FORM_SETTLE_REASON_UNKNOWN = 0;
+  TECH_CARD_CLOTH_FORM_SETTLE_REASON_REST = 1; // the rest test held
+  TECH_CARD_CLOTH_FORM_SETTLE_REASON_STEP_LIMIT = 2; // the rest test ran, the step limit came first
+  TECH_CARD_CLOTH_FORM_SETTLE_REASON_FIXED = 3; // a fixed number of steps, no rest test
+}
+
+// TechCardClothFormSettle is how a shape was obtained. The rest test: the largest per-step vertex
+// move stays strictly below threshold_mm for window_steps steps in a row (both 0 for FIXED).
+// residual_mm is the largest per-step vertex move of the last step. Required on save. A second save
+// of the same input replaces the stored shape only if it settled better: a rest beats a non-rest;
+// two rests, the smaller threshold, then the smaller residual; otherwise the smaller residual; a tie,
+// the new one.
+message TechCardClothFormSettle {
+  TechCardClothFormSettleReason reason = 1;
+  double threshold_mm = 2;
+  uint32 window_steps = 3;
+  uint32 steps = 4;
+  double residual_mm = 5;
+}
+
+// TechCardClothForm is the shape and the mesh it was computed on. format_version 1:
+// positions f32 little-endian xyz per vertex (metres, scene frame, scene vertex order);
+// flat f32 LE uv per vertex; triangles u32 LE x3 per triangle; panels in order cover [0, vertex_count).
+// At most 100000 vertices and 400000 triangles. Positions only: a resting shape has no velocity.
+message TechCardClothForm {
+  int32 format_version = 1;
+  int32 vertex_count = 2;
+  int32 triangle_count = 3;
+  bytes positions = 4;
+  bytes flat = 5;
+  bytes triangles = 6;
+  repeated TechCardClothFormPanel panels = 7;
+  TechCardClothFormSettle settle = 8;
+}
+
+enum TechCardClothFormState {
+  TECH_CARD_CLOTH_FORM_STATE_UNKNOWN = 0;
+  TECH_CARD_CLOTH_FORM_STATE_NONE = 1;
+  TECH_CARD_CLOTH_FORM_STATE_FRESH = 2;
+  TECH_CARD_CLOTH_FORM_STATE_STALE = 3;
+}
+
+message GetTechCardClothFormRequest {
+  int32 tech_card_id = 1;
+  int32 size_id = 2;
+  int32 model_id = 3; // 0 = default mannequin
+  TechCardClothFormBuild build = 4;
+}
+
+message GetTechCardClothFormResponse {
+  TechCardClothFormState state = 1;
+  string current_token = 2; // today's input; send it back as computed_on_token
+  TechCardClothForm form = 3; // unset when state is NONE
+  string form_token = 4; // the input the returned shape was computed on
+  // What moved since the returned shape was computed (STALE only): structure never appears here;
+  // pattern, seams, folds, fabric, mannequin, build.
+  repeated string stale_reasons = 5;
+  TechCardClothFormBuild form_build = 6; // the build the returned shape was made with
+  google.protobuf.Timestamp saved_at = 7;
+  string saved_by = 8;
+}
+
+message SaveTechCardClothFormRequest {
+  int32 tech_card_id = 1;
+  int32 size_id = 2;
+  int32 model_id = 3; // 0 = default mannequin
+  TechCardClothFormBuild build = 4;
+  string computed_on_token = 5; // current_token taken BEFORE reading the data the shape was computed on
+  TechCardClothForm form = 6;
+}
+
+message SaveTechCardClothFormResponse {
+  TechCardClothFormState state = 1; // FRESH or STALE
+  string current_token = 2;
+  string form_token = 3;
+  repeated string stale_reasons = 4;
+  google.protobuf.Timestamp saved_at = 5;
+  // A better-settled shape of the same input was already stored: the sent one was not written.
+  bool kept_existing = 6;
+  TechCardClothFormSettle settle = 7; // how the stored shape was obtained (the kept one if kept_existing)
 }
 
 // SeamLink names one step → seam link by the step's operation_number on the card.
