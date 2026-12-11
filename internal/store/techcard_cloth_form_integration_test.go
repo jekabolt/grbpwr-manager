@@ -511,7 +511,7 @@ func TestTechCardClothFormRoundTrip(t *testing.T) {
 	require.False(t, hasSheet(brokenCard, rtSheetUni), "and the sheets of the line it pointed at")
 	require.NotContains(t, brokenIn.FusingWidthMm, rtPieceFront, "no width for a piece the answer does not fuse")
 	broken := brokenIn.Token
-	// The rows still hold the sheet, so only the repair moves the pattern part.
+	// The sheet the answer dropped moves the pattern part, the fusing it dropped moves the fabric part.
 	require.ElementsMatch(t, []entity.ClothFormPart{entity.ClothFormPartPattern, entity.ClothFormPartFabric},
 		digestOf(broken).Moved(digestOf(clean)))
 	require.Equal(t, broken, tok(slot), "the repaired answer hashes the same on every read")
@@ -566,6 +566,42 @@ func TestTechCardClothFormRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 0, rows(mslot))
 	require.Equal(t, entity.ClothFormKeepVersions, rows(slot))
+
+	// ── an ordinary save that writes the read's repair keeps the shape fresh (finding 5): the front
+	// piece's interlining points at the label line — no sheet, no DXF block link, no operation names
+	// that line — so the read only un-fuses the piece while its row still says fused. A shape saved
+	// on that answer, then the card saved as read: the row now says what the answer said, and the
+	// token must not move, or a save that changed nothing for the client makes its shape stale. ──
+	var labelID int
+	require.NoError(t, testDB.QueryRowContext(ctx,
+		"SELECT id FROM tech_card_bom_item WHERE tech_card_id = ? AND line_key = ?", fx.cardID, rtLineLabel).Scan(&labelID))
+	exec("UPDATE tech_card_piece SET fusing_bom_item_id = ? WHERE tech_card_id = ? AND line_key = ?", labelID, fx.cardID, rtPieceFront)()
+	sheetsOf := func(tc *entity.TechCard) []string {
+		var keys []string
+		for _, p := range tc.Patterns {
+			keys = append(keys, p.LineKey)
+		}
+		return keys
+	}
+	labelCard, labelIn := answer()
+	require.False(t, frontOf(labelCard).Fused, "the answer drops the fusing that points at the label line")
+	require.ElementsMatch(t, sheetsOf(cleanCard), sheetsOf(labelCard), "no sheet belongs to the label line")
+	require.Len(t, labelCard.PieceDxfAliases, len(cleanCard.PieceDxfAliases), "nor any block link")
+	onRead := labelIn.Token
+	sl, err := save(slot, b1, onRead, 18)
+	require.NoError(t, err)
+	require.Equal(t, entity.ClothFormStateFresh, sl.State, "a shape computed on the repaired answer is fresh")
+	var lock int
+	require.NoError(t, testDB.QueryRowContext(ctx, "SELECT lock_version FROM tech_card WHERE id = ?", fx.cardID).Scan(&lock))
+	require.NoError(t, T.UpdateTechCard(ctx, fx.cardID, &labelCard.TechCardInsert, lock), "the card saved as the read answered it")
+	var frontFused bool
+	require.NoError(t, testDB.QueryRowContext(ctx,
+		"SELECT fused FROM tech_card_piece WHERE tech_card_id = ? AND line_key = ?", fx.cardID, rtPieceFront).Scan(&frontFused))
+	require.False(t, frontFused, "the save wrote the repair")
+	afterSave := tok(slot)
+	require.Empty(t, digestOf(afterSave).Moved(digestOf(onRead)), "the save moved no part of the token")
+	require.Equal(t, onRead, afterSave)
+	require.Equal(t, entity.ClothFormStateFresh, read(slot, b1).State, "and the shape stays fresh")
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		t.Fatal("ran out of time")
 	}

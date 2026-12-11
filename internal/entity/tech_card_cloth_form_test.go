@@ -105,8 +105,6 @@ func TestClothFormDigestEachEditMovesItsPart(t *testing.T) {
 		// A sheet outside the cloth scopes (an interlining sheet) is not read.
 		{"sheet outside the cloth scopes replaced", func(s *ClothFormSources) { s.SheetSHA256["SHFUSE"] = strings.Repeat("4", 64) }, nil},
 		{"pose of the model changed", func(s *ClothFormSources) { s.Mannequin.PoseSHA256 = strings.Repeat("b", 64) }, []ClothFormPart{ClothFormPartMannequin}},
-		// Re-review: the card read repairs a dangling interlining reference after the rows are read.
-		{"the read repairs the card", func(s *ClothFormSources) { s.ReadRepair = strings.Repeat("c", 64) }, []ClothFormPart{ClothFormPartPattern}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -116,17 +114,6 @@ func TestClothFormDigestEachEditMovesItsPart(t *testing.T) {
 				t.Fatalf("moved = %v, want %v", got, tc.want)
 			}
 		})
-	}
-}
-
-func TestClothFormReadRepairNamesTheRepairedAnswer(t *testing.T) {
-	a, b := cfSources(), cfSources()
-	a.ReadRepair, b.ReadRepair = strings.Repeat("c", 64), strings.Repeat("d", 64)
-	if a.Digest() == b.Digest() {
-		t.Fatal("two repaired answers must not hash alike")
-	}
-	if a.Digest() == cfSources().Digest() {
-		t.Fatal("a repaired answer must not hash like the stored card")
 	}
 }
 

@@ -446,11 +446,6 @@ type ClothFormSources struct {
 	Folds       []ClothFormFoldSource
 	Fabric      []ClothFormFabricSource
 	Mannequin   ClothFormMannequinSource
-	// ReadRepair is "" when the card read answers the card as stored, else a hash of the card as the
-	// read repairs it (fusingops.DropDanglingFusingRefs drops a dangling interlining reference, and with
-	// it sheets and DXF aliases of a line and a piece's fusing). The rest of the sources are read from
-	// the rows; with this, two states hash alike only when the answers the client computes on do.
-	ReadRepair string
 }
 
 func normKey(s string) string { return strings.ToUpper(strings.TrimSpace(s)) }
@@ -572,14 +567,9 @@ func (s ClothFormSources) Digest() ClothFormDigest {
 		mannequin = []any{m.ModelId, m.Gender, meas, m.PoseSchema, m.PoseSHA256}
 	}
 
-	// A repaired answer drops sheets, aliases and a piece's fusing: the pattern part carries its hash.
-	patternIn := []any{pattern, sheetBytes, grading, stripLength}
-	if s.ReadRepair != "" {
-		patternIn = append(patternIn, []string{"read_repair", s.ReadRepair})
-	}
 	return ClothFormDigest{
 		Structure: clothFormPartDigest(ClothFormPartStructure, []any{pieces, strips, topology}),
-		Pattern:   clothFormPartDigest(ClothFormPartPattern, patternIn),
+		Pattern:   clothFormPartDigest(ClothFormPartPattern, []any{pattern, sheetBytes, grading, stripLength}),
 		Seams:     clothFormPartDigest(ClothFormPartSeams, geometry),
 		Folds:     clothFormPartDigest(ClothFormPartFolds, folds),
 		Fabric:    clothFormPartDigest(ClothFormPartFabric, []any{fabric, pieceFabric, stripFabric}),

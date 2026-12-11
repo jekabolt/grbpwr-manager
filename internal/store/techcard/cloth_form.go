@@ -2,9 +2,7 @@ package techcard
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,7 +79,7 @@ func clothFormSlotArgs(slot entity.ClothFormSlot) map[string]any {
 // REPEATABLE READ snapshot as the card: the token names exactly the data the client computes a shape
 // on — the card and the model alike — so an edit made after this read, or an edit and its undo, can
 // never pass for fresh. The card comes back as the read answers it, already repaired
-// (clothFormReadRepair): the token is computed on that answer, not on the rows behind it.
+// (fusingops.DropDanglingFusingRefs): the token is computed on that answer, not on the rows behind it.
 func (s *Store) GetTechCardWithClothFormInput(ctx context.Context, id int, slot entity.ClothFormSlot) (*entity.TechCard, entity.ClothFormCardInput, error) {
 	slot.TechCardId = id
 	if err := entity.ValidateClothFormSlot(slot); err != nil {
@@ -105,7 +103,6 @@ func (s *Store) GetTechCardWithClothFormInput(ctx context.Context, id int, slot 
 		}
 		// Assigned, never appended: the tx func may retry.
 		card, in = c, src.CardInput(slot)
-		keepAnsweredFusingWidths(&in, c)
 		return nil
 	})
 	if err != nil {
@@ -434,7 +431,7 @@ func loadClothFormSources(ctx context.Context, rep dependency.Repository, slot e
 	var src entity.ClothFormSources
 	db := rep.DB()
 	// The card as the read answers it: GetTechCard passes the one it returns, the cloth-form read and
-	// save load it the same way in their own snapshot, so all three name the same repaired answer.
+	// save load it the same way in their own snapshot, so all three name the same answer.
 	if card == nil {
 		c, err := rep.TechCards().GetTechCardById(ctx, slot.TechCardId)
 		if err != nil {
@@ -442,11 +439,12 @@ func loadClothFormSources(ctx context.Context, rep dependency.Repository, slot e
 		}
 		card = c
 	}
-	readRepair, err := clothFormReadRepair(card)
-	if err != nil {
-		return src, err
-	}
-	src.ReadRepair = readRepair
+	// Repaired as every card read repairs its answer (fusingops.DropDanglingFusingRefs, the first step
+	// of readTechCardForResponseWith; a second repair changes nothing): a dangling interlining reference
+	// takes a piece's fusing and the sheets and DXF block links of its line out of the answer while the
+	// rows keep them. The pieces' fusing, the sheets and the block links are hashed from this answer,
+	// so a card repaired on read and the same card once a save has written the repair hash alike.
+	fusingops.DropDanglingFusingRefs(&card.TechCardInsert)
 	args := clothFormSlotArgs(slot)
 	// A BOM line is named by its line_key: a card save re-inserts the lines under new ids.
 	pieces, err := storeutil.QueryListNamed[struct {
@@ -471,8 +469,8 @@ func loadClothFormSources(ctx context.Context, rep dependency.Repository, slot e
 		SELECT p.line_key, p.pieces_per_garment, p.mirrored, COALESCE(p.cut_symmetry, '') AS cut_symmetry,
 		       p.ungraded, p.grainline, CAST(p.fused AS CHAR) AS fused,
 		       IF(p.fused, COALESCE(p.fusing_mode, '`+string(entity.PieceFusingModeFull)+`'), '') AS fusing_mode,
-		       COALESCE(CAST(p.fusing_edges AS CHAR), '') AS fusing_edges,
-		       COALESCE(CAST(p.fusing_zone AS CHAR), '') AS fusing_zone,
+		       IF(p.fused, COALESCE(CAST(p.fusing_edges AS CHAR), ''), '') AS fusing_edges,
+		       IF(p.fused, COALESCE(CAST(p.fusing_zone AS CHAR), ''), '') AS fusing_zone,
 		       COALESCE(CAST(IF(p.fused AND p.fusing_mode = '`+string(entity.PieceFusingModeStrip)+`',
 		           COALESCE(p.fusing_width_mm, tc.required_seam_allowance_mm, ws.default_seam_allowance_mm),
 		           NULL) AS CHAR), '') AS fusing_width_mm,
@@ -482,8 +480,8 @@ func loadClothFormSources(ctx context.Context, rep dependency.Repository, slot e
 		       IF(p.fused, COALESCE(p.fusing_darts, '`+clothFormFusingDartsDefault+`'), '') AS fusing_darts,
 		       IF(p.fused, IF(COALESCE(p.fusing_grain, '`+clothFormFusingGrainAsPiece+`') = '`+clothFormFusingGrainAsPiece+`',
 		           p.grainline, p.fusing_grain), '') AS fusing_grain,
-		       COALESCE(CAST(p.fusing_base_size_id AS CHAR), '') AS fusing_base_size_id,
-		       COALESCE(fb.line_key, '') AS fusing_line
+		       IF(p.fused, COALESCE(CAST(p.fusing_base_size_id AS CHAR), ''), '') AS fusing_base_size_id,
+		       IF(p.fused, COALESCE(fb.line_key, ''), '') AS fusing_line
 		FROM tech_card_piece p
 		JOIN tech_card tc ON tc.id = p.tech_card_id
 		LEFT JOIN workshop_settings ws ON ws.id = 1
@@ -509,6 +507,7 @@ func loadClothFormSources(ctx context.Context, rep dependency.Repository, slot e
 				p.FusingInsetNet, p.FusingDarts, p.FusingGrain, p.FusingBaseSize, p.FusingLine},
 		})
 	}
+	answeredPieceFusing(src.Pieces, card)
 
 	// Strips through the one length function (CutStripLengthMm, with the stale-seam mark the card read
 	// sets): what is hashed is the panel the client drapes — its cut and sewn length on this size and
@@ -562,29 +561,13 @@ func loadClothFormSources(ctx context.Context, rep dependency.Repository, slot e
 	if err != nil {
 		return src, err
 	}
-	sheets, err := scopeSheetRefs(ctx, db, slot.TechCardId, lines)
-	if err != nil {
-		return src, err
-	}
-	blocks, err := scopeBlockRefs(ctx, db, slot.TechCardId, lines)
-	if err != nil {
-		return src, err
-	}
-	src.Sheets = entity.WithoutInterliningScopes(sheets, lines)
-	src.Blocks = entity.WithoutInterliningScopes(blocks, lines)
-	// The bytes of every sheet: a re-upload may keep the url and the version (0423 records the sha256).
-	shas, err := storeutil.QueryListNamed[struct {
-		LineKey string `db:"line_key"`
-		SHA256  string `db:"sha256"`
-	}](ctx, db, `SELECT line_key, COALESCE(sha256, '') AS sha256 FROM tech_card_size_pattern
-		WHERE tech_card_id = :card AND line_key IS NOT NULL`, args)
-	if err != nil {
-		return src, fmt.Errorf("load cloth form sheet hashes of tech card %d: %w", slot.TechCardId, err)
-	}
-	src.SheetSHA256 = make(map[string]string, len(shas))
-	for _, sh := range shas {
-		src.SheetSHA256[sh.LineKey] = sh.SHA256
-	}
+	// Sheets and block links as the answer holds them, bucketed by the rule the seams and areas use;
+	// with them the bytes of every sheet (a re-upload may keep the url and the version; 0423 records
+	// the sha256).
+	sheets, blocks, shas := answeredSheets(card)
+	src.Sheets = entity.WithoutInterliningScopes(sheetRefsByScope(sheets, lines), lines)
+	src.Blocks = entity.WithoutInterliningScopes(blockRefsByScope(blocks, lines), lines)
+	src.SheetSHA256 = shas
 
 	folds, err := storeutil.QueryListNamed[struct {
 		FoldKey      string `db:"fold_key"`
@@ -679,44 +662,48 @@ func loadClothFormSources(ctx context.Context, rep dependency.Repository, slot e
 	return src, nil
 }
 
-// keepAnsweredFusingWidths keeps the strip width of the pieces the answered (repaired) card fuses
-// with a strip: a piece whose dangling interlining the read dropped is not fused in the answer, though
-// its row still is. The token hashes the rows and the repair, so it is unchanged.
-func keepAnsweredFusingWidths(in *entity.ClothFormCardInput, card *entity.TechCard) {
-	if card == nil || len(in.FusingWidthMm) == 0 {
-		return
-	}
-	strip := make(map[string]bool, len(card.Pieces))
+// answeredPieceFusing gives a piece the answer does not fuse the fusing of an unfused row: the read
+// repair un-fuses a piece whose interlining dangles while its row still says fused. The digest query
+// reads every fusing column of an unfused row as "" (fused itself as "0"), so a piece the repair
+// un-fused and the same piece once a save has written it hash alike.
+func answeredPieceFusing(pieces []entity.ClothFormPieceSource, card *entity.TechCard) {
+	fused := make(map[string]bool, len(card.Pieces))
 	for _, p := range card.Pieces {
-		if p.Fused && p.FusingMode.Valid && p.FusingMode.String == string(entity.PieceFusingModeStrip) {
-			strip[p.LineKey] = true
-		}
+		fused[p.LineKey] = p.Fused
 	}
-	for k := range in.FusingWidthMm {
-		if !strip[k] {
-			delete(in.FusingWidthMm, k)
+	for i := range pieces {
+		p := &pieces[i]
+		if f, ok := fused[p.LineKey]; !ok || f || len(p.Fusing) == 0 || p.Fusing[0] != "1" {
+			continue
 		}
+		unfused := make([]string, len(p.Fusing))
+		unfused[0] = "0"
+		p.Fusing = unfused
 	}
 }
 
-// clothFormReadRepair repairs card in place exactly as every card read repairs its answer
-// (fusingops.DropDanglingFusingRefs, the first step of readTechCardForResponseWith; the handler's own
-// call then changes nothing) and returns "" when the answer is the stored card, else a hash of the
-// repaired card. The other sources are read from the rows, which still hold what the repair drops —
-// a dangling interlining reference takes the sheets and DXF aliases of its line and a piece's fusing
-// out of the answer — so without this a corrupt card would hash like a clean one whose answer is
-// different. The whole repaired card is hashed: any future step of the repair is covered, and a
-// repaired card converges on its next save anyway.
-func clothFormReadRepair(card *entity.TechCard) (string, error) {
-	if card == nil || !fusingops.DropDanglingFusingRefs(&card.TechCardInsert) {
-		return "", nil
+// answeredSheets returns the sheets and DXF block links of a card read's answer as the rows
+// scopeSheetRefs and scopeBlockRefs read (NULLs as ""), and the sha256 of every sheet by line_key.
+func answeredSheets(card *entity.TechCard) ([]patternSheetRow, []pieceBlockRow, map[string]string) {
+	sheets := make([]patternSheetRow, 0, len(card.Patterns))
+	shas := make(map[string]string, len(card.Patterns))
+	for _, p := range card.Patterns {
+		sheets = append(sheets, patternSheetRow{
+			LineKey: p.LineKey, URL: p.URL, Version: p.Version,
+			BomLineKey: p.BomLineKey.String, FabricPurpose: p.FabricPurpose.String,
+		})
+		if p.LineKey != "" {
+			shas[p.LineKey] = p.SHA256.String
+		}
 	}
-	b, err := json.Marshal(card.TechCardInsert)
-	if err != nil {
-		return "", fmt.Errorf("hash the repaired tech card %d: %w", card.Id, err)
+	blocks := make([]pieceBlockRow, 0, len(card.PieceDxfAliases))
+	for _, a := range card.PieceDxfAliases {
+		blocks = append(blocks, pieceBlockRow{
+			BomLineKey: a.BomLineKey, FabricPurpose: a.FabricPurpose,
+			BlockName: a.BlockName, PieceLineKey: a.PieceLineKey,
+		})
 	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:]), nil
+	return sheets, blocks, shas
 }
 
 // clothFormFusingInsetDefaultMm is the inset a fused piece with no inset of its own is cut with
