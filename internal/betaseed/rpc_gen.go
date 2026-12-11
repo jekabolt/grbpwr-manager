@@ -11,7 +11,7 @@ import (
 
 var _ = context.Background
 
-// ---- admin (505 rpc) ----
+// ---- admin (508 rpc) ----
 
 func (c *Client) AccrueCorporationTax(ctx context.Context, in *admin.AccrueCorporationTaxRequest) (*admin.AccrueCorporationTaxResponse, error) {
 	out := new(admin.AccrueCorporationTaxResponse)
@@ -1757,6 +1757,14 @@ func (c *Client) GetTechCard(ctx context.Context, in *admin.GetTechCardRequest) 
 	return out, nil
 }
 
+func (c *Client) GetTechCardClothForm(ctx context.Context, in *admin.GetTechCardClothFormRequest) (*admin.GetTechCardClothFormResponse, error) {
+	out := new(admin.GetTechCardClothFormResponse)
+	if err := c.call(ctx, "POST", "/api/admin/tech-card/{tech_card_id}/cloth-form:read", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *Client) GetTechCardConstructionAudit(ctx context.Context, in *admin.GetTechCardConstructionAuditRequest) (*admin.GetTechCardConstructionAuditResponse, error) {
 	out := new(admin.GetTechCardConstructionAuditResponse)
 	if err := c.call(ctx, "POST", "/api/admin/tech-card/construction/audit", in, out); err != nil {
@@ -3021,6 +3029,14 @@ func (c *Client) SaveTaskFileContent(ctx context.Context, in *admin.SaveTaskFile
 	return out, nil
 }
 
+func (c *Client) SaveTechCardClothForm(ctx context.Context, in *admin.SaveTechCardClothFormRequest) (*admin.SaveTechCardClothFormResponse, error) {
+	out := new(admin.SaveTechCardClothFormResponse)
+	if err := c.call(ctx, "PUT", "/api/admin/tech-card/{tech_card_id}/cloth-form", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *Client) SaveTechCardMarker(ctx context.Context, in *admin.SaveTechCardMarkerRequest) (*admin.SaveTechCardMarkerResponse, error) {
 	out := new(admin.SaveTechCardMarkerResponse)
 	if err := c.call(ctx, "POST", "/api/admin/tech-card/marker/save", in, out); err != nil {
@@ -3400,6 +3416,14 @@ func (c *Client) SetTechCardFindingSeen(ctx context.Context, in *admin.SetTechCa
 func (c *Client) SetTechCardMarkerNorm(ctx context.Context, in *admin.SetTechCardMarkerNormRequest) (*admin.SetTechCardMarkerNormResponse, error) {
 	out := new(admin.SetTechCardMarkerNormResponse)
 	if err := c.call(ctx, "POST", "/api/admin/tech-card/marker/{id}/norm", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) SetTechCardPieceCloth(ctx context.Context, in *admin.SetTechCardPieceClothRequest) (*admin.SetTechCardPieceClothResponse, error) {
+	out := new(admin.SetTechCardPieceClothResponse)
+	if err := c.call(ctx, "PUT", "/api/admin/tech-card/{tech_card_id}/piece-cloth", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil

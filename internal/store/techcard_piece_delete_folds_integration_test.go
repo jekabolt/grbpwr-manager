@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestTechCardPieceDeleteTakesItsFolds: the card save that deletes a piece deletes that piece's folds in
+// TestTechCardPieceDeleteTakesItsFolds: the card save that deletes a piece deletes that piece's folds and cloth row in
 // the same transaction (owner decision 11.11). A step of that same body may still name such a fold: the
 // link is skipped, not refused. Other pieces' folds and links stay; an unknown key is still refused.
 //
@@ -56,6 +56,10 @@ func TestTechCardPieceDeleteTakesItsFolds(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = T.DeleteTechCard(context.Background(), cardID) })
 	rig := opFoldRig{t: t, ctx: ctx, T: T, cardID: cardID}
+	_, err = T.SetTechCardPieceCloth(ctx, entity.TechCardPieceClothWrite{TechCardId: cardID, By: "ann",
+		Pieces: []entity.TechCardPieceClothInput{{PieceLineKey: pieceGone,
+			Layer: sql.NullInt32{Int32: 3, Valid: true}, Interlining: entity.TechCardPieceInterliningFirm}}})
+	require.NoError(t, err)
 
 	_, _, err = T.UpsertTechCardPieceFolds(ctx, entity.TechCardPieceFoldsWrite{TechCardId: cardID, By: "ann",
 		Folds: []entity.TechCardPieceFoldInput{
@@ -83,11 +87,20 @@ func TestTechCardPieceDeleteTakesItsFolds(t *testing.T) {
 		return out
 	}
 	require.Len(t, foldRows(), 3)
+	clothRows := func() int {
+		t.Helper()
+		var n int
+		require.NoError(t, testDB.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM tech_card_piece_cloth WHERE tech_card_id = ?`, cardID).Scan(&n))
+		return n
+	}
+	require.Equal(t, 1, clothRows())
 
 	// ── a save that keeps every piece drops no fold ──
 	card, links := rig.read()
 	require.NoError(t, rig.save(card, links))
 	require.Len(t, foldRows(), 3)
+	require.Equal(t, 1, clothRows())
 
 	// ── an unknown key on a step is still refused, and the refusal rolls the piece delete back ──
 	card, _ = rig.read()
@@ -102,6 +115,7 @@ func TestTechCardPieceDeleteTakesItsFolds(t *testing.T) {
 	require.ErrorAs(t, err, &ve)
 	require.Equal(t, string(entity.TechCardFoldLinkUnknown), ve.Reason)
 	require.Len(t, foldRows(), 3, "the refused save deleted nothing")
+	require.Equal(t, 1, clothRows(), "the refused save deleted no cloth row")
 
 	// ── the piece goes: its folds go with it, the step that still names them saves without them ──
 	card, _ = rig.read()
@@ -113,6 +127,7 @@ func TestTechCardPieceDeleteTakesItsFolds(t *testing.T) {
 	}
 	require.NoError(t, rig.save(edit, map[string][]string{"a": {foldKeep}, "b": {foldGone1, foldGone2}}))
 	require.Equal(t, map[string]string{foldKeep: pieceKeep}, foldRows())
+	require.Zero(t, clothRows(), "the deleted piece takes its cloth row")
 	card, links = rig.read()
 	require.Equal(t, []string{foldKeep}, links["a"])
 	require.Empty(t, links["b"])

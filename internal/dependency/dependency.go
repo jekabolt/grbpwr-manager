@@ -1290,6 +1290,10 @@ type (
 		// ReplaceTechCardPieceFolds deletes and upserts folds in one transaction, checks the final
 		// result once, and returns the full list plus written and actually-deleted row counts.
 		ReplaceTechCardPieceFolds(ctx context.Context, in entity.TechCardPieceFoldsReplace) ([]entity.TechCardPieceFold, int, int, error)
+		// PIECE CLOTH (0499). Set keyed-upserts layer/interlining overrides; an empty entry deletes
+		// its row. Both methods keep the rows outside lock_version and every card section digest.
+		GetTechCardPieceCloth(ctx context.Context, techCardID int) ([]entity.TechCardPieceCloth, error)
+		SetTechCardPieceCloth(ctx context.Context, in entity.TechCardPieceClothWrite) ([]entity.TechCardPieceCloth, error)
 		// AddTechCardSeamDecisions appends what the technologist did with seam guesses
 		// (tech_card_seam_decision): one immutable row each, in one statement. Never touches
 		// tech_card_seam, never bumps lock_version, works on a released card. `in` must already have

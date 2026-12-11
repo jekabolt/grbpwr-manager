@@ -1013,6 +1013,12 @@ func marshalTechCardPbSnapshot(pb *pb_common.TechCard) (string, error) {
 			return "", err
 		}
 	}
+	if len(snapshot.GetPieceCloth()) == 0 {
+		// Piece-cloth restore is a full list too: [] means clear, absence means an older snapshot.
+		if blob, err = withEmptySnapshotList(blob, snapshotPieceClothField); err != nil {
+			return "", err
+		}
+	}
 	// Topstitch lines are nested in full-replaced operations. Name every empty child list so a
 	// restore can distinguish "this operation had none" from a snapshot written before the field.
 	if blob, err = withSnapshotTopstitchLists(blob); err != nil {
@@ -1026,6 +1032,9 @@ const snapshotSeamsField = "seams"
 
 // snapshotCutStripsField is TechCard.cut_strips' JSON name, as protojson writes it.
 const snapshotCutStripsField = "cutStrips"
+
+// snapshotPieceClothField is TechCard.piece_cloth's JSON name.
+const snapshotPieceClothField = "pieceCloth"
 
 // snapshotTopstitchLinesField is TechCardOperation.topstitch_lines' JSON name.
 const snapshotTopstitchLinesField = "topstitchLines"

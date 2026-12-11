@@ -311,6 +311,9 @@ type ClothFormPieceSource struct {
 	Ungraded bool
 	// Grainline: the fabric direction the piece is cut on (the cloth is not the same both ways).
 	Grainline string
+	// Cloth is the piece-cloth override flattened by the store in order: layer, interlining. An
+	// absent layer is "", distinct from explicit layer 0, following every nullable source here.
+	Cloth []string
 	// Fusing is the piece's interlining flattened to text by the store, in a fixed order (fused, mode,
 	// edges, zone, width, inset, inset_net, darts, grain, base size, the interlining BOM line's key):
 	// a fused area is stiffer and drapes differently. Every value is the RESOLVED one — the mode with
@@ -484,7 +487,7 @@ func (s ClothFormSources) Digest() ClothFormDigest {
 		key := normKey(p.LineKey)
 		pieces = append(pieces, []any{key, p.PiecesPerGarment, p.Mirrored, strings.TrimSpace(p.CutSymmetry)})
 		grading = append(grading, []any{key, p.Ungraded})
-		pieceFabric = append(pieceFabric, []any{key, strings.TrimSpace(p.Grainline), p.Fusing})
+		pieceFabric = append(pieceFabric, []any{key, strings.TrimSpace(p.Grainline), p.Fusing, p.Cloth})
 	}
 	strips := make([][]any, 0, len(s.Strips))
 	stripLength := make([][]any, 0, len(s.Strips))

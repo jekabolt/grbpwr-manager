@@ -465,6 +465,8 @@ func loadClothFormSources(ctx context.Context, rep dependency.Repository, slot e
 		FusingGrain      string `db:"fusing_grain"`
 		FusingBaseSize   string `db:"fusing_base_size_id"`
 		FusingLine       string `db:"fusing_line"`
+		ClothLayer       string `db:"cloth_layer"`
+		ClothInterlining string `db:"cloth_interlining"`
 	}](ctx, db, `
 		SELECT p.line_key, p.pieces_per_garment, p.mirrored, COALESCE(p.cut_symmetry, '') AS cut_symmetry,
 		       p.ungraded, p.grainline, CAST(p.fused AS CHAR) AS fused,
@@ -481,11 +483,15 @@ func loadClothFormSources(ctx context.Context, rep dependency.Repository, slot e
 		       IF(p.fused, IF(COALESCE(p.fusing_grain, '`+clothFormFusingGrainAsPiece+`') = '`+clothFormFusingGrainAsPiece+`',
 		           p.grainline, p.fusing_grain), '') AS fusing_grain,
 		       IF(p.fused, COALESCE(CAST(p.fusing_base_size_id AS CHAR), ''), '') AS fusing_base_size_id,
-		       IF(p.fused, COALESCE(fb.line_key, ''), '') AS fusing_line
+		       IF(p.fused, COALESCE(fb.line_key, ''), '') AS fusing_line,
+		       COALESCE(CAST(pc.layer AS CHAR), '') AS cloth_layer,
+		       COALESCE(pc.interlining, '') AS cloth_interlining
 		FROM tech_card_piece p
 		JOIN tech_card tc ON tc.id = p.tech_card_id
 		LEFT JOIN workshop_settings ws ON ws.id = 1
 		LEFT JOIN tech_card_bom_item fb ON fb.id = p.fusing_bom_item_id
+		LEFT JOIN tech_card_piece_cloth pc
+		  ON pc.tech_card_id = p.tech_card_id AND pc.piece_line_key = p.line_key
 		WHERE p.tech_card_id = :card AND p.line_key IS NOT NULL`, args)
 	if err != nil {
 		return src, fmt.Errorf("load cloth form pieces of tech card %d: %w", slot.TechCardId, err)
@@ -503,6 +509,7 @@ func loadClothFormSources(ctx context.Context, rep dependency.Repository, slot e
 		src.Pieces = append(src.Pieces, entity.ClothFormPieceSource{
 			LineKey: p.LineKey, PiecesPerGarment: p.PiecesPerGarment, Mirrored: p.Mirrored,
 			CutSymmetry: p.CutSymmetry, Ungraded: p.Ungraded, Grainline: p.Grainline,
+			Cloth: []string{p.ClothLayer, p.ClothInterlining},
 			Fusing: []string{p.Fused, p.FusingMode, p.FusingEdges, p.FusingZone, p.FusingWidth, p.FusingInset,
 				p.FusingInsetNet, p.FusingDarts, p.FusingGrain, p.FusingBaseSize, p.FusingLine},
 		})
@@ -581,9 +588,13 @@ func loadClothFormSources(ctx context.Context, rep dependency.Repository, slot e
 		OffsetMM     string `db:"offset_mm"`
 		ContourSig   string `db:"contour_sig"`
 		SizeKey      string `db:"size_key"`
+		AngleDeg     string `db:"angle_deg"`
+		Strength     string `db:"strength"`
 	}](ctx, db, `
 		SELECT fold_key, piece_line_key, CAST(seq AS CHAR) AS seq, kind, line_uv, flip_at, edge_hint,
-		       edge_samples, CAST(offset_mm AS CHAR) AS offset_mm, contour_sig, CAST(size_key AS CHAR) AS size_key
+		       edge_samples, CAST(offset_mm AS CHAR) AS offset_mm, contour_sig, CAST(size_key AS CHAR) AS size_key,
+		       COALESCE(CAST(angle_deg AS CHAR), '') AS angle_deg,
+		       COALESCE(CAST(strength AS CHAR), '') AS strength
 		FROM tech_card_piece_fold
 		WHERE tech_card_id = :card AND (size_id IS NULL OR size_id = :size)`, args)
 	if err != nil {
@@ -593,7 +604,7 @@ func loadClothFormSources(ctx context.Context, rep dependency.Repository, slot e
 		src.Folds = append(src.Folds, entity.ClothFormFoldSource{
 			FoldKey: f.FoldKey + "/" + f.SizeKey,
 			Body: []string{f.PieceLineKey, f.Seq, f.Kind, string(f.LineUV), string(f.FlipAt), f.EdgeHint,
-				string(f.EdgeSamples), f.OffsetMM, f.ContourSig},
+				string(f.EdgeSamples), f.OffsetMM, f.ContourSig, f.AngleDeg, f.Strength},
 		})
 	}
 

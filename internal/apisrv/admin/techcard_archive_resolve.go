@@ -189,7 +189,9 @@ type resolvedTechCardImport struct {
 	// FoldPlan's keys and to the rule of fold steps.
 	FoldPlan  []entity.TechCardPieceFoldInput
 	FoldStale map[string]bool
-	LabelPlan []tcimpLabelLink
+	// PieceClothPlan is card.json pieceCloth, validated and limited to pieces that will land.
+	PieceClothPlan []entity.TechCardPieceClothInput
+	LabelPlan      []tcimpLabelLink
 	// GarmentLabelBomKeys / PackagingItemBomKeys (labels rework, 0386): position in
 	// Insert.GarmentLabels / Insert.PackagingItems → the BOM line key their source bom_item_id named.
 	// Stamped onto the entity (BomLineKey) right after conversion; the store resolves the key against
@@ -484,6 +486,7 @@ func (s *Server) resolveTechCardImport(ctx context.Context, a *techcardarchive.A
 		return nil, err
 	}
 	r.resolveFolds()
+	r.resolvePieceCloth()
 	if err := r.resolveMarkers(); err != nil {
 		return nil, err
 	}

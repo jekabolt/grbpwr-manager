@@ -1121,6 +1121,7 @@ func (s *Server) tcciWrite(ctx context.Context, c tcciCommit) (*pb_admin.CommitT
 			// The piece folds (card.json pieceFolds) and the keys the source read as stale.
 			Folds:      c.res.FoldPlan,
 			FoldsStale: c.res.FoldStale,
+			PieceCloth: c.res.PieceClothPlan,
 			Markers:    c.markers,
 			PieceAreas: c.res.PieceAreaPlan,
 			Labels:     tcciLabelLinks(c.res.LabelPlan),

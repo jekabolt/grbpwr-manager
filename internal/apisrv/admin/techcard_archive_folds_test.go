@@ -7,6 +7,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/techcardarchive"
 	pb_common "github.com/jekabolt/grbpwr-manager/proto/gen/common"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -20,8 +21,9 @@ const (
 func archFold(key, piece string, seq int32) *pb_common.TechCardPieceFold {
 	return &pb_common.TechCardPieceFold{
 		FoldKey: key, PieceLineKey: piece, Seq: seq,
-		Kind:   pb_common.TechCardPieceFoldKind_TECH_CARD_PIECE_FOLD_KIND_INWARD,
-		Source: pb_common.TechCardPieceFoldSource_TECH_CARD_PIECE_FOLD_SOURCE_OWNER,
+		Kind:     pb_common.TechCardPieceFoldKind_TECH_CARD_PIECE_FOLD_KIND_INWARD,
+		Source:   pb_common.TechCardPieceFoldSource_TECH_CARD_PIECE_FOLD_SOURCE_OWNER,
+		AngleDeg: proto.Float64(27.5), Strength: proto.Float64(4.25),
 		Line:   []*pb_common.TechCardSeamSample{{U: 0, V: 0.5}, {U: 1, V: 0.5}},
 		FlipAt: &pb_common.TechCardSeamSample{U: 0.5, V: 0.9},
 	}
@@ -79,6 +81,10 @@ func TestResolveFoldsOnAFoldlessCardSaysNothing(t *testing.T) {
 func TestResolveFoldsOfAnOldArchiveLandWithNoStep(t *testing.T) {
 	r := archFoldResolve([]*pb_common.TechCardPieceFold{archFold(archFoldA, archFlap, 1), archFold(archFoldB, archCuff, 1)}, nil, nil)
 	require.Len(t, r.out.FoldPlan, 2)
+	require.True(t, r.out.FoldPlan[0].AngleDeg.Valid)
+	require.Equal(t, 27.5, r.out.FoldPlan[0].AngleDeg.Float64)
+	require.True(t, r.out.FoldPlan[0].Strength.Valid)
+	require.Equal(t, 4.25, r.out.FoldPlan[0].Strength.Float64)
 	require.Empty(t, r.out.Holes)
 	require.Equal(t, [][]string{nil, nil}, archFoldKeys(r))
 	require.Equal(t, 2, r.out.Counters[techcardarchive.EntityFold].Imported)

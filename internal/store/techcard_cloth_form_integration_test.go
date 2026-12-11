@@ -85,6 +85,21 @@ func TestTechCardClothFormRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	_, err = testDB.ExecContext(ctx, "INSERT INTO tech_card_cut_strip_size (strip_id, size_id, manual_cut_mm) VALUES (?, ?, 600)", stripID, fx.sizeA)
 	require.NoError(t, err)
+	// Inputs owned by the new dedicated rows: both start with their nullable value unset so the
+	// staleness checks below prove explicit defaults hash differently from NULL.
+	const clothFoldKey = "01JCF0D0000000000000000001"
+	_, _, err = T.UpsertTechCardPieceFolds(ctx, entity.TechCardPieceFoldsWrite{TechCardId: fx.cardID, By: "ann",
+		Folds: []entity.TechCardPieceFoldInput{{
+			FoldKey: clothFoldKey, PieceLineKey: rtPieceBack, Seq: 1,
+			Kind: entity.TechCardPieceFoldInward, Source: entity.TechCardPieceFoldSourceOwner,
+			Line:   []entity.TechCardSeamSample{{U: 0, V: .2}, {U: 1, V: .2}},
+			FlipAt: entity.TechCardSeamSample{U: .5, V: .1},
+		}}})
+	require.NoError(t, err)
+	_, err = T.SetTechCardPieceCloth(ctx, entity.TechCardPieceClothWrite{TechCardId: fx.cardID, By: "ann",
+		Pieces: []entity.TechCardPieceClothInput{{PieceLineKey: rtPieceBack,
+			Interlining: entity.TechCardPieceInterliningMedium}}})
+	require.NoError(t, err)
 
 	slot := entity.ClothFormSlot{TechCardId: fx.cardID, SizeId: fx.sizeA}
 	b1 := entity.ClothFormBuild{SolverVersion: "rt-solver-1", Mesher: "m1", FabricByPanel: map[string]string{"BP": "melton"}}
@@ -354,6 +369,12 @@ func TestTechCardClothFormRoundTrip(t *testing.T) {
 		require.Equal(t, before, tok(slot), what+": the undo restores the token")
 		require.Equal(t, entity.ClothFormStateFresh, read(slot, b1).State, what+": the undo is fresh again")
 	}
+	expectStale("an explicit fold angle default after NULL", entity.ClothFormPartFolds,
+		exec("UPDATE tech_card_piece_fold SET angle_deg = 0 WHERE tech_card_id = ? AND fold_key = ?", fx.cardID, clothFoldKey),
+		exec("UPDATE tech_card_piece_fold SET angle_deg = NULL WHERE tech_card_id = ? AND fold_key = ?", fx.cardID, clothFoldKey))
+	expectStale("an explicit piece layer zero after NULL", entity.ClothFormPartFabric,
+		exec("UPDATE tech_card_piece_cloth SET layer = 0 WHERE tech_card_id = ? AND piece_line_key = ?", fx.cardID, rtPieceBack),
+		exec("UPDATE tech_card_piece_cloth SET layer = NULL WHERE tech_card_id = ? AND piece_line_key = ?", fx.cardID, rtPieceBack))
 	var sheetSHA sql.NullString
 	require.NoError(t, testDB.QueryRowContext(ctx,
 		"SELECT sha256 FROM tech_card_size_pattern WHERE tech_card_id = ? AND line_key = ?", fx.cardID, rtSheetGraded).Scan(&sheetSHA))

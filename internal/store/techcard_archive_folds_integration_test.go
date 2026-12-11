@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"os"
 	"strconv"
@@ -29,9 +30,11 @@ func foldArchRows() []entity.TechCardPieceFoldInput {
 		return entity.TechCardPieceFoldInput{
 			FoldKey: key, PieceLineKey: piece, Seq: seq,
 			Kind: entity.TechCardPieceFoldInward, Source: entity.TechCardPieceFoldSourceOwner,
-			Line:   []entity.TechCardSeamSample{{U: 0, V: 0.1}, {U: 1, V: 0.1}},
-			FlipAt: entity.TechCardSeamSample{U: 0.5, V: 0.05},
-			Note:   "fold " + key[len(key)-1:],
+			AngleDeg: sql.NullFloat64{Float64: 24.5, Valid: true},
+			Strength: sql.NullFloat64{Float64: 5.25, Valid: true},
+			Line:     []entity.TechCardSeamSample{{U: 0, V: 0.1}, {U: 1, V: 0.1}},
+			FlipAt:   entity.TechCardSeamSample{U: 0.5, V: 0.05},
+			Note:     "fold " + key[len(key)-1:],
 		}
 	}
 	return []entity.TechCardPieceFoldInput{
@@ -141,6 +144,12 @@ func TestTechCardArchiveCarriesFolds(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, 3, written)
+	_, err = T.SetTechCardPieceCloth(ctx, entity.TechCardPieceClothWrite{TechCardId: fx.cardID, By: rtActor,
+		Pieces: []entity.TechCardPieceClothInput{
+			{PieceLineKey: rtPieceFront, Layer: sql.NullInt32{Int32: 0, Valid: true}, Interlining: entity.TechCardPieceInterliningSoft},
+			{PieceLineKey: rtPieceBack, Interlining: entity.TechCardPieceInterliningMedium},
+		}})
+	require.NoError(t, err)
 	// The piece's sources moved under the back fold: its stored fingerprint no longer matches.
 	_, err = testDB.ExecContext(ctx,
 		"UPDATE tech_card_piece_fold SET source_fingerprint = 'moved' WHERE tech_card_id = ? AND fold_key = ?",
@@ -161,6 +170,7 @@ func TestTechCardArchiveCarriesFolds(t *testing.T) {
 	src, err := T.GetTechCardById(ctx, fx.cardID)
 	require.NoError(t, err)
 	require.Len(t, src.PieceFolds, 3)
+	require.Len(t, src.PieceCloth, 2)
 	wantLinks := map[string][]string{
 		foldArchNoteA: {foldArchFirst},
 		foldArchNoteB: {foldArchSecond, foldArchBack},
@@ -176,6 +186,12 @@ func TestTechCardArchiveCarriesFolds(t *testing.T) {
 	cardJSON, err := arch.CardJSON()
 	require.NoError(t, err)
 	require.Len(t, cardJSON.GetPieceFolds(), 3)
+	require.Len(t, cardJSON.GetPieceCloth(), 2)
+	for _, row := range cardJSON.GetPieceCloth() {
+		if row.GetPieceLineKey() == rtPieceFront {
+			require.NotNil(t, row.Layer, "explicit layer zero keeps presence in card.json")
+		}
+	}
 	jsonLinks := 0
 	for _, op := range cardJSON.GetTechCard().GetOperations() {
 		jsonLinks += len(op.GetFoldKeys())
@@ -187,6 +203,15 @@ func TestTechCardArchiveCarriesFolds(t *testing.T) {
 	got, err := T.GetTechCardById(ctx, newID)
 	require.NoError(t, err)
 	require.Len(t, got.PieceFolds, 3)
+	require.Len(t, got.PieceCloth, 2)
+	clothByPiece := map[string]entity.TechCardPieceCloth{}
+	for _, row := range got.PieceCloth {
+		clothByPiece[row.PieceLineKey] = row
+	}
+	require.Equal(t, sql.NullInt32{Int32: 0, Valid: true}, clothByPiece[rtPieceFront].Layer)
+	require.Equal(t, entity.TechCardPieceInterliningSoft, clothByPiece[rtPieceFront].Interlining)
+	require.False(t, clothByPiece[rtPieceBack].Layer.Valid)
+	require.Equal(t, entity.TechCardPieceInterliningMedium, clothByPiece[rtPieceBack].Interlining)
 	byKey := map[string]entity.TechCardPieceFold{}
 	for _, f := range got.PieceFolds {
 		byKey[f.FoldKey] = f
@@ -199,6 +224,8 @@ func TestTechCardArchiveCarriesFolds(t *testing.T) {
 		require.Equal(t, want.Seq, g.Seq)
 		require.Equal(t, want.Kind, g.Kind)
 		require.Equal(t, want.Source, g.Source)
+		require.Equal(t, want.AngleDeg, g.AngleDeg)
+		require.Equal(t, want.Strength, g.Strength)
 		require.Equal(t, want.Note, g.Note)
 		foldRTSamePoints(t, want.Line, g.Line)
 		require.Equal(t, rtImporter, g.CreatedBy, "the importer writes the folds")

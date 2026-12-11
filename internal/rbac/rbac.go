@@ -487,6 +487,7 @@ var methodRequirements = map[string]Requirement{
 	"UpsertTechCardPieceFolds":  wr(SectionTechCards),
 	"DeleteTechCardPieceFolds":  wr(SectionTechCards),
 	"ReplaceTechCardPieceFolds": wr(SectionTechCards),
+	"SetTechCardPieceCloth":     wr(SectionTechCards),
 	// 3D-форма вещи (tech_card_cloth_form): кэш, посчитанный в браузере по выкройкам карточки.
 	// Читать — право чтения карточки; сохранять — то же право, что у швов.
 	"GetTechCardClothForm":  rd(SectionTechCards),

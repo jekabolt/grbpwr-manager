@@ -15,7 +15,7 @@ func cfSources() ClothFormSources {
 			{LineKey: "01FRONT", PiecesPerGarment: 2, CutSymmetry: "mirrored", Grainline: "lengthwise",
 				Fusing: []string{"1", "strip", `[{"edge":"top"}]`, "", "20.0", "", "", "", "", "", "BOMFUSE"}},
 			{LineKey: "01BACK", PiecesPerGarment: 1, CutSymmetry: "fold", Grainline: "lengthwise",
-				Fusing: []string{"0", "", "", "", "", "", "", "", "", "", ""}},
+				Fusing: []string{"0", "", "", "", "", "", "", "", "", "", ""}, Cloth: []string{"", "medium"}},
 		},
 		Strips: []ClothFormStripSource{
 			{LineKey: "01BIND", Qty: 1, SeamKey: "S1", Length: []string{"580", "570.00", "30.00"}, FabricLine: "BOM1"},
@@ -85,6 +85,7 @@ func TestClothFormDigestEachEditMovesItsPart(t *testing.T) {
 		// Finding 1: the columns that change the shape but were not in the digest.
 		{"piece made ungraded", func(s *ClothFormSources) { s.Pieces[0].Ungraded = true }, []ClothFormPart{ClothFormPartPattern}},
 		{"grainline turned", func(s *ClothFormSources) { s.Pieces[0].Grainline = "bias" }, []ClothFormPart{ClothFormPartFabric}},
+		{"piece layer explicitly zero after NULL", func(s *ClothFormSources) { s.Pieces[1].Cloth[0] = "0" }, []ClothFormPart{ClothFormPartFabric}},
 		{"fusing width changed", func(s *ClothFormSources) { s.Pieces[0].Fusing[4] = "25.0" }, []ClothFormPart{ClothFormPartFabric}},
 		{"piece fused", func(s *ClothFormSources) { s.Pieces[1].Fusing[0] = "1" }, []ClothFormPart{ClothFormPartFabric}},
 		{"strip widened", func(s *ClothFormSources) { s.Strips[0].Length[2] = "35.00" }, []ClothFormPart{ClothFormPartPattern}},
@@ -97,6 +98,7 @@ func TestClothFormDigestEachEditMovesItsPart(t *testing.T) {
 		// Finding 2: the same url and version, other bytes.
 		{"sheet bytes replaced in place", func(s *ClothFormSources) { s.SheetSHA256["SH1"] = strings.Repeat("3", 64) }, []ClothFormPart{ClothFormPartPattern}},
 		{"fold edited", func(s *ClothFormSources) { s.Folds[0].Body[3] = `[0,0,0,2]` }, []ClothFormPart{ClothFormPartFolds}},
+		{"fold angle explicitly zero after NULL", func(s *ClothFormSources) { s.Folds[0].Body = append(s.Folds[0].Body, "0.0") }, []ClothFormPart{ClothFormPartFolds}},
 		{"fabric swapped", func(s *ClothFormSources) { s.Fabric[0].MaterialId = 8 }, []ClothFormPart{ClothFormPartFabric}},
 		{"line weight typed on the card", func(s *ClothFormSources) { s.Fabric[0].Physics[0] = "300.00" }, []ClothFormPart{ClothFormPartFabric}},
 		{"catalogue fabric heavier", func(s *ClothFormSources) { s.Fabric[0].Physics[2] = "340.00" }, []ClothFormPart{ClothFormPartFabric}},

@@ -1,6 +1,7 @@
 package entity
 
 import (
+	"database/sql"
 	"math"
 	"strings"
 	"testing"
@@ -26,12 +27,23 @@ func foldTestWrite() TechCardPieceFoldsWrite {
 
 func TestValidateTechCardPieceFoldsWriteAcceptsAndNormalises(t *testing.T) {
 	in := foldTestWrite()
+	in.Folds[0].AngleDeg = sql.NullFloat64{Float64: 42.24, Valid: true}
+	in.Folds[0].Strength = sql.NullFloat64{Float64: 7.126, Valid: true}
 	require.NoError(t, ValidateTechCardPieceFoldsWrite(&in))
 	f := in.Folds[0]
 	require.Equal(t, seamTestKey, f.FoldKey)
 	require.Equal(t, "PIECE-PLACKET", f.PieceLineKey)
 	require.Equal(t, 20.0, f.OffsetMm, "rounded to the column's two decimals")
 	require.True(t, f.HasEdge())
+	require.Equal(t, 42.2, f.AngleDeg.Float64, "rounded to DECIMAL(4,1)")
+	require.Equal(t, 7.13, f.Strength.Float64, "rounded to DECIMAL(5,2)")
+}
+
+func TestValidateTechCardPieceFoldsWriteKeepsAngleAndStrengthNull(t *testing.T) {
+	in := foldTestWrite()
+	require.NoError(t, ValidateTechCardPieceFoldsWrite(&in))
+	require.False(t, in.Folds[0].AngleDeg.Valid)
+	require.False(t, in.Folds[0].Strength.Valid)
 }
 
 func TestValidateTechCardPieceFoldsWriteAcceptsALineWithoutLocator(t *testing.T) {
@@ -79,6 +91,16 @@ func TestValidateTechCardPieceFoldsWriteRefusals(t *testing.T) {
 		}, "folds[1].seq"},
 		{"kind", func(w *TechCardPieceFoldsWrite) { w.Folds[0].Kind = "" }, "folds[0].kind"},
 		{"source", func(w *TechCardPieceFoldsWrite) { w.Folds[0].Source = "ai" }, "folds[0].source"},
+		{"angle below zero", func(w *TechCardPieceFoldsWrite) { w.Folds[0].AngleDeg = sql.NullFloat64{Float64: -0.1, Valid: true} }, "folds[0].angle_deg"},
+		{"angle above flat", func(w *TechCardPieceFoldsWrite) { w.Folds[0].AngleDeg = sql.NullFloat64{Float64: 180.1, Valid: true} }, "folds[0].angle_deg"},
+		{"angle NaN", func(w *TechCardPieceFoldsWrite) {
+			w.Folds[0].AngleDeg = sql.NullFloat64{Float64: math.NaN(), Valid: true}
+		}, "folds[0].angle_deg"},
+		{"strength below fabric", func(w *TechCardPieceFoldsWrite) { w.Folds[0].Strength = sql.NullFloat64{Float64: .99, Valid: true} }, "folds[0].strength"},
+		{"strength above max", func(w *TechCardPieceFoldsWrite) { w.Folds[0].Strength = sql.NullFloat64{Float64: 100.01, Valid: true} }, "folds[0].strength"},
+		{"strength Inf", func(w *TechCardPieceFoldsWrite) {
+			w.Folds[0].Strength = sql.NullFloat64{Float64: math.Inf(1), Valid: true}
+		}, "folds[0].strength"},
 		{"one point", func(w *TechCardPieceFoldsWrite) { w.Folds[0].Line = w.Folds[0].Line[:1] }, "folds[0].line"},
 		{"point out of frame", func(w *TechCardPieceFoldsWrite) { w.Folds[0].Line[1].V = 1.2 }, "folds[0].line[1]"},
 		{"point NaN", func(w *TechCardPieceFoldsWrite) { w.Folds[0].Line[0].U = math.NaN() }, "folds[0].line[0]"},

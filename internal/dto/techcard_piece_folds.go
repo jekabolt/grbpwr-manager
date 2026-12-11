@@ -1,10 +1,12 @@
 package dto
 
 import (
+	"database/sql"
 	"fmt"
 
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	pb_common "github.com/jekabolt/grbpwr-manager/proto/gen/common"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -102,6 +104,8 @@ func techCardPieceFoldsWriteFromPb(techCardID int, folds []*pb_common.TechCardPi
 			Seq:          int(f.GetSeq()),
 			Kind:         kind,
 			Source:       src,
+			AngleDeg:     optionalFoldFloat(f.AngleDeg),
+			Strength:     optionalFoldFloat(f.Strength),
 			Line:         pieceFoldSamplesFromPb(f.GetLine()),
 			FlipAt:       flip,
 			EdgeHint:     f.GetEdgeHint(),
@@ -118,6 +122,13 @@ func techCardPieceFoldsWriteFromPb(techCardID int, folds []*pb_common.TechCardPi
 		}
 	}
 	return in, nil
+}
+
+func optionalFoldFloat(v *float64) sql.NullFloat64 {
+	if v == nil {
+		return sql.NullFloat64{}
+	}
+	return sql.NullFloat64{Float64: *v, Valid: true}
 }
 
 func pieceFoldSamplesFromPb(in []*pb_common.TechCardSeamSample) []entity.TechCardSeamSample {
@@ -151,7 +162,7 @@ func TechCardPieceFoldsToPb(folds []entity.TechCardPieceFold) []*pb_common.TechC
 	}
 	out := make([]*pb_common.TechCardPieceFold, 0, len(folds))
 	for _, f := range folds {
-		out = append(out, &pb_common.TechCardPieceFold{
+		row := &pb_common.TechCardPieceFold{
 			FoldKey:      f.FoldKey,
 			PieceLineKey: f.PieceLineKey,
 			Seq:          int32(f.Seq),
@@ -170,7 +181,14 @@ func TechCardPieceFoldsToPb(folds []entity.TechCardPieceFold) []*pb_common.TechC
 			CreatedAt:    timestamppb.New(f.CreatedAt),
 			UpdatedBy:    f.UpdatedBy,
 			UpdatedAt:    timestamppb.New(f.UpdatedAt),
-		})
+		}
+		if f.AngleDeg.Valid {
+			row.AngleDeg = proto.Float64(f.AngleDeg.Float64)
+		}
+		if f.Strength.Valid {
+			row.Strength = proto.Float64(f.Strength.Float64)
+		}
+		out = append(out, row)
 	}
 	return out
 }

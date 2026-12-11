@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 const foldHandlerKey = "01JABCDEFGHJKMNPQRSTVWXYZ0"
@@ -27,6 +29,8 @@ func foldHandlerReq() *pb_admin.UpsertTechCardPieceFoldsRequest {
 		Seq:          1,
 		Kind:         pb_common.TechCardPieceFoldKind_TECH_CARD_PIECE_FOLD_KIND_INWARD,
 		Source:       pb_common.TechCardPieceFoldSource_TECH_CARD_PIECE_FOLD_SOURCE_ACCEPTED_HINT,
+		AngleDeg:     proto.Float64(42.5),
+		Strength:     proto.Float64(7.25),
 		Line:         []*pb_common.TechCardSeamSample{{U: 0.5, V: 0}, {U: 0.5, V: 1}},
 		FlipAt:       &pb_common.TechCardSeamSample{U: 0.75, V: 0.5},
 		EdgeSamples: []*pb_common.TechCardSeamSample{
@@ -46,10 +50,13 @@ func TestUpsertTechCardPieceFoldsPassesTheFoldAndEchoesTheList(t *testing.T) {
 		return in.TechCardId == 7 && in.By == "ann" && len(in.Folds) == 1 &&
 			f.FoldKey == foldHandlerKey && f.Seq == 1 && f.Kind == entity.TechCardPieceFoldInward &&
 			f.Source == entity.TechCardPieceFoldSourceAcceptedHint && f.OffsetMm == 20 &&
+			f.AngleDeg == (sql.NullFloat64{Float64: 42.5, Valid: true}) &&
+			f.Strength == (sql.NullFloat64{Float64: 7.25, Valid: true}) &&
 			len(f.Line) == 2 && len(f.EdgeSamples) == 5 && f.FlipAt.U == 0.75
 	})).Return([]entity.TechCardPieceFold{
 		{TechCardPieceFoldInput: entity.TechCardPieceFoldInput{FoldKey: foldHandlerKey, Seq: 1,
 			Kind: entity.TechCardPieceFoldInward, Source: entity.TechCardPieceFoldSourceAcceptedHint,
+			AngleDeg: sql.NullFloat64{Float64: 42.5, Valid: true}, Strength: sql.NullFloat64{Float64: 7.25, Valid: true},
 			Line: []entity.TechCardSeamSample{{U: 0.5, V: 0}, {U: 0.5, V: 1}}, FlipAt: entity.TechCardSeamSample{U: 0.75, V: 0.5}}, Stale: true},
 		{TechCardPieceFoldInput: entity.TechCardPieceFoldInput{FoldKey: "01JABCDEFGHJKMNPQRSTVWXYZ1", Seq: 2,
 			Kind: "sideways", Source: entity.TechCardPieceFoldSourceOwner}},
@@ -64,6 +71,10 @@ func TestUpsertTechCardPieceFoldsPassesTheFoldAndEchoesTheList(t *testing.T) {
 	require.Equal(t, pb_common.TechCardPieceFoldKind_TECH_CARD_PIECE_FOLD_KIND_INWARD, resp.GetFolds()[0].GetKind())
 	require.Len(t, resp.GetFolds()[0].GetLine(), 2)
 	require.EqualValues(t, 0.75, resp.GetFolds()[0].GetFlipAt().GetU())
+	require.NotNil(t, resp.GetFolds()[0].AngleDeg)
+	require.Equal(t, 42.5, resp.GetFolds()[0].GetAngleDeg())
+	require.NotNil(t, resp.GetFolds()[0].Strength)
+	require.Equal(t, 7.25, resp.GetFolds()[0].GetStrength())
 	require.Equal(t, pb_common.TechCardPieceFoldKind_TECH_CARD_PIECE_FOLD_KIND_UNKNOWN, resp.GetFolds()[1].GetKind(),
 		"an unknown stored kind reads UNKNOWN instead of failing the read")
 }

@@ -117,6 +117,10 @@ func (s *Server) RestoreTechCardSnapshot(ctx context.Context, req *pb_admin.Rest
 	carryStoredTopstitchLines := !frozen.GetTechCard().GetTopstitchLinesAware() &&
 		sameOperationsIgnoringTopstitch(frozen.GetTechCard(), current)
 	foldsBack := restorePieceFoldsFromSnapshot(ctx, id, frozen, authsrv.GetAdminUsername(ctx))
+	pieceClothBack, err := restorePieceClothFromSnapshot(snap.Snapshot, id, frozen, authsrv.GetAdminUsername(ctx))
+	if err != nil {
+		return nil, err
+	}
 	in, err := restoreTechCardPayload(frozen.GetTechCard(), stored, current, foldsBack)
 	if err != nil {
 		return nil, err
@@ -148,6 +152,7 @@ func (s *Server) RestoreTechCardSnapshot(ctx context.Context, req *pb_admin.Rest
 	tc.SnapshotPinned = true
 	tc.RestoreFolds = true
 	tc.RestorePieceFolds = foldsBack
+	tc.RestorePieceCloth = pieceClothBack
 	if tc.RestoreSeams, err = restoreSeamsFromSnapshot(id, snap.Snapshot, frozen, authsrv.GetAdminUsername(ctx)); err != nil {
 		return nil, err
 	}
@@ -251,6 +256,24 @@ func restorePieceFoldsFromSnapshot(ctx context.Context, techCardID int, frozen *
 		return nil
 	}
 	return out
+}
+
+// restorePieceClothFromSnapshot distinguishes an old snapshot (no key: keep today's rows) from a
+// new snapshot's explicit list (including []: clear). Unlike folds this is an unreferenced keyed
+// projection, so restore can reproduce the whole list exactly.
+func restorePieceClothFromSnapshot(raw string, techCardID int, frozen *pb_common.TechCard, by string) (*[]entity.TechCardPieceClothInput, error) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &top); err != nil {
+		return nil, status.Error(codes.FailedPrecondition, "this snapshot cannot be restored: "+err.Error())
+	}
+	if _, ok := top[snapshotPieceClothField]; !ok {
+		return nil, nil
+	}
+	rows, err := dto.TechCardPieceClothRestoreFromPb(techCardID, frozen.GetPieceCloth(), by)
+	if err != nil {
+		return nil, status.Error(codes.FailedPrecondition, "this snapshot's piece cloth cannot be restored: "+err.Error())
+	}
+	return &rows, nil
 }
 
 // restoredPieceFoldsPlan predicts the store's plan (insertRestoredPieceFolds) from what the handler

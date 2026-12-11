@@ -4338,6 +4338,9 @@ message TechCard {
   // full card save cannot erase them; those RPCs never bump lock_version and the rows enter no
   // section digest (the seams doctrine, seams = 32). Ignored on write.
   repeated TechCardPieceFold piece_folds = 34;
+  // OUTPUT-ONLY: per-piece cloth-solver overrides. Written through SetTechCardPieceCloth; absent
+  // layer means derive it from the garment assembly, and empty interlining means none chosen.
+  repeated TechCardPieceCloth piece_cloth = 38;
   // The cut-to-length strips of the card (0449), with the computed lengths resolved on this read.
   // Written through TechCardInsert.cut_strips.
   repeated TechCardCutStrip cut_strips = 35;
@@ -4719,6 +4722,10 @@ message TechCardPieceFold {
   string anchored_size = 12;
   // The owner's words, at most 255 characters.
   string note = 13;
+  // CLO scale: 180 = flat, 0 = folded right over. Absent uses the server default 0.
+  optional double angle_deg = 14;
+  // Bend weight as a multiple of the fabric's bending stiffness. Absent uses the server default 1.
+  optional double strength = 15;
   // OUTPUT ONLY (ignored on write): the server's verdict and provenance, as on TechCardSeam — stale =
   // the source of the piece (sheets AND block→piece links of its fabric scopes) moved since the row
   // was written; a stale row is shown and offered for re-confirm, not applied as is.
@@ -4727,6 +4734,16 @@ message TechCardPieceFold {
   google.protobuf.Timestamp created_at = 22;
   string updated_by = 23;
   google.protobuf.Timestamp updated_at = 24;
+}
+
+// TechCardPieceCloth is the drape override of one cut piece. The piece's line_key is its identity,
+// as for folds; calibrated interlining numbers live with the solver, not in this contract.
+message TechCardPieceCloth {
+  string piece_line_key = 1;
+  optional int32 layer = 2; // CLO layer 0..99; absent = derive on the client
+  string interlining = 3; // empty (not chosen), none, soft, medium or firm
+  string updated_by = 4;
+  google.protobuf.Timestamp updated_at = 5;
 }
 
 // TechCardSeamDecisionAction is what the technologist did when closing one join step of the seam

@@ -92,6 +92,10 @@ type TechCardArchiveImport struct {
 	// FoldsStale names the fold keys the source read as stale: they land stale, as SeamsStale.
 	FoldsStale map[string]bool
 
+	// PieceCloth is card.json pieceCloth validated against the imported pieces. The source's audit
+	// fields are ignored; the importing operator and current time stamp the new rows.
+	PieceCloth []TechCardPieceClothInput
+
 	// Markers are the card's раскладки. Each carries its own BomLineKey — the cloth it was
 	// measured on, re-sewn to the imported BOM inside the transaction — and a Composition whose
 	// sizes are already local. ProductionRunId is not a member of an import: only card markers

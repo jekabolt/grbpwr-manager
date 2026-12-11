@@ -3149,6 +3149,16 @@ service AdminService {
     };
   }
 
+  // SetTechCardPieceCloth keyed-upserts per-piece CLO layer and interlining overrides. A row with no
+  // layer and empty interlining removes that piece's override. The card row is locked first, the
+  // piece must belong to it, a released card refuses, and lock_version does not move. wr(tech_cards).
+  rpc SetTechCardPieceCloth(SetTechCardPieceClothRequest) returns (SetTechCardPieceClothResponse) {
+    option (google.api.http) = {
+      put: "/api/admin/tech-card/{tech_card_id}/piece-cloth"
+      body: "*"
+    };
+  }
+
   // AddTechCardSeamDecisions appends what the technologist did with the seam guesses — accept,
   // own pick, skip, refuse — one immutable row each, ≤ 50 per call. A log beside the seams: it never
   // touches tech_card_seam, never moves lock_version, enters no digest, and works on a released card
@@ -13072,6 +13082,16 @@ message ReplaceTechCardPieceFoldsResponse {
   repeated common.TechCardPieceFold folds = 1; // the card's full list after the write, stale resolved
   int32 written = 2; // rows inserted or replaced
   int32 deleted = 3; // rows actually removed
+}
+
+message SetTechCardPieceClothRequest {
+  int32 tech_card_id = 1;
+  // Entries are keyed by piece_line_key. No layer plus empty interlining deletes that row.
+  repeated common.TechCardPieceCloth pieces = 2;
+}
+
+message SetTechCardPieceClothResponse {
+  repeated common.TechCardPieceCloth pieces = 1; // the card's full list after the write
 }
 
 message AddTechCardSeamDecisionsRequest {

@@ -33,6 +33,12 @@ const (
 	TechCardPieceFoldMinFlipDistUV    = 1e-4 // flip_at must lie off the line
 	TechCardPieceFoldNoteMaxRunes     = 255
 	TechCardPieceFoldAnchoredSizeRune = 16
+	TechCardPieceFoldMinAngleDeg      = 0
+	TechCardPieceFoldMaxAngleDeg      = 180
+	TechCardPieceFoldDefaultAngleDeg  = 0
+	// TechCardPieceFoldDefaultStrength is the fabric's own bending stiffness, nothing added.
+	TechCardPieceFoldDefaultStrength = 1
+	TechCardPieceFoldMaxStrength     = 100
 )
 
 // TechCardPieceFoldKind is which way the flipping part goes.
@@ -68,8 +74,12 @@ type TechCardPieceFoldInput struct {
 	Seq          int
 	Kind         TechCardPieceFoldKind
 	Source       TechCardPieceFoldSource
-	Line         []TechCardSeamSample
-	FlipAt       TechCardSeamSample
+	// AngleDeg uses CLO's scale: 180 is flat and 0 is folded right over. NULL means the default 0.
+	AngleDeg sql.NullFloat64
+	// Strength is a multiple of the fabric's own bending stiffness. NULL means the default 1.
+	Strength sql.NullFloat64
+	Line     []TechCardSeamSample
+	FlipAt   TechCardSeamSample
 	// Edge locator — all or nothing: EdgeSamples empty, EdgeHint "" and OffsetMm 0, or five samples
 	// and OffsetMm > 0 (EdgeHint optional, a fast path).
 	EdgeHint     string
@@ -175,6 +185,20 @@ func ValidateTechCardPieceFoldsWrite(in *TechCardPieceFoldsWrite) error {
 		}
 		if !techCardPieceFoldSources[f.Source] {
 			return NewFieldViolation(at+".source", "invalid", string(f.Source), "dxf, owner or accepted_hint")
+		}
+		if f.AngleDeg.Valid {
+			if !finite(f.AngleDeg.Float64) || f.AngleDeg.Float64 < TechCardPieceFoldMinAngleDeg || f.AngleDeg.Float64 > TechCardPieceFoldMaxAngleDeg {
+				return NewFieldViolation(at+".angle_deg", "out_of_range", "",
+					fmt.Sprintf("%d..%d degrees; 180 is flat", TechCardPieceFoldMinAngleDeg, TechCardPieceFoldMaxAngleDeg))
+			}
+			f.AngleDeg.Float64 = math.Round(f.AngleDeg.Float64*10) / 10
+		}
+		if f.Strength.Valid {
+			if !finite(f.Strength.Float64) || f.Strength.Float64 < TechCardPieceFoldDefaultStrength || f.Strength.Float64 > TechCardPieceFoldMaxStrength {
+				return NewFieldViolation(at+".strength", "out_of_range", "",
+					fmt.Sprintf("%d..%d times the fabric stiffness", TechCardPieceFoldDefaultStrength, TechCardPieceFoldMaxStrength))
+			}
+			f.Strength.Float64 = math.Round(f.Strength.Float64*100) / 100
 		}
 		if len(f.Line) != TechCardPieceFoldLineSamples {
 			return NewFieldViolation(at+".line", "count", "",
