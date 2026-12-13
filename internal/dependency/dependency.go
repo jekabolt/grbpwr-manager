@@ -2559,6 +2559,25 @@ type (
 		CancelRun(ctx context.Context, runID int, actor string) (*entity.DesignRun, error)
 	}
 
+	// PatternProjects stores the metadata and immutable payload references of the standalone Lekalo
+	// editor. Payload bytes live in PatternProjectObjects, never in MySQL.
+	PatternProjects interface {
+		ListPatternProjects(ctx context.Context, techCardID, limit, offset int) ([]entity.PatternProject, error)
+		GetPatternProject(ctx context.Context, id string, revision uint32) (*entity.PatternProjectDocument, error)
+		SavePatternProject(ctx context.Context, save entity.PatternProjectSave, revisionLimit int) (*entity.PatternProject, []string, error)
+		ListPatternProjectRevisions(ctx context.Context, id string) ([]entity.PatternProjectRevision, error)
+		AttachPatternProject(ctx context.Context, id string, techCardID int, expectedLockVersion uint64, actor string) (*entity.PatternProject, error)
+		DetachPatternProject(ctx context.Context, id string, expectedLockVersion uint64, actor string) (*entity.PatternProject, error)
+		DeletePatternProject(ctx context.Context, id string, expectedLockVersion uint64, actor string) (*entity.PatternProject, error)
+	}
+
+	// PatternProjectObjects is the narrow private-object surface for opaque project ZIPs.
+	PatternProjectObjects interface {
+		UploadPatternProjectObject(ctx context.Context, projectID string, payload []byte) (string, error)
+		GetPatternProjectObject(ctx context.Context, objectKey string) ([]byte, error)
+		RemovePatternProjectObjects(ctx context.Context, objectKeys ...string) error
+	}
+
 	Repository interface {
 		Products() Products
 		Hero() Hero
@@ -2599,6 +2618,7 @@ type (
 		Support() Support
 		Language() Language
 		PatternObjects() PatternObjects
+		PatternProjects() PatternProjects
 		Design() Design
 		Tx(ctx context.Context, f func(context.Context, Repository) error) error
 		TxBegin(ctx context.Context) (Repository, error)

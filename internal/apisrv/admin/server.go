@@ -66,6 +66,10 @@ type Server struct {
 
 	repo   dependency.Repository
 	bucket dependency.FileStore
+	// patternProjectObjects stores the prototype's opaque ZIPs outside MySQL. It is a narrow
+	// interface because these objects have their own private segment and byte ceiling.
+	patternProjectObjects       dependency.PatternProjectObjects
+	patternProjectRevisionLimit int
 	// patternURLs mints output-only view_url/download_url on pattern messages (Ф7).
 	// Nil-safe by design — tests construct Servers without it and reads then simply
 	// omit the tokenized urls.
@@ -270,12 +274,18 @@ func New(
 		return nil, fmt.Errorf("create campaign renderer: %w", err)
 	}
 	revalCtx, revalCancel := context.WithCancel(context.Background())
+	var patternProjectObjects dependency.PatternProjectObjects
+	if objects, ok := b.(dependency.PatternProjectObjects); ok {
+		patternProjectObjects = objects
+	}
 	return &Server{
-		repo:            r,
-		bucket:          b,
-		mailer:          m,
-		renderer:        renderer,
-		campaignTestSem: make(chan struct{}, maxConcurrentCampaignTestSends),
+		repo:                        r,
+		bucket:                      b,
+		patternProjectObjects:       patternProjectObjects,
+		patternProjectRevisionLimit: entity.PatternProjectDefaultRevisions,
+		mailer:                      m,
+		renderer:                    renderer,
+		campaignTestSem:             make(chan struct{}, maxConcurrentCampaignTestSends),
 		campaignTestRecipientAllowlist: parseCampaignTestRecipientAllowlist(
 			campaignTestRecipients,
 		),

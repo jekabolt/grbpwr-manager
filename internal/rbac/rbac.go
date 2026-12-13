@@ -389,8 +389,17 @@ var methodRequirements = map[string]Requirement{
 	"DeleteTechCard":                wr(SectionTechCards),
 	"ListTechCards":                 rd(SectionTechCards),
 	"ListMyRecentTechCards":         rd(SectionTechCards),
-	"GetStylePipeline":              rd(SectionTechCards),
-	"GetTechCardReadiness":          rd(SectionTechCards),
+	// Standalone editor projects are authoring artifacts: opening their editable payload and every
+	// mutation use the same tech_cards:write grant as editing a card.
+	"GetPatternProject":           wr(SectionTechCards),
+	"ListPatternProjects":         wr(SectionTechCards),
+	"ListPatternProjectRevisions": wr(SectionTechCards),
+	"SavePatternProject":          wr(SectionTechCards),
+	"AttachPatternProject":        wr(SectionTechCards),
+	"DetachPatternProject":        wr(SectionTechCards),
+	"DeletePatternProject":        wr(SectionTechCards),
+	"GetStylePipeline":            rd(SectionTechCards),
+	"GetTechCardReadiness":        rd(SectionTechCards),
 	// CONSTRUCTION-аудит (машинный слой): rd, не wr, и это НЕ описка рядом с AI-методами этой
 	// секции, которые стоят на записи. Те тратят деньги ключа — это авторинг. Этот только
 	// пересчитывает уже сохранённую карточку и ничего не выводит, чего внимательный читатель той же

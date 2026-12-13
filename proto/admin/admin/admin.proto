@@ -2206,6 +2206,48 @@ service AdminService {
     option (google.api.http) = {get: "/api/admin/me/recent-tech-cards"};
   }
 
+  // GetPatternProject returns one opaque prototype ZIP, latest when revision is zero.
+  rpc GetPatternProject(GetPatternProjectRequest) returns (GetPatternProjectResponse) {
+    option (google.api.http) = {get: "/api/admin/pattern-project/{id}"};
+  }
+
+  // ListPatternProjects lists live standalone editor projects, optionally attached to one card.
+  // Declared after GetPatternProject so the literal /list route wins over /{id} in this gateway.
+  rpc ListPatternProjects(ListPatternProjectsRequest) returns (ListPatternProjectsResponse) {
+    option (google.api.http) = {get: "/api/admin/pattern-project/list"};
+  }
+
+  rpc ListPatternProjectRevisions(ListPatternProjectRevisionsRequest) returns (ListPatternProjectRevisionsResponse) {
+    option (google.api.http) = {get: "/api/admin/pattern-project/{id}/revisions"};
+  }
+
+  // SavePatternProject creates a project when project_id is empty, otherwise compares
+  // expected_lock_version and appends one immutable payload revision.
+  rpc SavePatternProject(SavePatternProjectRequest) returns (SavePatternProjectResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/pattern-project/save"
+      body: "*"
+    };
+  }
+
+  rpc AttachPatternProject(AttachPatternProjectRequest) returns (AttachPatternProjectResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/pattern-project/{project_id}/attach"
+      body: "*"
+    };
+  }
+
+  rpc DetachPatternProject(DetachPatternProjectRequest) returns (DetachPatternProjectResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/pattern-project/{project_id}/detach"
+      body: "*"
+    };
+  }
+
+  rpc DeletePatternProject(DeletePatternProjectRequest) returns (DeletePatternProjectResponse) {
+    option (google.api.http) = {delete: "/api/admin/pattern-project/{id}"};
+  }
+
   // GetStylePipeline returns the development board: per-stage counts + a few light cards per column
   // (gap-01), so the idea→prod pipeline loads in one call.
   // GetTechCardReadiness reports what is missing before a style can advance a stage or be released.
@@ -10560,6 +10602,102 @@ message RunTierBackfillResponse {
 }
 
 // TECH CARD MANAGER messages
+
+// PatternProject is searchable metadata for one live opaque editor project. tech_card_id = 0 means
+// detached. Payload bytes are returned only by GetPatternProject.
+message PatternProject {
+  string id = 1;
+  string title = 2;
+  int32 tech_card_id = 3;
+  string format = 4;
+  string payload_sha256 = 5;
+  uint64 payload_size = 6;
+  uint32 current_revision = 7;
+  uint64 lock_version = 8;
+  string created_by = 9;
+  google.protobuf.Timestamp created_at = 10;
+  string updated_by = 11;
+  google.protobuf.Timestamp updated_at = 12;
+}
+
+message PatternProjectRevision {
+  uint32 revision = 1;
+  string payload_sha256 = 2;
+  uint64 payload_size = 3;
+  string author = 4;
+  google.protobuf.Timestamp created_at = 5;
+}
+
+message ListPatternProjectsRequest {
+  int32 tech_card_id = 1; // 0 = all live projects
+  int32 limit = 2;
+  int32 offset = 3;
+}
+
+message ListPatternProjectsResponse {
+  repeated PatternProject projects = 1;
+}
+
+message GetPatternProjectRequest {
+  string id = 1;
+  uint32 revision = 2; // 0 = latest
+}
+
+message GetPatternProjectResponse {
+  PatternProject project = 1;
+  PatternProjectRevision revision = 2;
+  bytes payload = 3; // the prototype's lekalo-shirt-project/1 ZIP, unchanged
+}
+
+message SavePatternProjectRequest {
+  string project_id = 1; // empty = create
+  string title = 2;
+  int32 tech_card_id = 3; // create only; 0 = detached
+  string format = 4;
+  bytes payload = 5;
+  string payload_sha256 = 6; // lower-case hex SHA-256 of payload
+  uint64 expected_lock_version = 7; // 0 only for create
+}
+
+message SavePatternProjectResponse {
+  PatternProject project = 1;
+}
+
+message ListPatternProjectRevisionsRequest {
+  string id = 1;
+}
+
+message ListPatternProjectRevisionsResponse {
+  repeated PatternProjectRevision revisions = 1;
+}
+
+message AttachPatternProjectRequest {
+  string project_id = 1;
+  int32 tech_card_id = 2;
+  uint64 expected_lock_version = 3;
+}
+
+message AttachPatternProjectResponse {
+  PatternProject project = 1;
+}
+
+message DetachPatternProjectRequest {
+  string project_id = 1;
+  uint64 expected_lock_version = 2;
+}
+
+message DetachPatternProjectResponse {
+  PatternProject project = 1;
+}
+
+message DeletePatternProjectRequest {
+  string id = 1;
+  uint64 expected_lock_version = 2;
+}
+
+message DeletePatternProjectResponse {
+  uint64 lock_version = 1;
+}
 
 message CreateTechCardRequest {
   common.TechCardInsert tech_card = 1;
