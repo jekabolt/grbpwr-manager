@@ -146,8 +146,9 @@ func dateTS(s string) (any, error) {
 // ---- boards and task references ----
 
 type board struct {
-	ID   int
-	Name string
+	ID     int
+	Name   string
+	Ticker string
 }
 
 func (c *client) boards(ctx context.Context) ([]board, []obj, error) {
@@ -158,7 +159,7 @@ func (c *client) boards(ctx context.Context) ([]board, []obj, error) {
 	raw := list(r, "boards")
 	out := make([]board, 0, len(raw))
 	for _, b := range raw {
-		out = append(out, board{ID: num(b, "id"), Name: str(b, "name")})
+		out = append(out, board{ID: num(b, "id"), Name: str(b, "name"), Ticker: str(b, "ticker")})
 	}
 	return out, raw, nil
 }
@@ -179,7 +180,7 @@ func (c *client) resolveBoard(ctx context.Context, ref string) (board, error) {
 	}
 	var hits []board
 	for _, b := range bs {
-		if strings.EqualFold(b.Name, ref) {
+		if strings.EqualFold(b.Name, ref) || (b.Ticker != "" && strings.EqualFold(b.Ticker, ref)) {
 			return b, nil
 		}
 		if strings.Contains(strings.ToLower(b.Name), strings.ToLower(ref)) {
@@ -257,7 +258,7 @@ func hasString(v any, want string) bool {
 	return false
 }
 
-// ticker returns the task's board ticker if the server sends one (subchat E, LEK-67).
+// ticker returns the task's ticker (board key + number within the board, e.g. LEK-67).
 func ticker(t obj) string {
 	for _, k := range []string{"ticker", "key", "code"} {
 		if s := str(t, k); s != "" {
@@ -329,7 +330,7 @@ func fileLine(f obj) string {
 type noArgs struct{}
 
 type listTasksIn struct {
-	Board           string `json:"board,omitempty" jsonschema:"board name or id (see list_boards); empty = all boards"`
+	Board           string `json:"board,omitempty" jsonschema:"board name, key (e.g. LEK) or id (see list_boards); empty = all boards"`
 	Column          string `json:"column,omitempty" jsonschema:"backlog, todo, in_progress, review or done; empty = all columns"`
 	Query           string `json:"query,omitempty" jsonschema:"text search over title, description, comments, checklist; also a task number or ticker"`
 	Assignee        string `json:"assignee,omitempty" jsonschema:"username of the assignee"`
@@ -342,7 +343,7 @@ type taskRef struct {
 }
 
 type createTaskIn struct {
-	Board       string   `json:"board" jsonschema:"board name or id"`
+	Board       string   `json:"board" jsonschema:"board name, key or id"`
 	Title       string   `json:"title"`
 	Description string   `json:"description,omitempty" jsonschema:"markdown"`
 	Column      string   `json:"column,omitempty" jsonschema:"backlog, todo (default), in_progress, review or done"`
@@ -367,7 +368,7 @@ type updateTaskIn struct {
 type moveTaskIn struct {
 	Task     string `json:"task" jsonschema:"task number or ticker"`
 	Column   string `json:"column,omitempty" jsonschema:"target column: backlog, todo, in_progress, review or done; empty = keep"`
-	Board    string `json:"board,omitempty" jsonschema:"target board name or id; empty = keep"`
+	Board    string `json:"board,omitempty" jsonschema:"target board name, key or id; empty = keep"`
 	Position *int   `json:"position,omitempty" jsonschema:"0-based place in the target column; omitted = end of the column"`
 }
 
@@ -405,7 +406,11 @@ func register(s *mcp.Server, c *client) {
 			var b strings.Builder
 			fmt.Fprintf(&b, "team %s — %d boards\n", c.team, len(raw))
 			for _, x := range raw {
-				fmt.Fprintf(&b, "board %d: %s — %d active, %d archived\n", num(x, "id"), str(x, "name"),
+				name := str(x, "name")
+				if tk := str(x, "ticker"); tk != "" {
+					name += " (" + tk + ")"
+				}
+				fmt.Fprintf(&b, "board %d: %s — %d active, %d archived\n", num(x, "id"), name,
 					num(x, "taskCount"), num(x, "archivedTaskCount"))
 			}
 			return text(b.String()), nil, nil
@@ -723,7 +728,14 @@ func register(s *mcp.Server, c *client) {
 			if err := c.call(ctx, http.MethodPost, "/api/admin/task/move", req, nil); err != nil {
 				return nil, nil, err
 			}
-			return text(fmt.Sprintf("moved %s to %s / %s, position %d", taskLabel(t), c.boardName(ctx, bid), statusName(st), pos)), nil, nil
+			label := taskLabel(t)
+			// A move to another board gives the task that board's next number, so a new ticker.
+			if bid != num(t, "boardId") {
+				if g, err := c.getTask(ctx, id); err == nil {
+					label += " → " + taskLabel(sub(g, "task"))
+				}
+			}
+			return text(fmt.Sprintf("moved %s to %s / %s, position %d", label, c.boardName(ctx, bid), statusName(st), pos)), nil, nil
 		})
 
 	mcp.AddTool(s, &mcp.Tool{Name: "archive_task", Description: "Archive a task (hidden from the board, restorable in the admin)."},

@@ -16,6 +16,6 @@ claude mcp add --scope user lekalo -e LEKALO_API=https://api.beta.lekalo.studio 
   `lekalo-mcp status` shows who is connected. The account's own RBAC applies.
 - Tools: list_boards, list_tasks, get_task, create_task, update_task, move_task, archive_task,
   add_comment, upload_file, attach_file, detach_file, get_file_link. Boards by name or id; tasks by
-  number or ticker (LEK-67, once tickers exist on the server).
+  number or ticker (LEK-67). A board is named by its name, key (LEK) or id.
 - update_task re-reads the task and sends its whole content back with only the given fields changed
   (UpdateTask replaces content: attachments, annotations and links would be lost otherwise).
