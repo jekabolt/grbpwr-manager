@@ -1318,6 +1318,24 @@ service AdminService {
     option (google.api.http) = {get: "/api/admin/task/{task_id}/description/versions/{version_id}"};
   }
 
+  // ListMyMentions returns the caller's @mentions in task comments and descriptions, newest first,
+  // plus how many are unread. A mention is written when a comment or a description is saved with
+  // "@username" of a workspace person (not the author); a description records only the people
+  // newly added to it, so an autosave does not mention anybody twice. rd(tasks).
+  rpc ListMyMentions(ListMyMentionsRequest) returns (ListMyMentionsResponse) {
+    option (google.api.http) = {get: "/api/admin/task/mention/list"};
+  }
+
+  // ReadMyMentions marks the caller's mentions read: the listed ids, or all of them. Only the
+  // caller's own rows change; ids of somebody else's mentions are ignored. rd(tasks): it changes
+  // nothing but the reader's own unread state.
+  rpc ReadMyMentions(ReadMyMentionsRequest) returns (ReadMyMentionsResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/task/mention/read"
+      body: "*"
+    };
+  }
+
   // ListTasks lists tasks with optional board/status/assignee filters. Declared
   // last (see route-ordering note above) so GET /task/list is not shadowed by
   // GET /task/{id}.
@@ -8819,6 +8837,43 @@ message GetTaskDescriptionVersionRequest {
 
 message GetTaskDescriptionVersionResponse {
   TaskDescriptionVersion version = 1;
+}
+
+// TaskMention is one "@you" in a task: who wrote it, where (the task, and the comment or the
+// description), when, and whether the mentioned person has read it.
+message TaskMention {
+  int32 id = 1;
+  int32 task_id = 2;
+  string task_title = 3;
+  // comment_id is the comment that mentions; 0 = the task's description.
+  int32 comment_id = 4;
+  // author is the username of the person who wrote the mention.
+  string author = 5;
+  // excerpt is the text around the mention as it was saved, trimmed to about 160 characters.
+  string excerpt = 6;
+  google.protobuf.Timestamp created_at = 7;
+  bool read = 8;
+}
+
+message ListMyMentionsRequest {
+  // limit caps the list; 0 = 50, at most 200.
+  int32 limit = 1;
+}
+
+message ListMyMentionsResponse {
+  repeated TaskMention mentions = 1;
+  // unread counts every unread mention of the caller, not only those in this page.
+  int32 unread = 2;
+}
+
+message ReadMyMentionsRequest {
+  repeated int32 ids = 1;
+  // all marks every unread mention of the caller read; ids are then ignored.
+  bool all = 2;
+}
+
+message ReadMyMentionsResponse {
+  int32 unread = 1;
 }
 
 message ArchiveTaskRequest {

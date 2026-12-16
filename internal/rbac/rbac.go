@@ -770,7 +770,10 @@ var methodRequirements = map[string]Requirement{
 	// Description history (0504): read under the same guard as the task's comments.
 	"ListTaskDescriptionVersions": rd(SectionTasks),
 	"GetTaskDescriptionVersion":   rd(SectionTasks),
-	"ListTasks":                   rd(SectionTasks),
+	// @-mentions (0505): the caller's own list and own read state, so reading is enough for both.
+	"ListMyMentions": rd(SectionTasks),
+	"ReadMyMentions": rd(SectionTasks),
+	"ListTasks":      rd(SectionTasks),
 	// Custom boards (0420): the rail is read with the board, edited under the same write right.
 	"ListTaskBoards":    rd(SectionTasks),
 	"AddTaskBoard":      wr(SectionTasks),

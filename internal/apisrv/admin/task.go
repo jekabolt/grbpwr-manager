@@ -394,6 +394,9 @@ func (s *Server) UpdateTask(ctx context.Context, req *pb_admin.UpdateTaskRequest
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "%v", err)
 	}
+	// The description before the save: only people newly @-mentioned get a mention (0505), so the
+	// autosave rewriting the same text every second mentions nobody twice. Unreadable = no mentions.
+	oldDesc, oldDescErr := s.repo.Tasks().TaskDescription(ctx, int(req.Id))
 	if err := s.repo.Tasks().UpdateTask(ctx, int(req.Id), ti, authsrv.GetAdminUsername(ctx)); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, status.Errorf(codes.NotFound, "task not found")
@@ -410,6 +413,9 @@ func (s *Server) UpdateTask(ctx context.Context, req *pb_admin.UpdateTaskRequest
 		return nil, status.Errorf(codes.Internal, "can't update task")
 	}
 	s.fileTechCards(ctx, entity.TechCardFilingRef{TaskId: int(req.Id)})
+	if oldDescErr == nil && ti.Description.String != oldDesc {
+		s.recordMentions(ctx, int(req.Id), 0, authsrv.GetAdminUsername(ctx), ti.Description.String, oldDesc)
+	}
 	return &pb_admin.UpdateTaskResponse{}, nil
 }
 
@@ -477,6 +483,7 @@ func (s *Server) AddTaskComment(ctx context.Context, req *pb_admin.AddTaskCommen
 		slog.Default().ErrorContext(ctx, "can't add task comment", slog.String("err", err.Error()))
 		return nil, status.Errorf(codes.Internal, "can't add task comment")
 	}
+	s.recordMentions(ctx, ci.TaskId, id, author, ci.Body, "")
 	return &pb_admin.AddTaskCommentResponse{Id: int32(id)}, nil
 }
 

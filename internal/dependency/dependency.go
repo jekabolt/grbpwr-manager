@@ -680,6 +680,17 @@ type (
 		// GetTaskDescriptionVersion: sql.ErrNoRows (wrapped) when the version is missing or belongs
 		// to another task.
 		GetTaskDescriptionVersion(ctx context.Context, taskID, versionID int) (*entity.TaskDescriptionVersion, error)
+
+		// --- @-упоминания (0505) ---
+
+		// TaskDescription returns a task's description ("" for NULL); sql.ErrNoRows (wrapped) when missing.
+		TaskDescription(ctx context.Context, taskID int) (string, error)
+		// AddTaskMentions records mentions; a repeat of (comment, person) is skipped.
+		AddTaskMentions(ctx context.Context, ms []entity.TaskMentionInsert) error
+		// ListTaskMentions: the person's mentions newest first (limit 0 = 50, at most 200) and their unread count.
+		ListTaskMentions(ctx context.Context, mentioned string, limit int) ([]entity.TaskMention, int, error)
+		// ReadTaskMentions marks the person's mentions read (ids, or all) and returns the unread left.
+		ReadTaskMentions(ctx context.Context, mentioned string, ids []int, all bool) (int, error)
 		ArchiveTask(ctx context.Context, id int) error
 		UnarchiveTask(ctx context.Context, id int) error
 
