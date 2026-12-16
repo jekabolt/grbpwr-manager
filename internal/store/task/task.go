@@ -492,6 +492,10 @@ func (s *Store) GetTaskById(ctx context.Context, id int) (*entity.Task, error) {
 	if err != nil {
 		return nil, err
 	}
+	folderIDs, err := s.folderIdsByTaskIds(ctx, []int{id})
+	if err != nil {
+		return nil, err
+	}
 	assignees, err := s.assigneesByTaskIds(ctx, []int{id})
 	if err != nil {
 		return nil, err
@@ -534,6 +538,7 @@ func (s *Store) GetTaskById(ctx context.Context, id int) (*entity.Task, error) {
 	t.MediaAnnotations = mediaAnnotations[id]
 	t.Checklist = checklist[id]
 	t.FileIds = fileIDs[id]
+	t.FolderIds = folderIDs[id]
 	t.Assignees = assignees[id]
 	t.Links = links[id]
 	t.SubtaskTotal = counts[id].Total
@@ -1416,6 +1421,76 @@ func (s *Store) fileIdsByTaskIds(ctx context.Context, ids []int) (map[int][]int,
 		out[r.TaskID] = append(out[r.TaskID], r.FileID)
 	}
 	return out, nil
+}
+
+type taskFolderRow struct {
+	TaskID   int `db:"task_id"`
+	FolderID int `db:"folder_id"`
+}
+
+// folderIdsByTaskIds returns the attached library folder ids per task, in display order.
+func (s *Store) folderIdsByTaskIds(ctx context.Context, ids []int) (map[int][]int, error) {
+	if len(ids) == 0 {
+		return map[int][]int{}, nil
+	}
+	rows, err := storeutil.QueryListNamed[taskFolderRow](ctx, s.DB, `
+		SELECT task_id, folder_id
+		FROM task_folder
+		WHERE task_id IN (:ids)
+		ORDER BY task_id, display_order, id`, map[string]any{"ids": ids})
+	if err != nil {
+		return nil, fmt.Errorf("can't load task folders: %w", err)
+	}
+	out := make(map[int][]int, len(ids))
+	for _, r := range rows {
+		out[r.TaskID] = append(out[r.TaskID], r.FolderID)
+	}
+	return out, nil
+}
+
+// SetTaskFolders replaces the library folders attached to a task. Only this writes task_folder:
+// UpdateTask replaces the card content wholesale and never touches it. sql.ErrNoRows when the task
+// does not exist; a folder id that names no folder surfaces as a foreign-key violation. Duplicates
+// and non-positive ids are dropped, first occurrence wins (as file_ids).
+func (s *Store) SetTaskFolders(ctx context.Context, taskID int, folderIDs []int) error {
+	return s.txFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
+		// The row lock serialises two concurrent replaces of one card's folders.
+		exists, err := storeutil.QueryCountNamed(ctx, rep.DB(),
+			`SELECT COUNT(*) FROM task WHERE id = :id FOR UPDATE`, map[string]any{"id": taskID})
+		if err != nil {
+			return fmt.Errorf("failed to check task existence: %w", err)
+		}
+		if exists == 0 {
+			return sql.ErrNoRows
+		}
+		if err := storeutil.ExecNamed(ctx, rep.DB(),
+			`DELETE FROM task_folder WHERE task_id = :id`, map[string]any{"id": taskID}); err != nil {
+			return fmt.Errorf("failed to clear task folders: %w", err)
+		}
+		seen := make(map[int]struct{}, len(folderIDs))
+		rows := make([]map[string]any, 0, len(folderIDs))
+		for _, fid := range folderIDs {
+			if fid <= 0 {
+				continue
+			}
+			if _, ok := seen[fid]; ok {
+				continue
+			}
+			seen[fid] = struct{}{}
+			rows = append(rows, map[string]any{
+				"task_id":       taskID,
+				"folder_id":     fid,
+				"display_order": len(rows),
+			})
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		if err := storeutil.BulkInsert(ctx, rep.DB(), "task_folder", rows); err != nil {
+			return fmt.Errorf("failed to insert task folders: %w", err)
+		}
+		return nil
+	})
 }
 
 type taskLabelRow struct {

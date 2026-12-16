@@ -521,6 +521,7 @@ func ConvertEntityTaskToPb(t *entity.Task) *pb_common.Task {
 		// заменой, и клиент, не знающий поля, стирал бы родителя каждым сохранением.
 		ParentTaskId: pbInt32FromNull(t.ParentTaskId),
 		Links:        ConvertEntityTaskLinksToPb(t.Links),
+		FolderIds:    int32s(t.FolderIds),
 		SubtaskTotal: int32(t.SubtaskTotal),
 		SubtaskDone:  int32(t.SubtaskDone),
 		Ticker:       t.Ticker,
@@ -737,4 +738,12 @@ func ConvertEntityTaskCommentToPb(c *entity.TaskComment) *pb_common.TaskComment 
 		Body:      c.Body,
 		CreatedAt: timestamppb.New(c.CreatedAt),
 	}
+}
+
+func int32s(ids []int) []int32 {
+	out := make([]int32, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, int32(id))
+	}
+	return out
 }

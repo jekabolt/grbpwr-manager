@@ -159,10 +159,25 @@ func (s *Server) GetTask(ctx context.Context, req *pb_admin.GetTaskRequest) (*pb
 			files = s.libraryFilesToPb(ctx, resolved)
 		}
 	}
+	// Folders resolve the same way and under the same gate as files: part of the card's content.
+	// A folder that cannot be read is left out rather than failing the card.
+	folders := make([]*pb_admin.LibraryFolder, 0, len(t.FolderIds))
+	for _, id := range t.FolderIds {
+		f, err := s.repo.Library().GetFolder(ctx, id)
+		if err != nil {
+			if !errors.Is(err, entity.ErrFolderNotFound) {
+				slog.Default().ErrorContext(ctx, "can't resolve task folder",
+					slog.Int("task_id", t.Id), slog.Int("folder_id", id), slog.String("err", err.Error()))
+			}
+			continue
+		}
+		folders = append(folders, libraryFolderToPb(*f))
+	}
 	return &pb_admin.GetTaskResponse{
 		Task:          dto.ConvertEntityTaskToPb(t),
 		Files:         files,
 		StatusHistory: dto.ConvertEntityTaskStatusHistoryToPb(t.StatusHistory),
+		Folders:       folders,
 	}, nil
 }
 
@@ -750,6 +765,31 @@ func (s *Server) DeleteTaskChecklistItem(ctx context.Context, req *pb_admin.Dele
 		return nil, status.Errorf(codes.Internal, "can't delete task checklist item")
 	}
 	return &pb_admin.DeleteTaskChecklistItemResponse{}, nil
+}
+
+// SetTaskFolders replaces the library folders attached to a task.
+func (s *Server) SetTaskFolders(ctx context.Context, req *pb_admin.SetTaskFoldersRequest) (*pb_admin.SetTaskFoldersResponse, error) {
+	if req.Id <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "task id is required")
+	}
+	ids := make([]int, 0, len(req.FolderIds))
+	for _, id := range req.FolderIds {
+		if id <= 0 {
+			return nil, status.Error(codes.InvalidArgument, "folder_id must be positive")
+		}
+		ids = append(ids, int(id))
+	}
+	if err := s.repo.Tasks().SetTaskFolders(ctx, int(req.Id), ids); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, status.Error(codes.NotFound, "task not found")
+		}
+		if s.repo.IsErrForeignKeyViolation(err) {
+			return nil, status.Error(codes.InvalidArgument, "folder_id does not reference an existing folder")
+		}
+		slog.Default().ErrorContext(ctx, "can't set task folders", slog.String("err", err.Error()))
+		return nil, status.Error(codes.Internal, "can't set task folders")
+	}
+	return &pb_admin.SetTaskFoldersResponse{}, nil
 }
 
 // SetTaskParent делает задачу сабтаской другой; parent_task_id = 0 снимает родителя.

@@ -873,6 +873,7 @@ var methodRequirements = map[string]Requirement{
 	// поверх этого стоит ВТОРОЙ гейт в хендлере («свою реплику — автор, супер — любую»), потому что
 	// карта прав знает секцию, но не знает, чья это реплика.
 	"SetTaskParent":     wr(SectionTasks),
+	"SetTaskFolders":    wr(SectionTasks),
 	"AddTaskLink":       wr(SectionTasks),
 	"DeleteTaskLink":    wr(SectionTasks),
 	"DeleteTaskComment": wr(SectionTasks),

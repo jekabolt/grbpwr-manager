@@ -1404,6 +1404,16 @@ service AdminService {
     };
   }
 
+  // SetTaskFolders replaces the library folders attached to a task (a folder is a live link: the
+  // card shows what the folder holds now). A separate RPC, not a TaskInsert field, for the same
+  // reason as SetTaskParent: UpdateTask replaces the content wholesale and must not wipe folders.
+  rpc SetTaskFolders(SetTaskFoldersRequest) returns (SetTaskFoldersResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/task/folders"
+      body: "*"
+    };
+  }
+
   // AddTaskLink связывает две задачи. ИДЕМПОТЕНТНО: существующая связь — no-op, а не 1062.
   //
   // kind задаётся С ТОЧКИ ЗРЕНИЯ task_id; BLOCKED_BY хранится перевёрнутым blocks, поэтому пара
@@ -7455,6 +7465,9 @@ message GetTaskResponse {
   // Detail-only status audit trail, ordered by changed_at DESC, id DESC. Kept off common.Task
   // because that message is reused in heavy lists and durable snapshots.
   repeated common.TaskStatusChange status_history = 3;
+  // Attached library folders, in common.Task.folder_ids order. A folder deleted meanwhile is gone
+  // from both (the link cascades).
+  repeated LibraryFolder folders = 4;
 }
 
 // LibraryFile is one file in the shared library.
@@ -8777,6 +8790,13 @@ message SetTaskParentRequest {
 }
 
 message SetTaskParentResponse {}
+
+message SetTaskFoldersRequest {
+  int32 id = 1; // the task
+  repeated int32 folder_ids = 2; // the whole new list in display order; empty = no folders
+}
+
+message SetTaskFoldersResponse {}
 
 message AddTaskLinkRequest {
   int32 task_id = 1;

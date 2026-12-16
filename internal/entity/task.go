@@ -242,6 +242,9 @@ type Task struct {
 	ParentTaskId sql.NullInt32 `db:"parent_task_id"`
 	// Links — все связи карточки, обе стороны blocks плюс relates, со ВТОРЫМ КОНЦОМ уже разрешённым.
 	Links []TaskLink `db:"-"`
+	// FolderIds — library folders attached to the card (0503), in display order. Written ONLY by
+	// SetTaskFolders, never inside TaskInsert (UpdateTask replaces content wholesale).
+	FolderIds []int `db:"-"`
 	// SubtaskTotal/SubtaskDone — свёртка АКТИВНЫХ (незаархивированных) детей для карточки на доске.
 	SubtaskTotal int `db:"-"`
 	SubtaskDone  int `db:"-"`

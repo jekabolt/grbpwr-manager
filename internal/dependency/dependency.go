@@ -708,6 +708,9 @@ type (
 		// задачи или она сама. Несуществующий РОДИТЕЛЬ доезжает нарушением внешнего ключа, как и
 		// восемь глубоких ссылок карточки.
 		SetTaskParent(ctx context.Context, taskID, parentID int) error
+		// SetTaskFolders replaces the library folders attached to a task (0503). sql.ErrNoRows when
+		// the task does not exist; a missing folder arrives as a foreign-key violation.
+		SetTaskFolders(ctx context.Context, taskID int, folderIDs []int) error
 		// AddTaskLink связывает две задачи ИДЕМПОТЕНТНО (повтор — no-op, не 1062). kind приезжает уже
 		// развёрнутым в сторону хранилища: BLOCKED_BY снимается перестановкой концов В DTO, потому
 		// что перспектива — свойство контракта. relates нормализуется здесь (min,max — инвариант

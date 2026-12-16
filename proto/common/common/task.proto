@@ -315,6 +315,12 @@ message Task {
   // next number. Empty / 0 only for a task an older server inserted and has not numbered yet.
   string ticker = 19;
   int32 board_number = 20;
+
+  // Library folders attached to the card, in display order. Only the ids: the resolved folders
+  // ride on admin.GetTaskResponse.folders. READ HERE, WRITTEN ONLY BY SetTaskFolders and never
+  // inside TaskInsert: the content is saved by full replace, and a client that does not know the
+  // field would wipe the folders with every save (the same reason as parent_task_id).
+  repeated int32 folder_ids = 21;
 }
 
 // TaskBoardEntry is one kanban board (department lane) as the board rail draws it.
