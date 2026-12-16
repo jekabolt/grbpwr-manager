@@ -606,7 +606,73 @@ func (s *Server) ListTasks(ctx context.Context, req *pb_admin.ListTasksRequest) 
 	}
 	return &pb_admin.ListTasksResponse{
 		Tasks: pbTasks, Total: int32(total), Closed: closed, Timing: timing, Matches: matches,
+		CoverFiles: s.taskCoverFiles(ctx, tasks),
 	}, nil
+}
+
+// coverContentTypes are the library pictures a browser draws inline; svg is left out on purpose
+// (no inline url, see LibraryFile.url) and so is anything merely labelled image/ like dxf.
+var coverContentTypes = map[string]bool{
+	"image/png": true, "image/jpeg": true, "image/webp": true, "image/gif": true, "image/avif": true,
+}
+
+// taskCoverFiles picks, for every task on the page that has no media, its first attached library
+// picture — the board card's cover. A picture pasted into the attach window lands in the private
+// library, not in media, and the card used to read media only. One lookup for the whole page; a
+// failed lookup costs the covers, never the list.
+func (s *Server) taskCoverFiles(ctx context.Context, tasks []entity.Task) map[int32]*pb_admin.LibraryFile {
+	var ids []int
+	seen := map[int]bool{}
+	for i := range tasks {
+		if len(tasks[i].Media) > 0 {
+			continue
+		}
+		for _, id := range tasks[i].FileIds {
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	files, err := s.repo.Files().ListFilesByIds(ctx, ids)
+	if err != nil {
+		slog.Default().ErrorContext(ctx, "can't resolve task cover files", slog.String("err", err.Error()))
+		return nil
+	}
+	byID := make(map[int]entity.LibraryFile, len(files))
+	for _, f := range files {
+		if coverContentTypes[strings.ToLower(f.ContentType)] {
+			byID[f.Id] = f
+		}
+	}
+	var picked []entity.LibraryFile
+	owner := make([]int32, 0)
+	for i := range tasks {
+		if len(tasks[i].Media) > 0 {
+			continue
+		}
+		for _, id := range tasks[i].FileIds {
+			if f, ok := byID[id]; ok {
+				picked = append(picked, f)
+				owner = append(owner, int32(tasks[i].Id))
+				break
+			}
+		}
+	}
+	if len(picked) == 0 {
+		return nil
+	}
+	out := make(map[int32]*pb_admin.LibraryFile, len(picked))
+	for i, pb := range s.libraryFilesToPb(ctx, picked) {
+		if pb.GetPreviewUrl() == "" && pb.GetUrl() == "" {
+			continue
+		}
+		out[owner[i]] = pb
+	}
+	return out
 }
 
 // ArchiveTask soft-archives a task (hidden from the board, restorable).

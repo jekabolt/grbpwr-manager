@@ -8715,6 +8715,10 @@ message ListTasksResponse {
   repeated common.TaskClosed closed = 3; // latest transition into DONE for every returned DONE task
   repeated common.TaskTiming timing = 4; // status age for every returned task
   repeated common.TaskMatch matches = 5; // one row per returned task only when query is non-empty
+  // cover_files: task id → its first attached library picture (png/jpeg/webp/gif/avif), only for a
+  // returned task with no media: the board card shows it as the cover. Presigned urls with a 6-12h
+  // life, like GetTaskResponse.files — never persist them.
+  map<int32, LibraryFile> cover_files = 6;
 }
 
 message AddTaskCommentRequest {
