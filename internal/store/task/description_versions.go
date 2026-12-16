@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/jekabolt/grbpwr-manager/internal/dependency"
@@ -15,6 +16,10 @@ import (
 // taskDescriptionVersionColumns is the one column list of task_description_version reads: the entity
 // is StructScan-ed, so a star would break every read the day a column is added.
 const taskDescriptionVersionColumns = `id, task_id, author, author_id, description, created_at, updated_at`
+
+// The list returns full texts; a cap keeps a hot description (two people autosaving in turn) from
+// growing one response without bound. History older than this is kept, just not listed.
+const taskDescriptionVersionListLimit = 200
 
 // latestDescriptionVersion is the latest version of a task description with the two facts the
 // session rule needs, both computed by the database (one clock, one account lookup).
@@ -97,7 +102,7 @@ func recordTaskDescriptionVersion(ctx context.Context, db dependency.DB, taskID 
 // A missing task has no versions (empty list), as ListTaskComments.
 func (s *Store) ListTaskDescriptionVersions(ctx context.Context, taskID int) ([]entity.TaskDescriptionVersion, error) {
 	versions, err := storeutil.QueryListNamed[entity.TaskDescriptionVersion](ctx, s.DB,
-		`SELECT `+taskDescriptionVersionColumns+` FROM task_description_version WHERE task_id = :taskId ORDER BY id DESC`,
+		`SELECT `+taskDescriptionVersionColumns+` FROM task_description_version WHERE task_id = :taskId ORDER BY id DESC LIMIT `+strconv.Itoa(taskDescriptionVersionListLimit),
 		map[string]any{"taskId": taskID})
 	if err != nil {
 		return nil, fmt.Errorf("can't list task description versions: %w", err)
