@@ -112,7 +112,7 @@ const (
 	AIPurposeTechCardEnhance  = "chat.techcard_enhance"
 	AIPurposeTechCardAnalysis = "chat.techcard_analysis"
 	AIPurposeNoteMarkdown     = "chat.note_markdown"
-	// AIPurposeVoiceMarkdown — voice input (the mic in a task description or a note, 0505): one
+	// AIPurposeVoiceMarkdown — voice input (the mic in a task description or a note, 0506): one
 	// audio+JSON call returning the raw transcript and the same words as markdown.
 	AIPurposeVoiceMarkdown  = "chat.voice_markdown"
 	AIPurposeEmailTranslate = "chat.email_translate"
