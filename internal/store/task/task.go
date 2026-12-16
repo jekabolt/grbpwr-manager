@@ -114,7 +114,11 @@ func (s *Store) AddTask(ctx context.Context, t *entity.Task) (int, error) {
 		if err := insertTaskMedia(ctx, rep.DB(), id, t.MediaIds, t.MediaAnnotations); err != nil {
 			return err
 		}
-		return insertTaskFiles(ctx, rep.DB(), id, t.FileIds)
+		if err := insertTaskFiles(ctx, rep.DB(), id, t.FileIds); err != nil {
+			return err
+		}
+		// The first description version, written by the creator; an empty description writes none.
+		return recordTaskDescriptionVersion(ctx, rep.DB(), id, t.Description, t.CreatedBy)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("can't add task: %w", err)
@@ -123,9 +127,10 @@ func (s *Store) AddTask(ctx context.Context, t *entity.Task) (int, error) {
 }
 
 // UpdateTask replaces a task's CONTENT and its labels/media. Placement
-// (board/status/position) and created_by are left untouched. Returns
-// sql.ErrNoRows when no task with the given id exists.
-func (s *Store) UpdateTask(ctx context.Context, id int, t *entity.TaskInsert) error {
+// (board/status/position) and created_by are left untouched. editor (the caller's username) is the
+// author of the description version the write records (0504). Returns sql.ErrNoRows when no task
+// with the given id exists.
+func (s *Store) UpdateTask(ctx context.Context, id int, t *entity.TaskInsert, editor string) error {
 	err := s.txFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
 		exists, err := storeutil.QueryCountNamed(ctx, rep.DB(),
 			`SELECT COUNT(*) FROM task WHERE id = :id`, map[string]any{"id": id})
@@ -157,6 +162,9 @@ func (s *Store) UpdateTask(ctx context.Context, id int, t *entity.TaskInsert) er
 				project_topic_id = :projectTopicId
 			WHERE id = :id`, params); err != nil {
 			return fmt.Errorf("failed to update task: %w", err)
+		}
+		if err := recordTaskDescriptionVersion(ctx, rep.DB(), id, t.Description, editor); err != nil {
+			return err
 		}
 		if err := storeutil.ExecNamed(ctx, rep.DB(),
 			`DELETE FROM task_label WHERE task_id = :id`, map[string]any{"id": id}); err != nil {

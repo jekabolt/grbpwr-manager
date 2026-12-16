@@ -38,7 +38,7 @@ func TestTaskFolders(t *testing.T) {
 
 	// A content save sends no folders: they must survive it.
 	got.TaskInsert.Title = "task folders renamed"
-	require.NoError(t, s.Tasks().UpdateTask(ctx, taskID, &got.TaskInsert))
+	require.NoError(t, s.Tasks().UpdateTask(ctx, taskID, &got.TaskInsert, "test-editor"))
 	got, err = s.Tasks().GetTaskById(ctx, taskID)
 	require.NoError(t, err)
 	require.Equal(t, []int{b, a}, got.FolderIds)

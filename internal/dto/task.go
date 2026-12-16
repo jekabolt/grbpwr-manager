@@ -724,6 +724,23 @@ func ConvertPbTaskCommentInsertToEntity(pb *pb_common.TaskCommentInsert) (*entit
 }
 
 // ConvertEntityTaskCommentToPb converts a stored comment to proto.
+// ConvertEntityTaskDescriptionVersionToPb converts one description version (0504). The author pair
+// is the one TaskComment carries: author_id 0 = the account is gone or unknown.
+func ConvertEntityTaskDescriptionVersionToPb(v *entity.TaskDescriptionVersion) *pb_admin.TaskDescriptionVersion {
+	if v == nil {
+		return nil
+	}
+	return &pb_admin.TaskDescriptionVersion{
+		Id:          int32(v.Id),
+		TaskId:      int32(v.TaskId),
+		Description: v.Description,
+		Author:      v.Author,
+		AuthorId:    pbInt32FromNull(v.AuthorId),
+		CreatedAt:   timestamppb.New(v.CreatedAt),
+		UpdatedAt:   timestamppb.New(v.UpdatedAt),
+	}
+}
+
 func ConvertEntityTaskCommentToPb(c *entity.TaskComment) *pb_common.TaskComment {
 	if c == nil {
 		return nil

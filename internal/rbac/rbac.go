@@ -767,7 +767,10 @@ var methodRequirements = map[string]Requirement{
 	"DeleteTask":          wr(SectionTasks),
 	"AddTaskComment":      wr(SectionTasks),
 	"ListTaskComments":    rd(SectionTasks),
-	"ListTasks":           rd(SectionTasks),
+	// Description history (0504): read under the same guard as the task's comments.
+	"ListTaskDescriptionVersions": rd(SectionTasks),
+	"GetTaskDescriptionVersion":   rd(SectionTasks),
+	"ListTasks":                   rd(SectionTasks),
 	// Custom boards (0420): the rail is read with the board, edited under the same write right.
 	"ListTaskBoards":    rd(SectionTasks),
 	"AddTaskBoard":      wr(SectionTasks),

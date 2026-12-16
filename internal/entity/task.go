@@ -413,6 +413,23 @@ type TaskCommentInsert struct {
 	Body   string `db:"body"`
 }
 
+// TaskDescriptionVersion is one edit session of a task description (0504): autosaves of the same
+// author within TaskDescriptionSessionWindow of the previous save update the same row. The author
+// pair is the one TaskComment carries.
+type TaskDescriptionVersion struct {
+	Id          int           `db:"id"`
+	TaskId      int           `db:"task_id"`
+	Author      string        `db:"author"`    // username as of writing; "" = unknown (backfill)
+	AuthorId    sql.NullInt32 `db:"author_id"` // live link to the account; NULL = gone or unknown
+	Description string        `db:"description"`
+	CreatedAt   time.Time     `db:"created_at"`
+	UpdatedAt   time.Time     `db:"updated_at"`
+}
+
+// TaskDescriptionSessionWindow is how long after the latest save of the same author a description
+// write still belongs to that edit session (updates the latest version instead of adding one).
+const TaskDescriptionSessionWindow = 10 * time.Minute
+
 // TaskComment is a stored comment on a task.
 type TaskComment struct {
 	Id     int    `db:"id"`

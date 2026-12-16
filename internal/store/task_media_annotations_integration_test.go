@@ -229,7 +229,7 @@ func TestTaskMediaAnnotations(t *testing.T) {
 
 	reposted, err := dto.ConvertPbTaskInsertToEntity(readBack.Task)
 	require.NoError(t, err, "the server's own output must be accepted back verbatim")
-	require.NoError(t, s.Tasks().UpdateTask(ctx, taskID, reposted))
+	require.NoError(t, s.Tasks().UpdateTask(ctx, taskID, reposted, "test-editor"))
 
 	after, err := s.Tasks().GetTaskById(ctx, taskID)
 	require.NoError(t, err)
@@ -297,7 +297,7 @@ func TestTaskMediaAnnotations(t *testing.T) {
 		MediaIds: []int32{int32(mediaA), int32(mediaB)},
 	})
 	require.NoError(t, err)
-	require.NoError(t, s.Tasks().UpdateTask(ctx, taskID, bare))
+	require.NoError(t, s.Tasks().UpdateTask(ctx, taskID, bare, "test-editor"))
 
 	cleared, err := s.Tasks().GetTaskById(ctx, taskID)
 	require.NoError(t, err)

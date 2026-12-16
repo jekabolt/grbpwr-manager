@@ -394,7 +394,7 @@ func (s *Server) UpdateTask(ctx context.Context, req *pb_admin.UpdateTaskRequest
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "%v", err)
 	}
-	if err := s.repo.Tasks().UpdateTask(ctx, int(req.Id), ti); err != nil {
+	if err := s.repo.Tasks().UpdateTask(ctx, int(req.Id), ti, authsrv.GetAdminUsername(ctx)); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, status.Errorf(codes.NotFound, "task not found")
 		}
@@ -495,6 +495,42 @@ func (s *Server) ListTaskComments(ctx context.Context, req *pb_admin.ListTaskCom
 		pbComments = append(pbComments, dto.ConvertEntityTaskCommentToPb(&comments[i]))
 	}
 	return &pb_admin.ListTaskCommentsResponse{Comments: pbComments}, nil
+}
+
+// ListTaskDescriptionVersions returns a task's description history, newest first (0504).
+func (s *Server) ListTaskDescriptionVersions(ctx context.Context, req *pb_admin.ListTaskDescriptionVersionsRequest) (*pb_admin.ListTaskDescriptionVersionsResponse, error) {
+	if req.TaskId <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "task_id is required")
+	}
+	versions, err := s.repo.Tasks().ListTaskDescriptionVersions(ctx, int(req.TaskId))
+	if err != nil {
+		slog.Default().ErrorContext(ctx, "can't list task description versions", slog.String("err", err.Error()))
+		return nil, status.Error(codes.Internal, "can't list task description versions")
+	}
+	pbVersions := make([]*pb_admin.TaskDescriptionVersion, 0, len(versions))
+	for i := range versions {
+		pbVersions = append(pbVersions, dto.ConvertEntityTaskDescriptionVersionToPb(&versions[i]))
+	}
+	return &pb_admin.ListTaskDescriptionVersionsResponse{Versions: pbVersions}, nil
+}
+
+// GetTaskDescriptionVersion returns one description version; NotFound when it is not the task's.
+func (s *Server) GetTaskDescriptionVersion(ctx context.Context, req *pb_admin.GetTaskDescriptionVersionRequest) (*pb_admin.GetTaskDescriptionVersionResponse, error) {
+	if req.TaskId <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "task_id is required")
+	}
+	if req.VersionId <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "version_id is required")
+	}
+	v, err := s.repo.Tasks().GetTaskDescriptionVersion(ctx, int(req.TaskId), int(req.VersionId))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, status.Error(codes.NotFound, "description version not found")
+		}
+		slog.Default().ErrorContext(ctx, "can't get task description version", slog.String("err", err.Error()))
+		return nil, status.Error(codes.Internal, "can't get task description version")
+	}
+	return &pb_admin.GetTaskDescriptionVersionResponse{Version: dto.ConvertEntityTaskDescriptionVersionToPb(v)}, nil
 }
 
 // ListTasks lists tasks with optional placement and linked-entity filters.

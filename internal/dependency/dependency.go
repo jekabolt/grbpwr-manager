@@ -662,7 +662,9 @@ type (
 	Tasks interface {
 		AddTask(ctx context.Context, t *entity.Task) (int, error)
 		GetTaskById(ctx context.Context, id int) (*entity.Task, error)
-		UpdateTask(ctx context.Context, id int, t *entity.TaskInsert) error
+		// UpdateTask: editor (the caller's username) authors the description version the write
+		// records (0504).
+		UpdateTask(ctx context.Context, id int, t *entity.TaskInsert, editor string) error
 		// MoveTask: a zero board ref keeps the current board; entity.ErrTaskBoardNotFound when the ref
 		// names no board.
 		MoveTask(ctx context.Context, id int, board entity.TaskBoardRef, status entity.TaskStatus, position int, changedBy string) error
@@ -673,6 +675,11 @@ type (
 		ListTaskIdsToAutoArchive(ctx context.Context, closedBefore time.Time) ([]int, error)
 		AddTaskComment(ctx context.Context, c *entity.TaskCommentInsert, author string) (int, error)
 		ListTaskComments(ctx context.Context, taskID int) ([]entity.TaskComment, error)
+		// ListTaskDescriptionVersions: newest first, full texts; a missing task has none (0504).
+		ListTaskDescriptionVersions(ctx context.Context, taskID int) ([]entity.TaskDescriptionVersion, error)
+		// GetTaskDescriptionVersion: sql.ErrNoRows (wrapped) when the version is missing or belongs
+		// to another task.
+		GetTaskDescriptionVersion(ctx context.Context, taskID, versionID int) (*entity.TaskDescriptionVersion, error)
 		ArchiveTask(ctx context.Context, id int) error
 		UnarchiveTask(ctx context.Context, id int) error
 

@@ -1305,6 +1305,19 @@ service AdminService {
     option (google.api.http) = {get: "/api/admin/task/{task_id}/comments"};
   }
 
+  // ListTaskDescriptionVersions returns a task's description history, newest first, with full texts
+  // (the client diffs locally). One version = one edit session of one author. rd(tasks).
+  rpc ListTaskDescriptionVersions(ListTaskDescriptionVersionsRequest) returns (ListTaskDescriptionVersionsResponse) {
+    option (google.api.http) = {get: "/api/admin/task/{task_id}/description/versions"};
+  }
+
+  // GetTaskDescriptionVersion returns one description version of a task; NotFound when the version
+  // does not belong to the task. Restore has no rpc: the client saves the old text with UpdateTask,
+  // which records a new version. rd(tasks).
+  rpc GetTaskDescriptionVersion(GetTaskDescriptionVersionRequest) returns (GetTaskDescriptionVersionResponse) {
+    option (google.api.http) = {get: "/api/admin/task/{task_id}/description/versions/{version_id}"};
+  }
+
   // ListTasks lists tasks with optional board/status/assignee filters. Declared
   // last (see route-ordering note above) so GET /task/list is not shadowed by
   // GET /task/{id}.
@@ -8751,6 +8764,36 @@ message ListTaskCommentsRequest {
 
 message ListTaskCommentsResponse {
   repeated common.TaskComment comments = 1;
+}
+
+// TaskDescriptionVersion is one edit session of a task description: autosaves of the same author
+// within 10 minutes of the previous save update the same version. The author pair is the one
+// TaskComment carries.
+message TaskDescriptionVersion {
+  int32 id = 1;
+  int32 task_id = 2;
+  string description = 3; // full text of this version; "" when the description was cleared
+  string author = 4; // AdminAccount.username as of writing; "" when unknown (backfill)
+  int32 author_id = 5; // live link to the author's account; 0 = the account is gone or unknown
+  google.protobuf.Timestamp created_at = 6; // start of the edit session
+  google.protobuf.Timestamp updated_at = 7; // last save of the edit session
+}
+
+message ListTaskDescriptionVersionsRequest {
+  int32 task_id = 1;
+}
+
+message ListTaskDescriptionVersionsResponse {
+  repeated TaskDescriptionVersion versions = 1; // newest first
+}
+
+message GetTaskDescriptionVersionRequest {
+  int32 task_id = 1;
+  int32 version_id = 2;
+}
+
+message GetTaskDescriptionVersionResponse {
+  TaskDescriptionVersion version = 1;
 }
 
 message ArchiveTaskRequest {

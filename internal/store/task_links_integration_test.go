@@ -82,7 +82,7 @@ func TestTaskAssigneesRoundTrip(t *testing.T) {
 		Title:     "мультиасайн сужен " + suffix,
 		Assignees: []string{b},
 		Priority:  entity.TaskPriorityUnknown,
-	}))
+	}, "test-editor"))
 	got, err = s.Tasks().GetTaskById(ctx, taskID)
 	require.NoError(t, err)
 	require.Equal(t, []string{b}, got.Assignees, "сохранение обязано ЗАМЕНИТЬ список целиком, а не дополнить его")
@@ -96,7 +96,7 @@ func TestTaskAssigneesRoundTrip(t *testing.T) {
 	require.NoError(t, s.Tasks().UpdateTask(ctx, taskID, &entity.TaskInsert{
 		Title:    "мультиасайн снят " + suffix,
 		Priority: entity.TaskPriorityUnknown,
-	}))
+	}, "test-editor"))
 	got, err = s.Tasks().GetTaskById(ctx, taskID)
 	require.NoError(t, err)
 	require.Empty(t, got.Assignees)
