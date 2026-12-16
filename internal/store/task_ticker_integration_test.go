@@ -84,7 +84,8 @@ func TestTaskTickersNumberPerBoardMoveAndSearch(t *testing.T) {
 	require.NoError(t, err)
 	legacyID := int(legacyID64)
 	t.Cleanup(func() { _, _ = testDB.ExecContext(context.Background(), `DELETE FROM task WHERE id = ?`, legacyID) })
-	require.Empty(t, get(legacyID).Ticker)
+	// The next read numbers it.
+	require.Equal(t, keyA+"-3", get(legacyID).Ticker)
 	t4 := addTickerTask(ctx, t, s, "ticker four", a)
 	require.Equal(t, keyA+"-3", get(legacyID).Ticker)
 	require.Equal(t, keyA+"-4", get(t4).Ticker)

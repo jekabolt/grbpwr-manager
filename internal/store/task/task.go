@@ -465,6 +465,11 @@ func (s *Store) DeleteTaskChecklistItem(ctx context.Context, id int) error {
 
 // GetTaskById returns a task with its labels and resolved media.
 func (s *Store) GetTaskById(ctx context.Context, id int) (*entity.Task, error) {
+	// Before the read: it numbers a task an older binary left without a number.
+	tickers, err := s.boardTickerMap(ctx)
+	if err != nil {
+		return nil, err
+	}
 	t, err := storeutil.QueryNamedOne[entity.Task](ctx, s.DB,
 		`SELECT * FROM task WHERE id = :id`, map[string]any{"id": id})
 	if err != nil {
@@ -534,10 +539,6 @@ func (s *Store) GetTaskById(ctx context.Context, id int) (*entity.Task, error) {
 	t.SubtaskTotal = counts[id].Total
 	t.SubtaskDone = counts[id].Done
 	t.StatusHistory = history
-	tickers, err := s.boardTickerMap(ctx)
-	if err != nil {
-		return nil, err
-	}
 	t.Ticker = FormatTaskTicker(tickers[t.BoardId], t.BoardNumber)
 	return &t, nil
 }

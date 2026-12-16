@@ -192,6 +192,9 @@ func (s *Store) boardTickerMap(ctx context.Context) (map[int]string, error) {
 	if err := s.ensureBoardTickers(ctx); err != nil {
 		return nil, err
 	}
+	if err := s.ensureTaskNumbers(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := storeutil.QueryListNamed[boardTickerRow](ctx, s.DB,
 		`SELECT id, name, ticker FROM task_board`, map[string]any{})
 	if err != nil {
@@ -296,4 +299,26 @@ func numberUnnumbered(ctx context.Context, db dependency.DB, boardID int) error 
 		}
 	}
 	return nil
+}
+
+// ensureTaskNumbers numbers the tasks an older binary inserted without a number (deploy overlap,
+// rollback) on every board that has one, so a read never shows a task without its ticker. Normally a
+// single COUNT that finds nothing.
+func (s *Store) ensureTaskNumbers(ctx context.Context) error {
+	boards, err := storeutil.QueryScalarListNamed[int](ctx, s.DB,
+		`SELECT DISTINCT board_id FROM task WHERE board_number IS NULL ORDER BY board_id`, map[string]any{})
+	if err != nil {
+		return fmt.Errorf("failed to find unnumbered tasks: %w", err)
+	}
+	if len(boards) == 0 {
+		return nil
+	}
+	return s.txFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
+		for _, boardID := range boards {
+			if err := numberUnnumbered(ctx, rep.DB(), boardID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
