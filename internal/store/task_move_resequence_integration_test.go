@@ -40,7 +40,7 @@ func TestMoveTaskLandsInSlotOnGappedColumn(t *testing.T) {
 	s, err := NewForTest(ctx, *testCfg)
 	require.NoError(t, err)
 
-	boardID, err := s.Tasks().AddTaskBoard(ctx, fmt.Sprintf("resequence-%d", time.Now().UTC().UnixNano()), "test-resequence")
+	boardID, err := s.Tasks().AddTaskBoard(ctx, fmt.Sprintf("resequence-%d", time.Now().UTC().UnixNano()), "", "test-resequence")
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		_, _ = testDB.ExecContext(context.Background(), `DELETE FROM task WHERE board_id = ?`, boardID)

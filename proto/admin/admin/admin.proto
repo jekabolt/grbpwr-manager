@@ -8656,6 +8656,9 @@ message ReorderTaskBoardsResponse {
 
 message AddTaskBoardRequest {
   string name = 1; // required; trimmed, 1..64 chars
+  // Optional ticker (task key prefix); "" = derived from the name. Same rules as
+  // UpdateTaskBoardRequest.ticker; taken by another board = ALREADY_EXISTS.
+  string ticker = 2;
 }
 
 message AddTaskBoardResponse {

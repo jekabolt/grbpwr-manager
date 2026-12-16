@@ -682,7 +682,7 @@ type (
 		// GetTaskBoardById: sql.ErrNoRows (wrapped) when missing.
 		GetTaskBoardById(ctx context.Context, id int) (*entity.TaskBoardEntry, error)
 		// AddTaskBoard appends a custom board; a taken name is a unique violation.
-		AddTaskBoard(ctx context.Context, name, createdBy string) (int, error)
+		AddTaskBoard(ctx context.Context, name, ticker, createdBy string) (int, error)
 		// ReorderTaskBoards atomically assigns positions 0..n-1. ids must name every current board
 		// exactly once or it returns entity.ErrTaskBoardSetMismatch without changing any position.
 		ReorderTaskBoards(ctx context.Context, ids []int) ([]entity.TaskBoardEntry, error)

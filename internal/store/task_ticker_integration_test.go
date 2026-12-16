@@ -44,9 +44,9 @@ func TestTaskTickersNumberPerBoardMoveAndSearch(t *testing.T) {
 	require.Equal(t, "CNT", seeded[6])
 
 	suffix := time.Now().UTC().UnixNano()
-	a, err := s.Tasks().AddTaskBoard(ctx, fmt.Sprintf("лекало фичи-%d", suffix), "task-ticker-test")
+	a, err := s.Tasks().AddTaskBoard(ctx, fmt.Sprintf("лекало фичи-%d", suffix), "", "task-ticker-test")
 	require.NoError(t, err)
-	b, err := s.Tasks().AddTaskBoard(ctx, fmt.Sprintf("лекало фичи-%d-2", suffix), "task-ticker-test")
+	b, err := s.Tasks().AddTaskBoard(ctx, fmt.Sprintf("лекало фичи-%d-2", suffix), "", "task-ticker-test")
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		_, _ = testDB.ExecContext(context.Background(), `DELETE FROM task WHERE board_id IN (?, ?)`, a, b)
@@ -61,6 +61,17 @@ func TestTaskTickersNumberPerBoardMoveAndSearch(t *testing.T) {
 	require.Regexp(t, `^LEKF[0-9]*$`, bb.Ticker.String)
 	require.NotEqual(t, ba.Ticker.String, bb.Ticker.String)
 	keyA, keyB := ba.Ticker.String, bb.Ticker.String
+
+	// A ticker given on create is kept; one another board has is refused.
+	given := fmt.Sprintf("Z%d", suffix%1000000)
+	c, err := s.Tasks().AddTaskBoard(ctx, fmt.Sprintf("given-%d", suffix), given, "task-ticker-test")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Tasks().DeleteTaskBoard(context.Background(), c, 0) })
+	bc, err := s.Tasks().GetTaskBoardById(ctx, c)
+	require.NoError(t, err)
+	require.Equal(t, given, bc.Ticker.String)
+	_, err = s.Tasks().AddTaskBoard(ctx, fmt.Sprintf("given-%d-2", suffix), keyA, "task-ticker-test")
+	require.ErrorIs(t, err, entity.ErrTaskBoardTickerTaken)
 
 	t1 := addTickerTask(ctx, t, s, "ticker one", a)
 	t2 := addTickerTask(ctx, t, s, "ticker two", a)

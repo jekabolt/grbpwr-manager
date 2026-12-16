@@ -38,6 +38,8 @@ var (
 	ErrTaskBoardMoveTarget = errors.New("invalid board to move tasks to")
 	// ErrTaskBoardSetMismatch — a reorder did not name every current board exactly once.
 	ErrTaskBoardSetMismatch = errors.New("board ids must contain every existing board exactly once")
+	// ErrTaskBoardTickerTaken — the ticker asked for a new board is already another board's.
+	ErrTaskBoardTickerTaken = errors.New("another board already uses this ticker")
 	// ErrTaskBoardTickerInvalid — a board ticker must be a letter then up to 7 letters/digits.
 	ErrTaskBoardTickerInvalid = errors.New("ticker must be 1-8 latin letters or digits, starting with a letter")
 )

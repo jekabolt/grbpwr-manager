@@ -191,7 +191,7 @@ func TestAddTaskBoardTrimsAndStamps(t *testing.T) {
 	repo := mocks.NewMockRepository(t)
 	tasks := mocks.NewMockTasks(t)
 	repo.EXPECT().Tasks().Return(tasks)
-	tasks.EXPECT().AddTaskBoard(mock.Anything, "samples", "olya").Return(7, nil)
+	tasks.EXPECT().AddTaskBoard(mock.Anything, "samples", "", "olya").Return(7, nil)
 	tasks.EXPECT().GetTaskBoardById(mock.Anything, 7).Return(&entity.TaskBoardEntry{Id: 7, Name: "samples", Position: 6}, nil)
 
 	ctx := authsrv.PutAdminUsername(context.Background(), "olya")
@@ -217,7 +217,7 @@ func TestAddTaskBoardNameValidation(t *testing.T) {
 	tasks := mocks.NewMockTasks(t)
 	repo.EXPECT().Tasks().Return(tasks)
 	long := strings.Repeat("я", entity.TaskBoardNameMaxLen)
-	tasks.EXPECT().AddTaskBoard(mock.Anything, long, "").Return(8, nil)
+	tasks.EXPECT().AddTaskBoard(mock.Anything, long, "", "").Return(8, nil)
 	tasks.EXPECT().GetTaskBoardById(mock.Anything, 8).Return(&entity.TaskBoardEntry{Id: 8, Name: long}, nil)
 	if _, err := (&Server{repo: repo}).AddTaskBoard(context.Background(), &pb_admin.AddTaskBoardRequest{Name: long}); err != nil {
 		t.Errorf("64-character name must pass: %v", err)
@@ -229,7 +229,7 @@ func TestAddTaskBoardDuplicateNameIsAlreadyExists(t *testing.T) {
 	tasks := mocks.NewMockTasks(t)
 	repo.EXPECT().Tasks().Return(tasks)
 	dup := errors.New("1062")
-	tasks.EXPECT().AddTaskBoard(mock.Anything, "Design", "").Return(0, dup)
+	tasks.EXPECT().AddTaskBoard(mock.Anything, "Design", "", "").Return(0, dup)
 	repo.EXPECT().IsErrUniqueViolation(dup).Return(true)
 
 	_, err := (&Server{repo: repo}).AddTaskBoard(context.Background(), &pb_admin.AddTaskBoardRequest{Name: "Design"})
@@ -321,5 +321,31 @@ func TestDeleteTaskBoardValidation(t *testing.T) {
 	}
 	if _, err := s.DeleteTaskBoard(context.Background(), &pb_admin.DeleteTaskBoardRequest{Id: 3, MoveToId: -2}); status.Code(err) != codes.InvalidArgument {
 		t.Errorf("negative move_to_id: want InvalidArgument, got %v", err)
+	}
+}
+
+func TestAddTaskBoardTicker(t *testing.T) {
+	repo := mocks.NewMockRepository(t)
+	tasks := mocks.NewMockTasks(t)
+	repo.EXPECT().Tasks().Return(tasks)
+	tasks.EXPECT().AddTaskBoard(mock.Anything, "summer drop", "SUMD", "").Return(9, nil)
+	tasks.EXPECT().GetTaskBoardById(mock.Anything, 9).Return(&entity.TaskBoardEntry{Id: 9, Name: "summer drop"}, nil)
+	if _, err := (&Server{repo: repo}).AddTaskBoard(context.Background(), &pb_admin.AddTaskBoardRequest{Name: "summer drop", Ticker: " sumd "}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	repo = mocks.NewMockRepository(t)
+	tasks = mocks.NewMockTasks(t)
+	repo.EXPECT().Tasks().Return(tasks)
+	tasks.EXPECT().AddTaskBoard(mock.Anything, "x", "DES", "").Return(0, entity.ErrTaskBoardTickerTaken)
+	_, err := (&Server{repo: repo}).AddTaskBoard(context.Background(), &pb_admin.AddTaskBoardRequest{Name: "x", Ticker: "DES"})
+	if status.Code(err) != codes.AlreadyExists {
+		t.Errorf("taken ticker: want AlreadyExists, got %v", err)
+	}
+
+	repo = mocks.NewMockRepository(t)
+	_, err = (&Server{repo: repo}).AddTaskBoard(context.Background(), &pb_admin.AddTaskBoardRequest{Name: "x", Ticker: "1AB"})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Errorf("bad ticker: want InvalidArgument, got %v", err)
 	}
 }

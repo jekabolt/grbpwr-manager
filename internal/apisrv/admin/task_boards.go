@@ -55,9 +55,18 @@ func (s *Server) AddTaskBoard(ctx context.Context, req *pb_admin.AddTaskBoardReq
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "%v", err)
 	}
+	var ticker string
+	if strings.TrimSpace(req.Ticker) != "" {
+		if ticker, err = dto.NormalizeTaskBoardTicker(req.Ticker); err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+	}
 	tasks := s.repo.Tasks()
-	id, err := tasks.AddTaskBoard(ctx, name, authsrv.GetAdminUsername(ctx))
+	id, err := tasks.AddTaskBoard(ctx, name, ticker, authsrv.GetAdminUsername(ctx))
 	if err != nil {
+		if errors.Is(err, entity.ErrTaskBoardTickerTaken) {
+			return nil, status.Error(codes.AlreadyExists, taskBoardTickerTakenMsg)
+		}
 		if s.repo.IsErrUniqueViolation(err) {
 			return nil, status.Error(codes.AlreadyExists, taskBoardNameTakenMsg)
 		}

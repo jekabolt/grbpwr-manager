@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jekabolt/grbpwr-manager/internal/dependency"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
@@ -93,8 +94,9 @@ func (s *Store) GetTaskBoardById(ctx context.Context, id int) (*entity.TaskBoard
 
 // AddTaskBoard creates a custom board (slug NULL) at the end of the rail and returns its id. A
 // name taken case-insensitively surfaces as a unique violation (uniq_task_board_name). Its ticker
-// is derived from the name, unique among the boards (the board rows are locked while choosing).
-func (s *Store) AddTaskBoard(ctx context.Context, name, createdBy string) (int, error) {
+// is the given one (already normalized; entity.ErrTaskBoardTickerTaken when another board has it)
+// or, when "", derived from the name, unique among the boards (the board rows are locked while choosing).
+func (s *Store) AddTaskBoard(ctx context.Context, name, ticker, createdBy string) (int, error) {
 	var id int
 	err := s.txFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
 		pos, err := storeutil.QueryCountNamed(ctx, rep.DB(),
@@ -110,9 +112,15 @@ func (s *Store) AddTaskBoard(ctx context.Context, name, createdBy string) (int, 
 		if err != nil {
 			return err
 		}
+		switch {
+		case ticker == "":
+			ticker = deriveBoardTicker(name, taken)
+		case taken[strings.ToUpper(ticker)]:
+			return entity.ErrTaskBoardTickerTaken
+		}
 		id, err = storeutil.ExecNamedLastId(ctx, rep.DB(),
 			`INSERT INTO task_board (name, ticker, position, created_by) VALUES (:name, :ticker, :position, :createdBy)`,
-			map[string]any{"name": name, "ticker": deriveBoardTicker(name, taken), "position": pos, "createdBy": createdBy})
+			map[string]any{"name": name, "ticker": ticker, "position": pos, "createdBy": createdBy})
 		if err != nil {
 			return fmt.Errorf("failed to insert task board: %w", err)
 		}

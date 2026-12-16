@@ -31,9 +31,9 @@ func TestTaskBoardsReorderRequiresExactSetAndPersistsPositions(t *testing.T) {
 	originalIDs := boardIDs(original)
 
 	suffix := time.Now().UTC().UnixNano()
-	first, err := s.Tasks().AddTaskBoard(ctx, fmt.Sprintf("reorder-a-%d", suffix), "board-reorder-test")
+	first, err := s.Tasks().AddTaskBoard(ctx, fmt.Sprintf("reorder-a-%d", suffix), "", "board-reorder-test")
 	require.NoError(t, err)
-	second, err := s.Tasks().AddTaskBoard(ctx, fmt.Sprintf("reorder-b-%d", suffix), "board-reorder-test")
+	second, err := s.Tasks().AddTaskBoard(ctx, fmt.Sprintf("reorder-b-%d", suffix), "", "board-reorder-test")
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		_ = s.Tasks().DeleteTaskBoard(context.Background(), first, 0)
