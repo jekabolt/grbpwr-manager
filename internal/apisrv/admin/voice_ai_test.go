@@ -65,6 +65,17 @@ func TestParseVoiceWAV(t *testing.T) {
 	_, err = parseVoiceWAV(eight)
 	require.Error(t, err, "8-bit is refused")
 
+	// A second fmt (or data) chunk is ambiguous: refused, whatever the first one said.
+	dup := testWAV(1000)
+	extra := append([]byte{}, dup[12:36]...) // the fmt chunk again
+	dup = append(append(append([]byte{}, dup[:36]...), extra...), dup[36:]...)
+	_, err = parseVoiceWAV(dup)
+	require.Error(t, err, "duplicate fmt")
+	dd := testWAV(1000)
+	dd = append(dd, dd[36:]...)
+	_, err = parseVoiceWAV(dd)
+	require.Error(t, err, "duplicate data")
+
 	// A header written before the length was known (data size 0xFFFFFFFF) reads what is there.
 	open := testWAV(1000)
 	binary.LittleEndian.PutUint32(open[40:], 0xFFFFFFFF)

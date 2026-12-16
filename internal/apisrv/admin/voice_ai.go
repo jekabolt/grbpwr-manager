@@ -182,22 +182,24 @@ func parseVoiceWAV(b []byte) (voiceWAVInfo, error) {
 		dataLen              int
 		haveData             bool
 	)
+	// Every chunk is read and any ambiguity refused: one `fmt ` before one `data`, nothing else
+	// repeated — a second fmt or data chunk could make a provider decode a longer recording than
+	// the header this check read.
 	for off := 12; off+8 <= len(b); {
 		id := string(b[off : off+4])
 		size := int(binary.LittleEndian.Uint32(b[off+4 : off+8]))
 		body := off + 8
 		end := body + size
-		if size < 0 || end > len(b) || end < body {
-			if id == "data" {
-				// A header written before the length was known: take what is there.
-				end = len(b)
-			} else {
+		if end > len(b) {
+			if id != "data" {
 				return voiceWAVInfo{}, errors.New("recording is a damaged WAV file")
 			}
+			// A header written before the length was known: take what is there.
+			end = len(b)
 		}
 		switch id {
 		case "fmt ":
-			if end-body < 16 {
+			if haveFmt || haveData || end-body < 16 {
 				return voiceWAVInfo{}, errors.New("recording is a damaged WAV file")
 			}
 			format = binary.LittleEndian.Uint16(b[body:])
@@ -207,11 +209,11 @@ func parseVoiceWAV(b []byte) (voiceWAVInfo, error) {
 			bits = binary.LittleEndian.Uint16(b[body+14:])
 			haveFmt = true
 		case "data":
+			if !haveFmt || haveData {
+				return voiceWAVInfo{}, errors.New("recording is a damaged WAV file")
+			}
 			dataLen = end - body
 			haveData = true
-		}
-		if haveFmt && haveData {
-			break
 		}
 		off = end + (size & 1) // chunks are word-aligned
 	}
