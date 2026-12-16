@@ -209,46 +209,32 @@ func (s *Store) MoveTask(ctx context.Context, id int, board entity.TaskBoardRef,
 			return err
 		}
 
-		// 1) Close the gap left in the source column. Archived tasks are outside
-		// the position sequence, so they are excluded here and below.
+		// Columns are re-sequenced from their ORDER, never shifted by arithmetic: a shift
+		// (`position >= :pos`) assumes the column is already a gap-free 0..n-1, and a column
+		// with a hole (a hard-deleted card, rows written by an older binary) then received
+		// the card one or more slots above where it was dropped.
+		//
+		// 1) Place the task in its new column; its position is settled by step 3.
 		if err := storeutil.ExecNamed(ctx, rep.DB(), `
-			UPDATE task SET position = position - 1
-			WHERE board_id = :boardId AND status = :status AND archived_at IS NULL AND position > :pos`,
-			map[string]any{"boardId": cur.BoardId, "status": string(cur.Status), "pos": cur.Position}); err != nil {
-			return fmt.Errorf("failed to compact source column: %w", err)
-		}
-
-		// 2) Clamp the target position to the target column's current size
-		// (excluding this task, which is not yet placed there).
-		n, err := storeutil.QueryCountNamed(ctx, rep.DB(), `
-			SELECT COUNT(*) FROM task WHERE board_id = :boardId AND status = :status AND archived_at IS NULL AND id != :id`,
-			map[string]any{"boardId": target.Id, "status": string(status), "id": id})
-		if err != nil {
-			return fmt.Errorf("failed to size target column: %w", err)
-		}
-		if position < 0 {
-			position = 0
-		}
-		if position > n {
-			position = n
-		}
-
-		// 3) Open a slot in the target column.
-		if err := storeutil.ExecNamed(ctx, rep.DB(), `
-			UPDATE task SET position = position + 1
-			WHERE board_id = :boardId AND status = :status AND archived_at IS NULL AND id != :id AND position >= :pos`,
-			map[string]any{"boardId": target.Id, "status": string(status), "id": id, "pos": position}); err != nil {
-			return fmt.Errorf("failed to open target slot: %w", err)
-		}
-
-		// 4) Place the task.
-		if err := storeutil.ExecNamed(ctx, rep.DB(), `
-			UPDATE task SET board_id = :boardId, board = :board, status = :status, position = :pos WHERE id = :id`,
-			map[string]any{"boardId": target.Id, "board": string(target.legacy()), "status": string(status), "pos": position, "id": id}); err != nil {
+			UPDATE task SET board_id = :boardId, board = :board, status = :status WHERE id = :id`,
+			map[string]any{"boardId": target.Id, "board": string(target.legacy()), "status": string(status), "id": id}); err != nil {
 			return fmt.Errorf("failed to place task: %w", err)
 		}
 
-		// 5) Stamp the actual start the FIRST time the card enters in_progress. The
+		// 2) Close the gap left in the source column.
+		if cur.BoardId != target.Id || cur.Status != status {
+			if err := resequenceColumn(ctx, rep.DB(), cur.BoardId, cur.Status, 0, 0); err != nil {
+				return fmt.Errorf("failed to compact source column: %w", err)
+			}
+		}
+
+		// 3) Insert the task at `position` of the target column (clamped to its size) and
+		// renumber the column 0..n-1.
+		if err := resequenceColumn(ctx, rep.DB(), target.Id, status, id, position); err != nil {
+			return fmt.Errorf("failed to place task in target column: %w", err)
+		}
+
+		// 4) Stamp the actual start the FIRST time the card enters in_progress. The
 		// `started_at IS NULL` guard makes it idempotent — a later re-entry keeps the
 		// original start.
 		if status == entity.TaskStatusInProgress {
@@ -277,13 +263,63 @@ func (s *Store) MoveTask(ctx context.Context, id int, board entity.TaskBoardRef,
 	return nil
 }
 
-// DeleteTask deletes a task by id (labels, media, comments, checklist cascade).
+// DeleteTask deletes a task by id (labels, media, comments, checklist cascade) and closes the
+// gap it leaves in its column, so active positions stay gap-free.
 func (s *Store) DeleteTask(ctx context.Context, id int) error {
-	if err := storeutil.ExecNamed(ctx, s.DB,
-		`DELETE FROM task WHERE id = :id`, map[string]any{"id": id}); err != nil {
-		return fmt.Errorf("failed to delete task: %w", err)
+	return s.txFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
+		cur, err := storeutil.QueryNamedOne[taskPlacement](ctx, rep.DB(),
+			`SELECT board_id, status, position FROM task WHERE id = :id AND archived_at IS NULL`, map[string]any{"id": id})
+		active := err == nil
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("failed to read task placement: %w", err)
+		}
+		if err := storeutil.ExecNamed(ctx, rep.DB(),
+			`DELETE FROM task WHERE id = :id`, map[string]any{"id": id}); err != nil {
+			return fmt.Errorf("failed to delete task: %w", err)
+		}
+		if active {
+			if err := resequenceColumn(ctx, rep.DB(), cur.BoardId, cur.Status, 0, 0); err != nil {
+				return fmt.Errorf("failed to compact column after delete: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// resequenceColumn renumbers the active cards of one (board, status) column 0..n-1 in their
+// current order (position, then id). With insertId > 0 that card is taken out of the order and
+// put back at index insertAt, clamped to the column. Archived cards keep their frozen position.
+// Rows are locked, so two concurrent moves into one column serialise instead of interleaving.
+func resequenceColumn(ctx context.Context, db dependency.DB, boardId int, status entity.TaskStatus, insertId, insertAt int) error {
+	ids, err := storeutil.QueryListNamed[columnCard](ctx, db, `
+		SELECT id FROM task
+		WHERE board_id = :boardId AND status = :status AND archived_at IS NULL AND id != :insertId
+		ORDER BY position, id
+		FOR UPDATE`,
+		map[string]any{"boardId": boardId, "status": string(status), "insertId": insertId})
+	if err != nil {
+		return fmt.Errorf("failed to read column: %w", err)
+	}
+	order := make([]int, 0, len(ids)+1)
+	for _, c := range ids {
+		order = append(order, c.Id)
+	}
+	if insertId > 0 {
+		at := min(max(insertAt, 0), len(order))
+		order = append(order[:at], append([]int{insertId}, order[at:]...)...)
+	}
+	for i, cardId := range order {
+		if err := storeutil.ExecNamed(ctx, db,
+			`UPDATE task SET position = :pos WHERE id = :id AND position <> :pos`,
+			map[string]any{"pos": i, "id": cardId}); err != nil {
+			return fmt.Errorf("failed to renumber card %d: %w", cardId, err)
+		}
 	}
 	return nil
+}
+
+type columnCard struct {
+	Id int `db:"id"`
 }
 
 // ArchiveTask soft-archives an active task (hidden from the board, restorable) and
