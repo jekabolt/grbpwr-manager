@@ -11,7 +11,7 @@ import (
 
 var _ = context.Background
 
-// ---- admin (518 rpc) ----
+// ---- admin (519 rpc) ----
 
 func (c *Client) AccrueCorporationTax(ctx context.Context, in *admin.AccrueCorporationTaxRequest) (*admin.AccrueCorporationTaxResponse, error) {
 	out := new(admin.AccrueCorporationTaxResponse)
@@ -3648,6 +3648,14 @@ func (c *Client) SuggestTechCardSeamHints(ctx context.Context, in *admin.Suggest
 func (c *Client) SyncColorwayCostFromOwningStyle(ctx context.Context, in *admin.SyncColorwayCostFromOwningStyleRequest) (*admin.SyncColorwayCostFromOwningStyleResponse, error) {
 	out := new(admin.SyncColorwayCostFromOwningStyleResponse)
 	if err := c.call(ctx, "POST", "/api/admin/colorways/{colorway_id}/cost/sync", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) TranscribeVoice(ctx context.Context, in *admin.TranscribeVoiceRequest) (*admin.TranscribeVoiceResponse, error) {
+	out := new(admin.TranscribeVoiceResponse)
+	if err := c.call(ctx, "POST", "/api/admin/ai/voice", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil

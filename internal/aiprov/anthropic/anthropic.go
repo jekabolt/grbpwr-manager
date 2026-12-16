@@ -257,6 +257,10 @@ func buildRequest(model string, req aiprov.ChatRequest) ([]byte, error) {
 		// A message with no user text is a 400 at Anthropic; pictures alone say nothing either.
 		return nil, fmt.Errorf("%s: a message needs a user prompt", provider)
 	}
+	if req.Audio != nil {
+		// The Messages API takes no audio input: refuse before the wire, so the router moves on.
+		return nil, fmt.Errorf("%s: this provider does not accept audio", provider)
+	}
 	var user any = textTurn{Role: "user", Content: req.User}
 	if len(req.ImageURLs) > 0 || req.UserAsParts {
 		// UserAsParts: the caller's legacy multimodal shape even with no pictures — a one-block list.

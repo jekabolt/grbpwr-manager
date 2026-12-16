@@ -1112,6 +1112,11 @@ var allowlist = map[string]entity.AccessLevel{
 	// nothing; what it can do is spend the AI key, so it is WRITE class (a suspended team cannot) and
 	// the feature gate asks for `ai`. The per-admin hourly window in the handler bounds the spend.
 	"TranslateFields": entity.AccessWrite,
+	// TranscribeVoice (lekalo L) — the mic of the task description and of library notes: two
+	// sections (tasks, files), one section per method, so like TranslateFields it is allowlisted as
+	// WRITE class. It stores nothing; what it spends is the AI key — feature gate `ai`, a per-admin
+	// hourly window and a concurrency cap in the handler.
+	"TranscribeVoice": entity.AccessWrite,
 	// ListTeamMembers (teams W) — the workspace screen's people block: every member of a team opens
 	// it and sees the team's people, their roles and section rights (W spec Q3, default (a): members
 	// see each other's sections). Moved here from rd(SectionAccounts), which a team member is never

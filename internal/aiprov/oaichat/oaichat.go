@@ -32,6 +32,7 @@ package oaichat
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -299,6 +300,13 @@ type contentPart struct {
 	Type     string        `json:"type"`
 	Text     string        `json:"text,omitempty"`
 	ImageURL *imagePartURL `json:"image_url,omitempty"`
+	// InputAudio is the `input_audio` part: {"type":"input_audio","input_audio":{"data":b64,"format":"wav"}}.
+	InputAudio *inputAudio `json:"input_audio,omitempty"`
+}
+
+type inputAudio struct {
+	Data   string `json:"data"`
+	Format string `json:"format"`
 }
 
 // imagePartURL is the nested object the wire format wants: {"image_url":{"url":"…"}}. Flattening it
@@ -365,7 +373,7 @@ type openAIRequest struct {
 func (c *Client) buildRequest(model string, req aiprov.ChatRequest, opt Options) ([]byte, int, error) {
 	p := c.provider()
 	var user any = textMessage{Role: "user", Content: req.User}
-	parts := len(req.ImageURLs) > 0 || opt.PartsAlways
+	parts := len(req.ImageURLs) > 0 || opt.PartsAlways || req.Audio != nil
 	if parts {
 		if strings.TrimSpace(req.User) == "" {
 			return nil, 0, fmt.Errorf("%s: a multimodal request needs a prompt, pictures alone say nothing", p)
@@ -373,6 +381,14 @@ func (c *Client) buildRequest(model string, req aiprov.ChatRequest, opt Options)
 		content, err := buildContentParts(p, req.User, req.ImageURLs)
 		if err != nil {
 			return nil, 0, err
+		}
+		if req.Audio != nil {
+			if aiprov.AudioMIME(req.Audio.Format) == "" || len(req.Audio.Data) == 0 {
+				return nil, 0, fmt.Errorf("%s: audio part needs data in a known format", p)
+			}
+			content = append(content, contentPart{Type: "input_audio", InputAudio: &inputAudio{
+				Data: base64.StdEncoding.EncodeToString(req.Audio.Data), Format: req.Audio.Format,
+			}})
 		}
 		user = partsMessage{Role: "user", Content: content}
 	}

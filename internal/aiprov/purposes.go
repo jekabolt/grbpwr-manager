@@ -32,6 +32,8 @@ var purposes = []Purpose{
 		"tech card → analyse the construction", PurposeGroupChat, entity.AICapabilityChat},
 	{entity.AIPurposeNoteMarkdown, "note to markdown",
 		"the ✦ button in a library note", PurposeGroupChat, entity.AICapabilityChat},
+	{entity.AIPurposeVoiceMarkdown, "voice to text",
+		"the mic in a task description or a note — needs a model that hears audio", PurposeGroupChat, entity.AICapabilityChat},
 	{entity.AIPurposeEmailTranslate, "email translation",
 		"email campaigns → auto-translate", PurposeGroupChat, entity.AICapabilityChat},
 	{entity.AIPurposeTechPackTranslate, "tech-pack translation",

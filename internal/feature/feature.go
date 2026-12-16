@@ -278,6 +278,8 @@ var methodOverrides = map[string][]Key{
 	"GenerateDesignJoins":         {TechCards, AI},
 	// Allowlisted in rbac (four editors use it): core is its domain, ai the capability.
 	"TranslateFields": {Core, AI},
+	// Voice input: the mic of task descriptions and notes — allowlisted in rbac, core + ai.
+	"TranscribeVoice": {Core, AI},
 
 	// LIBRARY (media-files): copying a private file into media reads files and writes media, so both
 	// features must be on. The other library RPCs are allowlisted (Core) and the handler drops a

@@ -1912,6 +1912,19 @@ service AdminService {
     };
   }
 
+  // TranscribeVoice turns one dictated recording (the mic in a task description or
+  // a note) into text: the raw transcript plus the same words as tidy markdown.
+  // Like FormatLibraryNoteMarkdown it is a SUGGESTION and persists NOTHING — the
+  // audio lives in this request's memory only (never stored, never logged), the
+  // client inserts the markdown at the cursor and the write is the editor's own.
+  // Capped: WAV only, ≤ 5 minutes, ≤ 10 MB. No key → FailedPrecondition.
+  rpc TranscribeVoice(TranscribeVoiceRequest) returns (TranscribeVoiceResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/ai/voice"
+      body: "*"
+    };
+  }
+
   // EnhanceText rewrites ONE free-text field of a tech card — improve (fix errors,
   // clearer), expand (more detail), shorten, or prompt (the text as an
   // image-generation prompt, O-50) — for the small `ai ✦` button in the corner
@@ -8500,6 +8513,18 @@ message FormatLibraryNoteMarkdownResponse {
   // The suggestion. It is not stored anywhere: accepting it replaces the editor's
   // BUFFER, and the write is a normal SaveLibraryNoteContent with its CAS.
   string content = 1;
+}
+
+message TranscribeVoiceRequest {
+  // audio is the whole recording: a RIFF/WAVE file (16-bit PCM), ≤ 5 minutes.
+  bytes audio = 1;
+}
+
+message TranscribeVoiceResponse {
+  // raw is what was said, word for word, with punctuation.
+  string raw = 1;
+  // markdown is the same words tidied: paragraphs, lists where a list was dictated.
+  string markdown = 2;
 }
 
 // EnhanceTextMode is what the rewrite should do. UNKNOWN is refused

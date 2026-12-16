@@ -294,6 +294,7 @@ func TestAllowlistClasses(t *testing.T) {
 		"ListAdmins":                 entity.AccessRead,
 		"SetAccountSpecialties":      entity.AccessWrite,
 		"TranslateFields":            entity.AccessWrite,
+		"TranscribeVoice":            entity.AccessWrite,
 		"ListTeamMembers":            entity.AccessRead,
 		"GetTeamStorage":             entity.AccessRead,
 		"GetShop":                    entity.AccessRead,
