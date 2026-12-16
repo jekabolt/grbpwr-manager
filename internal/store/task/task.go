@@ -60,6 +60,15 @@ func (s *Store) AddTask(ctx context.Context, t *entity.Task) (int, error) {
 		if err := ensureProjectTopic(ctx, rep.DB(), t.ProjectTopicId); err != nil {
 			return err
 		}
+		// Tasks an older binary left unnumbered on this board go first, so numbers follow creation.
+		if err := numberUnnumbered(ctx, rep.DB(), board.Id); err != nil {
+			return err
+		}
+		number, err := allocTaskNumber(ctx, rep.DB(), board.Id)
+		if err != nil {
+			return err
+		}
+		t.BoardNumber = sql.NullInt32{Int32: int32(number), Valid: true}
 		// Append to the end of the target column. Archived tasks are excluded from
 		// position accounting (they are outside the visible sequence).
 		pos, err := storeutil.QueryCountNamed(ctx, rep.DB(),
@@ -71,6 +80,7 @@ func (s *Store) AddTask(ctx context.Context, t *entity.Task) (int, error) {
 		params := taskContentParams(&t.TaskInsert)
 		params["board"] = string(t.Board)
 		params["boardId"] = board.Id
+		params["boardNumber"] = number
 		params["status"] = string(t.Status)
 		params["position"] = pos
 		params["createdBy"] = t.CreatedBy
@@ -81,8 +91,8 @@ func (s *Store) AddTask(ctx context.Context, t *entity.Task) (int, error) {
 		// может быть ничьим предком.
 		params["parentTaskId"] = t.ParentTaskId
 		id, err = storeutil.ExecNamedLastId(ctx, rep.DB(), `
-			INSERT INTO task (title, description, board, board_id, status, position, priority, due_date, start_date, created_by, tech_card_id, product_id, order_uuid, archive_id, fitting_id, production_run_id, sample_id, project_topic_id, parent_task_id, started_at)
-			VALUES (:title, :description, :board, :boardId, :status, :position, :priority, :dueDate, :startDate, :createdBy, :techCardId, :productId, :orderUuid, :archiveId, :fittingId, :productionRunId, :sampleId, :projectTopicId, :parentTaskId,
+			INSERT INTO task (title, description, board, board_id, board_number, status, position, priority, due_date, start_date, created_by, tech_card_id, product_id, order_uuid, archive_id, fitting_id, production_run_id, sample_id, project_topic_id, parent_task_id, started_at)
+			VALUES (:title, :description, :board, :boardId, :boardNumber, :status, :position, :priority, :dueDate, :startDate, :createdBy, :techCardId, :productId, :orderUuid, :archiveId, :fittingId, :productionRunId, :sampleId, :projectTopicId, :parentTaskId,
 				CASE WHEN :status = 'in_progress' THEN UTC_TIMESTAMP() ELSE NULL END)`,
 			params)
 		if err != nil {
@@ -219,6 +229,12 @@ func (s *Store) MoveTask(ctx context.Context, id int, board entity.TaskBoardRef,
 			UPDATE task SET board_id = :boardId, board = :board, status = :status WHERE id = :id`,
 			map[string]any{"boardId": target.Id, "board": string(target.legacy()), "status": string(status), "id": id}); err != nil {
 			return fmt.Errorf("failed to place task: %w", err)
+		}
+		// A task that changes board takes the next number of its new board (LEK-12 → DES-40).
+		if target.Id != cur.BoardId {
+			if err := renumberTask(ctx, rep.DB(), id, target.Id); err != nil {
+				return err
+			}
 		}
 
 		// 2) Close the gap left in the source column.
@@ -518,6 +534,11 @@ func (s *Store) GetTaskById(ctx context.Context, id int) (*entity.Task, error) {
 	t.SubtaskTotal = counts[id].Total
 	t.SubtaskDone = counts[id].Done
 	t.StatusHistory = history
+	tickers, err := s.boardTickerMap(ctx)
+	if err != nil {
+		return nil, err
+	}
+	t.Ticker = FormatTaskTicker(tickers[t.BoardId], t.BoardNumber)
 	return &t, nil
 }
 
@@ -527,6 +548,11 @@ func (s *Store) GetTaskById(ctx context.Context, id int) (*entity.Task, error) {
 // position so a board renders directly. Search results use relevance ordering.
 func (s *Store) ListTasks(ctx context.Context, f entity.TaskListFilter) ([]entity.Task, int, error) {
 	limit, offset := clampPagination(f.Limit, f.Offset)
+	// Read first: it also derives a missing board ticker, which the ticker search below needs.
+	tickers, err := s.boardTickerMap(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 
 	filterParams := map[string]any{}
 	from := "task"
@@ -648,6 +674,16 @@ func (s *Store) ListTasks(ctx context.Context, f entity.TaskListFilter) ([]entit
 			where += " OR task.id = :queryTaskId"
 			filterParams["queryTaskId"] = queryTaskID
 		}
+		if bare := bareBoardNumberQuery(f.Query); bare > 0 {
+			// Bare digits (no #) are also a board number: 67 finds LEK-67 and DES-67.
+			where += " OR task.board_number = :queryBareNumber"
+			filterParams["queryBareNumber"] = bare
+		}
+		if ticker, number, ok := parseTickerQuery(f.Query); ok {
+			where += " OR (task.board_number = :queryBoardNumber AND task.board_id = (SELECT qtb.id FROM task_board qtb WHERE qtb.ticker = :queryTicker))"
+			filterParams["queryBoardNumber"] = number
+			filterParams["queryTicker"] = ticker
+		}
 		where += ")"
 	}
 
@@ -689,6 +725,7 @@ func (s *Store) ListTasks(ctx context.Context, f entity.TaskListFilter) ([]entit
 	if len(tasks) == 0 {
 		return tasks, total, nil
 	}
+	fillTaskTickers(tasks, tickers)
 	ids := make([]int, 0, len(tasks))
 	for _, t := range tasks {
 		ids = append(ids, t.Id)
@@ -926,7 +963,7 @@ func (s *Store) attachTaskMatches(ctx context.Context, tasks []entity.Task, rawQ
 	}
 
 	for i := range tasks {
-		match := taskMatchForTask(&tasks[i], byTaskID[tasks[i].Id], needle, queryTaskID)
+		match := taskMatchForTask(&tasks[i], byTaskID[tasks[i].Id], needle, queryTaskID, rawQuery)
 		if match == nil {
 			// The page came from the same literal, case-insensitive predicate. Treat a divergence as an
 			// invariant failure instead of returning fewer match rows than tasks.
@@ -942,12 +979,24 @@ func taskMatchForTask(
 	rows []taskMatchTextRow,
 	needle string,
 	queryTaskID int,
+	rawQuery string,
 ) *entity.TaskMatch {
 	if _, _, ok := taskSearchRuneSpan(task.Title, needle); ok {
 		return &entity.TaskMatch{TaskId: task.Id, Field: "title"}
 	}
 	if queryTaskID > 0 && task.Id == queryTaskID {
 		return &entity.TaskMatch{TaskId: task.Id, Field: "id"}
+	}
+	if task.BoardNumber.Valid {
+		number := int(task.BoardNumber.Int32)
+		// By number, not by the formatted ticker: a board renamed between the page query and the
+		// ticker read must not turn a ticker hit into a missing match.
+		if _, n, ok := parseTickerQuery(rawQuery); ok && n == number {
+			return &entity.TaskMatch{TaskId: task.Id, Field: "ticker"}
+		}
+		if bare := bareBoardNumberQuery(rawQuery); bare > 0 && bare == number {
+			return &entity.TaskMatch{TaskId: task.Id, Field: "ticker"}
+		}
 	}
 	if task.Description.Valid {
 		if snippet, ok := taskMatchSnippet(task.Description.String, needle); ok {
@@ -1490,4 +1539,18 @@ func (s *Store) checklistByTaskIds(ctx context.Context, ids []int) (map[int][]en
 		out[rows[i].TaskId] = append(out[rows[i].TaskId], rows[i])
 	}
 	return out, nil
+}
+
+// bareBoardNumberQuery returns the number of a query made only of digits (no leading #, which keeps
+// meaning "task id"), or 0.
+func bareBoardNumberQuery(raw string) int {
+	q := strings.TrimSpace(raw)
+	if q == "" || !isASCIIDigits(q) {
+		return 0
+	}
+	n, err := strconv.ParseInt(q, 10, 32)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return int(n)
 }

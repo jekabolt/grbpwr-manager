@@ -38,6 +38,8 @@ var (
 	ErrTaskBoardMoveTarget = errors.New("invalid board to move tasks to")
 	// ErrTaskBoardSetMismatch — a reorder did not name every current board exactly once.
 	ErrTaskBoardSetMismatch = errors.New("board ids must contain every existing board exactly once")
+	// ErrTaskBoardTickerInvalid — a board ticker must be a letter then up to 7 letters/digits.
+	ErrTaskBoardTickerInvalid = errors.New("ticker must be 1-8 latin letters or digits, starting with a letter")
 )
 
 // TaskBoard is the LEGACY department-lane enum string (task.board). Since migration 0420 boards are
@@ -83,7 +85,9 @@ type TaskBoardEntry struct {
 	Id   int    `db:"id"`
 	Name string `db:"name"`
 	// Slug is the former enum string for the six seeded boards; invalid/NULL = a custom board.
-	Slug      sql.NullString `db:"slug"`
+	Slug sql.NullString `db:"slug"`
+	// Ticker is the task key prefix (LEK in LEK-67), 0502. NULL only until the store derives it.
+	Ticker    sql.NullString `db:"ticker"`
 	Position  int            `db:"position"`
 	CreatedBy string         `db:"created_by"`
 	CreatedAt time.Time      `db:"created_at"`
@@ -210,12 +214,16 @@ type Task struct {
 	TaskInsert
 	// Board is the legacy enum string (see TaskBoard); BoardId is the placement. On AddTask the
 	// store resolves the board from BoardRef and fills both.
-	Board    TaskBoard    `db:"board"`
-	BoardId  int          `db:"board_id"`
-	BoardRef TaskBoardRef `db:"-"`
-	Status   TaskStatus   `db:"status"`
-	Position int          `db:"position"`
-	Media    []MediaFull  `db:"-"`
+	Board   TaskBoard `db:"board"`
+	BoardId int       `db:"board_id"`
+	// BoardNumber is the task's number within its board (67 in LEK-67), 0502; NULL = not numbered
+	// yet (inserted by an older binary). Ticker is "<board ticker>-<number>", resolved on read.
+	BoardNumber sql.NullInt32 `db:"board_number"`
+	Ticker      string        `db:"-"`
+	BoardRef    TaskBoardRef  `db:"-"`
+	Status      TaskStatus    `db:"status"`
+	Position    int           `db:"position"`
+	Media       []MediaFull   `db:"-"`
 	// Files are the resolved library attachments. Resolved by the handler rather
 	// than the task store, so the task store never has to know the files store.
 	Files     []LibraryFile `db:"-"`
@@ -247,7 +255,7 @@ type Task struct {
 }
 
 // TaskMatch identifies the first field that matched a ListTasks query. Field is one of
-// title|description|id|comment|checklist. Title/id carry an empty snippet.
+// title|description|id|ticker|comment|checklist. Title/id carry an empty snippet.
 type TaskMatch struct {
 	TaskId  int
 	Field   string

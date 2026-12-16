@@ -8652,6 +8652,9 @@ message AddTaskBoardResponse {
 message UpdateTaskBoardRequest {
   int32 id = 1;
   string name = 2; // required; trimmed, 1..64 chars
+  // Optional new ticker (task key prefix); "" = keep. Upper-cased; a letter then up to 7 letters or
+  // digits, else INVALID_ARGUMENT; taken by another board = ALREADY_EXISTS. Task numbers stay.
+  string ticker = 3;
 }
 
 message UpdateTaskBoardResponse {

@@ -51,7 +51,7 @@ func resolveTaskBoard(ctx context.Context, db dependency.DB, ref entity.TaskBoar
 }
 
 const taskBoardSelect = `
-	SELECT b.id, b.name, b.slug, b.position, b.created_by, b.created_at, b.updated_at,
+	SELECT b.id, b.name, b.slug, b.ticker, b.position, b.created_by, b.created_at, b.updated_at,
 		CAST(COALESCE(SUM(t.id IS NOT NULL AND t.archived_at IS NULL), 0) AS SIGNED) AS task_count,
 		CAST(COALESCE(SUM(t.archived_at IS NOT NULL), 0) AS SIGNED) AS archived_task_count
 	FROM task_board b
@@ -59,6 +59,9 @@ const taskBoardSelect = `
 
 // ListTaskBoards returns every board in rail order with its active and archived task counts.
 func (s *Store) ListTaskBoards(ctx context.Context) ([]entity.TaskBoardEntry, error) {
+	if err := s.ensureBoardTickers(ctx); err != nil {
+		return nil, fmt.Errorf("can't list task boards: %w", err)
+	}
 	boards, err := listTaskBoards(ctx, s.DB)
 	if err != nil {
 		return nil, fmt.Errorf("can't list task boards: %w", err)
@@ -75,6 +78,9 @@ func listTaskBoards(ctx context.Context, db dependency.DB) ([]entity.TaskBoardEn
 
 // GetTaskBoardById returns one board with its counts; sql.ErrNoRows (wrapped) when missing.
 func (s *Store) GetTaskBoardById(ctx context.Context, id int) (*entity.TaskBoardEntry, error) {
+	if err := s.ensureBoardTickers(ctx); err != nil {
+		return nil, fmt.Errorf("can't get task board: %w", err)
+	}
 	b, err := storeutil.QueryNamedOne[entity.TaskBoardEntry](ctx, s.DB,
 		taskBoardSelect+`
 	WHERE b.id = :id
@@ -86,7 +92,8 @@ func (s *Store) GetTaskBoardById(ctx context.Context, id int) (*entity.TaskBoard
 }
 
 // AddTaskBoard creates a custom board (slug NULL) at the end of the rail and returns its id. A
-// name taken case-insensitively surfaces as a unique violation (uniq_task_board_name).
+// name taken case-insensitively surfaces as a unique violation (uniq_task_board_name). Its ticker
+// is derived from the name, unique among the boards (the board rows are locked while choosing).
 func (s *Store) AddTaskBoard(ctx context.Context, name, createdBy string) (int, error) {
 	var id int
 	err := s.txFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
@@ -95,9 +102,17 @@ func (s *Store) AddTaskBoard(ctx context.Context, name, createdBy string) (int, 
 		if err != nil {
 			return fmt.Errorf("failed to compute task board position: %w", err)
 		}
+		if _, err := storeutil.QueryScalarListNamed[int](ctx, rep.DB(),
+			`SELECT id FROM task_board ORDER BY id FOR UPDATE`, map[string]any{}); err != nil {
+			return fmt.Errorf("failed to lock task boards: %w", err)
+		}
+		taken, err := takenTickers(ctx, rep.DB())
+		if err != nil {
+			return err
+		}
 		id, err = storeutil.ExecNamedLastId(ctx, rep.DB(),
-			`INSERT INTO task_board (name, position, created_by) VALUES (:name, :position, :createdBy)`,
-			map[string]any{"name": name, "position": pos, "createdBy": createdBy})
+			`INSERT INTO task_board (name, ticker, position, created_by) VALUES (:name, :ticker, :position, :createdBy)`,
+			map[string]any{"name": name, "ticker": deriveBoardTicker(name, taken), "position": pos, "createdBy": createdBy})
 		if err != nil {
 			return fmt.Errorf("failed to insert task board: %w", err)
 		}
@@ -257,6 +272,18 @@ func (s *Store) DeleteTaskBoard(ctx context.Context, id, moveToId int) error {
 // moveBoardTasks re-homes every task of board `from` onto `target`: active ones appended per status
 // column (order kept), archived ones relabelled only.
 func moveBoardTasks(ctx context.Context, db dependency.DB, from int, target boardRow) error {
+	numbered, err := storeutil.QueryScalarListNamed[int](ctx, db, `
+		SELECT id FROM task WHERE board_id = :from
+		ORDER BY board_number IS NULL, board_number, created_at, id`, map[string]any{"from": from})
+	if err != nil {
+		return fmt.Errorf("failed to read board task numbers: %w", err)
+	}
+	// Drop the old numbers first so they do not count toward the target board's highest number.
+	if err := storeutil.ExecNamed(ctx, db,
+		`UPDATE task SET board_number = NULL, updated_at = updated_at WHERE board_id = :from`,
+		map[string]any{"from": from}); err != nil {
+		return fmt.Errorf("failed to clear board task numbers: %w", err)
+	}
 	ends, err := storeutil.QueryListNamed[boardColumnEnd](ctx, db, `
 		SELECT status, MAX(position) + 1 AS next_pos
 		FROM task
@@ -292,6 +319,13 @@ func moveBoardTasks(ctx context.Context, db dependency.DB, from int, target boar
 		WHERE board_id = :from AND archived_at IS NOT NULL`,
 		map[string]any{"to": target.Id, "board": legacy, "from": from}); err != nil {
 		return fmt.Errorf("failed to move archived board tasks: %w", err)
+	}
+	// Every moved task (archived included) takes the next numbers of the target board, in its old
+	// board's number order, so the target never shows two tasks under one ticker.
+	for _, id := range numbered {
+		if err := renumberTask(ctx, db, id, target.Id); err != nil {
+			return err
+		}
 	}
 	return nil
 }

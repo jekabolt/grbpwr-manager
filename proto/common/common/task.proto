@@ -83,7 +83,7 @@ message TaskTiming {
 // because the task row already shows the title (and its id).
 message TaskMatch {
   int32 task_id = 1;
-  string field = 2;
+  string field = 2; // title, description, id, ticker, comment or checklist
   string snippet = 3;
 }
 
@@ -309,6 +309,12 @@ message Task {
 
   // Placement: TaskBoardEntry.id of the board; set by AddTask, changed by MoveTask.
   int32 board_id = 18;
+
+  // TICKER: the task's key, "<board ticker>-<board_number>" (LEK-67). board_number is the task's
+  // number within its board, given at creation; a task moved to another board takes that board's
+  // next number. Empty / 0 only for a task an older server inserted and has not numbered yet.
+  string ticker = 19;
+  int32 board_number = 20;
 }
 
 // TaskBoardEntry is one kanban board (department lane) as the board rail draws it.
@@ -323,6 +329,9 @@ message TaskBoardEntry {
   int32 archived_task_count = 6; // archived tasks, which a delete moves too
   string created_by = 7; // AdminAccount.username; empty for the six seeded boards
   google.protobuf.Timestamp created_at = 8;
+  // Task key prefix (LEK in LEK-67): A-Z0-9, 1..8 chars, starts with a letter, unique. Derived from
+  // the name when the board is created; changed with UpdateTaskBoard.ticker.
+  string ticker = 9;
 }
 
 // TaskCommentInsert is the writable payload for a comment. author is set

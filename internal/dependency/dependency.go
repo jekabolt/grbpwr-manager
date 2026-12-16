@@ -688,6 +688,9 @@ type (
 		ReorderTaskBoards(ctx context.Context, ids []int) ([]entity.TaskBoardEntry, error)
 		// RenameTaskBoard: sql.ErrNoRows when missing; a taken name is a unique violation.
 		RenameTaskBoard(ctx context.Context, id int, name string) error
+		// SetTaskBoardTicker sets a board's (normalized) ticker: sql.ErrNoRows when missing; a ticker
+		// taken by another board is a unique violation.
+		SetTaskBoardTicker(ctx context.Context, id int, ticker string) error
 		// DeleteTaskBoard moves the board's tasks (archived included) to moveToId, appended per
 		// column, then deletes it. entity.ErrTaskBoardNotFound / ErrTaskBoardLast /
 		// ErrTaskBoardNotEmpty / ErrTaskBoardMoveTarget.
