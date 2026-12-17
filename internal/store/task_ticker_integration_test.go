@@ -2,7 +2,10 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -117,9 +120,11 @@ func TestTaskTickersNumberPerBoardMoveAndSearch(t *testing.T) {
 			require.Equal(t, keyA+"-4", f.Ticker)
 		}
 	}
+	// Bare digits are a board number (and also a record id, which on a fresh database can be one of
+	// these tasks): keyA-4 is among the hits.
 	found, _, err = s.Tasks().ListTasks(ctx, entity.TaskListFilter{Query: "4", BoardId: a})
 	require.NoError(t, err)
-	require.Equal(t, []int{t4}, taskIDs(found))
+	require.Contains(t, taskIDs(found), t4)
 
 	// An older binary's cross-board move keeps the old number, here colliding with keyA-1: the next
 	// task created on the board heals it (the lower id keeps the number).
@@ -138,6 +143,20 @@ func TestTaskTickersNumberPerBoardMoveAndSearch(t *testing.T) {
 	err = s.Tasks().SetTaskBoardTicker(ctx, b, newKey)
 	require.Error(t, err)
 	require.True(t, s.IsErrUniqueViolation(err))
+
+	// A link opens by ticker, any case; the key from before the rename still opens the same task.
+	byTicker := func(ref string) int {
+		id, err := s.Tasks().GetTaskIdByTicker(ctx, ref)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0
+		}
+		require.NoError(t, err)
+		return id
+	}
+	require.Equal(t, t4, byTicker(newKey+"-4"))
+	require.Equal(t, t4, byTicker(strings.ToLower(keyA)+"-4"))
+	require.Equal(t, 0, byTicker(newKey+"-999"))
+	require.Equal(t, 0, byTicker("not a ticker"))
 
 	// Deleting a board renumbers its tasks onto the target, in their old number order.
 	require.NoError(t, s.Tasks().DeleteTaskBoard(ctx, a, b))

@@ -662,6 +662,9 @@ type (
 	Tasks interface {
 		AddTask(ctx context.Context, t *entity.Task) (int, error)
 		GetTaskById(ctx context.Context, id int) (*entity.Task, error)
+		// GetTaskIdByTicker: the task a ticker ("LEK-67") names, by the board's current key or a key it had
+		// before a rename. sql.ErrNoRows when malformed or missing.
+		GetTaskIdByTicker(ctx context.Context, ref string) (int, error)
 		// UpdateTask: editor (the caller's username) authors the description version the write
 		// records (0504).
 		UpdateTask(ctx context.Context, id int, t *entity.TaskInsert, editor string) error

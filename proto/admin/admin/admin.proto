@@ -7443,6 +7443,9 @@ message AddTaskResponse {
 
 message GetTaskRequest {
   int32 id = 1;
+  // Ticker ("LEK-67", any case), used when id is 0: the board's current key or a key the board had
+  // before a rename. The response's task.ticker is the current one. Unknown = NOT_FOUND.
+  string ticker = 2;
 }
 
 message GetTaskFileContentRequest {

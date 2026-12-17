@@ -227,8 +227,23 @@ func (s *Store) SetTaskBoardTicker(ctx context.Context, id int, ticker string) e
 		if n == 0 {
 			return sql.ErrNoRows
 		}
-		return storeutil.ExecNamed(ctx, rep.DB(),
-			`UPDATE task_board SET ticker = :ticker WHERE id = :id`, map[string]any{"ticker": ticker, "id": id})
+		old, err := storeutil.QueryScalarListNamed[sql.NullString](ctx, rep.DB(),
+			`SELECT ticker FROM task_board WHERE id = :id FOR UPDATE`, map[string]any{"id": id})
+		if err != nil {
+			return fmt.Errorf("failed to read task board ticker: %w", err)
+		}
+		if err := storeutil.ExecNamed(ctx, rep.DB(),
+			`UPDATE task_board SET ticker = :ticker WHERE id = :id`, map[string]any{"ticker": ticker, "id": id}); err != nil {
+			return err
+		}
+		// The old key keeps opening this board's tasks (links copied before the rename).
+		if len(old) == 1 && old[0].Valid && old[0].String != "" && !strings.EqualFold(old[0].String, ticker) {
+			return storeutil.ExecNamed(ctx, rep.DB(), `
+				INSERT INTO task_board_ticker_alias (ticker, board_id) VALUES (:ticker, :id)
+				ON DUPLICATE KEY UPDATE board_id = VALUES(board_id)`,
+				map[string]any{"ticker": strings.ToUpper(old[0].String), "id": id})
+		}
+		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("can't set task board ticker: %w", err)
@@ -321,4 +336,33 @@ func (s *Store) ensureTaskNumbers(ctx context.Context) error {
 		}
 		return nil
 	})
+}
+
+// GetTaskIdByTicker finds the task a ticker names ("LEK-67", any case): the board whose current key
+// it is, else the board that had that key before a rename. sql.ErrNoRows when the ticker is
+// malformed or names no task.
+func (s *Store) GetTaskIdByTicker(ctx context.Context, ref string) (int, error) {
+	ticker, number, ok := parseTickerQuery(ref)
+	if !ok {
+		return 0, sql.ErrNoRows
+	}
+	// Numbers and keys a pre-ticker row may still miss are filled on read, as everywhere else.
+	if _, err := s.boardTickerMap(ctx); err != nil {
+		return 0, err
+	}
+	ids, err := storeutil.QueryScalarListNamed[int](ctx, s.DB, `
+		SELECT t.id FROM task t
+		WHERE t.board_number = :number
+		  AND t.board_id = COALESCE(
+		    (SELECT b.id FROM task_board b WHERE b.ticker = :ticker),
+		    (SELECT a.board_id FROM task_board_ticker_alias a WHERE a.ticker = :ticker))
+		ORDER BY t.id LIMIT 1`,
+		map[string]any{"ticker": ticker, "number": number})
+	if err != nil {
+		return 0, fmt.Errorf("can't find task by ticker: %w", err)
+	}
+	if len(ids) == 0 {
+		return 0, sql.ErrNoRows
+	}
+	return ids[0], nil
 }
