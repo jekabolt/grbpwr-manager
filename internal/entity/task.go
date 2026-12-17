@@ -155,6 +155,10 @@ var ValidTaskPriorities = map[TaskPriority]bool{
 type TaskInsert struct {
 	Title       string         `db:"title"`
 	Description sql.NullString `db:"description"`
+	// DescriptionRestore: this write puts back the text of an older description version
+	// (UpdateTaskRequest.description_restore). Not a column of task: the history recorder writes it
+	// as its own version (task_description_version.restored, 0511).
+	DescriptionRestore bool `db:"-"`
 	// Assignees — ИСПОЛНИТЕЛИ КАРТОЧКИ, список без «главного» (task_assignee, 0337). Порядок = порядок
 	// показа. Заменяются целиком при сохранении, как Labels.
 	//
@@ -414,7 +418,8 @@ type TaskCommentInsert struct {
 }
 
 // TaskDescriptionVersion is one edit session of a task description (0504): autosaves of the same
-// author within TaskDescriptionSessionWindow of the previous save update the same row. The author
+// author within TaskDescriptionSessionWindow of the previous save update the same row. A restore
+// is always a row of its own and never takes later saves (Restored, 0511). The author
 // pair is the one TaskComment carries.
 type TaskDescriptionVersion struct {
 	Id          int           `db:"id"`
@@ -422,6 +427,7 @@ type TaskDescriptionVersion struct {
 	Author      string        `db:"author"`    // username as of writing; "" = unknown (backfill)
 	AuthorId    sql.NullInt32 `db:"author_id"` // live link to the account; NULL = gone or unknown
 	Description string        `db:"description"`
+	Restored    bool          `db:"restored"` // a restore of an older version, its own row (0511)
 	CreatedAt   time.Time     `db:"created_at"`
 	UpdatedAt   time.Time     `db:"updated_at"`
 }

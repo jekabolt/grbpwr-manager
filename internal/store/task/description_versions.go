@@ -15,7 +15,7 @@ import (
 
 // taskDescriptionVersionColumns is the one column list of task_description_version reads: the entity
 // is StructScan-ed, so a star would break every read the day a column is added.
-const taskDescriptionVersionColumns = `id, task_id, author, author_id, description, created_at, updated_at`
+const taskDescriptionVersionColumns = `id, task_id, author, author_id, description, restored, created_at, updated_at`
 
 // The list returns full texts; a cap keeps a hot description (two people autosaving in turn) from
 // growing one response without bound. History older than this is kept, just not listed.
@@ -31,6 +31,8 @@ type latestDescriptionVersion struct {
 	SameAuthor bool `db:"same_author"`
 	// InSession: the latest save is within entity.TaskDescriptionSessionWindow of now.
 	InSession bool `db:"in_session"`
+	// Restored: the latest version is a restore; a later save never folds into it (0511).
+	Restored bool `db:"restored"`
 }
 
 // recordTaskDescriptionVersion records the description just written to task taskID. It must run in
@@ -43,14 +45,18 @@ type latestDescriptionVersion struct {
 //     autosaves about every second while typing);
 //   - otherwise a new version, written by author (the caller's username).
 //
+// restore (a restore of an older version, owner 17.12) is always a new version marked restored,
+// even inside the session, and the session rule above never updates a restored version: the
+// restore stays its own line between the edits around it.
+//
 // An empty description after a non-empty one is a real version with text "".
-func recordTaskDescriptionVersion(ctx context.Context, db dependency.DB, taskID int, description sql.NullString, author string) error {
+func recordTaskDescriptionVersion(ctx context.Context, db dependency.DB, taskID int, description sql.NullString, author string, restore bool) error {
 	text := ""
 	if description.Valid {
 		text = description.String
 	}
 	latest, err := storeutil.QueryNamedOne[latestDescriptionVersion](ctx, db, `
-		SELECT v.id, v.description,
+		SELECT v.id, v.description, v.restored,
 			(v.author = :author AND v.author_id <=> (SELECT a.id FROM admins a WHERE a.username = :author)) AS same_author,
 			(v.updated_at >= CURRENT_TIMESTAMP(3) - INTERVAL :windowSeconds SECOND) AS in_session
 		FROM task_description_version v
@@ -78,7 +84,7 @@ func recordTaskDescriptionVersion(ctx context.Context, db dependency.DB, taskID 
 	if strings.TrimSpace(text) == strings.TrimSpace(previous) {
 		return nil
 	}
-	if hasLatest && latest.SameAuthor && latest.InSession {
+	if !restore && hasLatest && latest.SameAuthor && latest.InSession && !latest.Restored {
 		if err := storeutil.ExecNamed(ctx, db, `
 			UPDATE task_description_version
 			SET description = :description, updated_at = CURRENT_TIMESTAMP(3)
@@ -90,9 +96,9 @@ func recordTaskDescriptionVersion(ctx context.Context, db dependency.DB, taskID 
 	// The two halves of authorship are written by one statement, the way AddTaskComment does: the
 	// live link is derived from the same username, never passed separately.
 	if err := storeutil.ExecNamed(ctx, db, `
-		INSERT INTO task_description_version (task_id, author, author_id, description)
-		VALUES (:taskId, :author, (SELECT a.id FROM admins a WHERE a.username = :author), :description)`,
-		map[string]any{"taskId": taskID, "author": author, "description": text}); err != nil {
+		INSERT INTO task_description_version (task_id, author, author_id, description, restored)
+		VALUES (:taskId, :author, (SELECT a.id FROM admins a WHERE a.username = :author), :description, :restored)`,
+		map[string]any{"taskId": taskID, "author": author, "description": text, "restored": restore}); err != nil {
 		return fmt.Errorf("failed to insert task description version: %w", err)
 	}
 	return nil

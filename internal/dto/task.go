@@ -736,6 +736,7 @@ func ConvertEntityTaskDescriptionVersionToPb(v *entity.TaskDescriptionVersion) *
 		Description: v.Description,
 		Author:      v.Author,
 		AuthorId:    pbInt32FromNull(v.AuthorId),
+		Restored:    v.Restored,
 		CreatedAt:   timestamppb.New(v.CreatedAt),
 		UpdatedAt:   timestamppb.New(v.UpdatedAt),
 	}

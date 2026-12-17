@@ -410,6 +410,7 @@ func (s *Server) UpdateTask(ctx context.Context, req *pb_admin.UpdateTaskRequest
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "%v", err)
 	}
+	ti.DescriptionRestore = req.DescriptionRestore
 	// The description before the save: only people newly @-mentioned get a mention (0505), so the
 	// autosave rewriting the same text every second mentions nobody twice. Unreadable = no mentions.
 	oldDesc, oldDescErr := s.repo.Tasks().TaskDescription(ctx, int(req.Id))
