@@ -39,17 +39,8 @@ import (
 const maxConcurrentRevalidations = 4
 const maxConcurrentCampaignTestSends = 2
 
-// maxConcurrentNoteFormats bounds how many markdown-assistant calls may be in flight at once
-// (FormatLibraryNoteMarkdown). Same shape as maxConcurrentCampaignTestSends, and for a stronger
-// reason: that RPC is an unbounded proxy to a paid third party. Everybody who works with the
-// library holds files:write, each call may carry 12 000 runes and parks a goroutine on an upstream
-// request for up to 60 s, and nothing else in the path costs the caller anything. Four is a real
-// team formatting notes at the same time; a fifth waits a moment rather than the process growing
-// goroutines and the account growing a bill.
-const maxConcurrentNoteFormats = 4
-
-// maxConcurrentEnhance bounds how many EnhanceText calls may be in flight at once. Same shape and
-// same reason as maxConcurrentNoteFormats: every call parks a goroutine on a paid third party, and
+// maxConcurrentEnhance bounds how many EnhanceText calls may be in flight at once. Same shape as
+// maxConcurrentCampaignTestSends, and for a stronger reason: every call parks a goroutine on a paid third party, and
 // the button sits on every free-text field of every tech card. A fifth concurrent press is refused
 // at once (ResourceExhausted) rather than queued — «try again in a moment» beats a silent minute.
 const maxConcurrentEnhance = 4
@@ -135,19 +126,15 @@ type Server struct {
 	// when they last ran it, and how many runs this account has bought in the last hour. Its zero
 	// value works — see analysisRunGuard for why that is deliberate rather than lazy.
 	analysisRuns analysisRunGuard
-	// noteFormatSem bounds concurrent markdown-assistant calls. NOT nil-safe on purpose: a nil
-	// channel makes the acquire fall to its default branch, so a Server built without this field
-	// refuses the RPC loudly instead of silently running with no ceiling at all.
-	noteFormatSem chan struct{}
-	// enhanceSem bounds concurrent EnhanceText calls (maxConcurrentEnhance). NOT nil-safe, on purpose
-	// and for the same reason as noteFormatSem: a Server built without it refuses the RPC loudly
-	// instead of running with no ceiling.
+	// enhanceSem bounds concurrent EnhanceText calls (maxConcurrentEnhance). NOT nil-safe, on purpose:
+	// a nil channel makes the acquire fall to its default branch, so a Server built without it refuses
+	// the RPC loudly instead of running with no ceiling.
 	enhanceSem chan struct{}
 	// enhanceRuns is the per-admin hourly spend window in front of EnhanceText. Its zero value works
 	// (lazy limiter), like analysisRuns: a fence that bounds SPEND must not depend on New() having run.
 	enhanceRuns enhanceTextGuard
 	// voiceSem bounds concurrent TranscribeVoice calls (maxConcurrentVoice). NOT nil-safe, like
-	// noteFormatSem. voiceRuns is its own per-admin hourly window (zero value works).
+	// enhanceSem. voiceRuns is its own per-admin hourly window (zero value works).
 	voiceSem  chan struct{}
 	voiceRuns enhanceTextGuard
 	// suggestCache holds SuggestPrompts answers for ten minutes (design_suggest.go). Zero value works.
@@ -306,7 +293,6 @@ func New(
 		revalCancel:          revalCancel,
 		defectNormalLossRate: defectNormalLossRate,
 		embedAllowedHosts:    parseEmbedAllowedHosts(embedAllowedHosts),
-		noteFormatSem:        make(chan struct{}, maxConcurrentNoteFormats),
 		enhanceSem:           make(chan struct{}, maxConcurrentEnhance),
 		voiceSem:             make(chan struct{}, maxConcurrentVoice),
 		jpkTaxpayer:          jpkTaxpayer,

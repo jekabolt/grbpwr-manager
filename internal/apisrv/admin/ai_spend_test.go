@@ -109,7 +109,7 @@ func TestGetAiSpendReportMapsUnknownAsAbsent(t *testing.T) {
 			{ProviderKey: "meshy", OurUSD: spendUSD("0.000000"), Calls: 3, Failed: 3},
 		},
 		ByActor: []entity.AISpendByActor{
-			{Actor: "jeka", ActorAdminID: &adminID, Purpose: "chat.note_markdown", ProviderKey: "openrouter",
+			{Actor: "jeka", ActorAdminID: &adminID, Purpose: "chat.design_quiz", ProviderKey: "openrouter",
 				Model: "anthropic/claude-sonnet-5", USD: spendUSD("0.000312"), Calls: 4},
 			{Actor: "system", Purpose: "threed", ProviderKey: "fal", Model: "fal-ai/trellis", Calls: 2},
 		},
@@ -159,7 +159,7 @@ func TestGetAiSpendReportMapsUnknownAsAbsent(t *testing.T) {
 	jeka := resp.ByActor[0]
 	require.Equal(t, "jeka", jeka.Actor)
 	require.Equal(t, int32(7), jeka.ActorAdminId)
-	require.Equal(t, "chat.note_markdown", jeka.Purpose)
+	require.Equal(t, "chat.design_quiz", jeka.Purpose)
 	require.Equal(t, "openrouter", jeka.ProviderKey)
 	require.Equal(t, "anthropic/claude-sonnet-5", jeka.Model)
 	require.Equal(t, "0.000312", jeka.GetUsd().GetValue(), "sub-cent spend is not rounded to a zero")

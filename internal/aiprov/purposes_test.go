@@ -169,18 +169,23 @@ func TestAIPurposesCatalogueRowsAgreeWithTheVocabulary(t *testing.T) {
 		if want := entity.AIPurposeCapability(p.Key); p.Capability != want {
 			t.Errorf("%s: capability %q, entity says %q", p.Key, p.Capability, want)
 		}
-		wantGroup := PurposeGroupImages
 		switch p.Capability {
 		case entity.AICapabilityChat:
-			wantGroup = PurposeGroupChat
-		case entity.AICapabilityThreed:
-			wantGroup = PurposeGroup3D
-		case entity.AICapabilityVideo:
+			// A text job sits under the area of the admin it runs in (17.12), never a «chat» heading.
+			switch p.Group {
+			case PurposeGroupTasks, PurposeGroupShop, PurposeGroupFitting, PurposeGroupTechCard, PurposeGroupDesign:
+			default:
+				t.Errorf("%s: group %q, want an area (tasks, shop, fitting, techcard, design)", p.Key, p.Group)
+			}
+		case entity.AICapabilityThreed, entity.AICapabilityVideo:
 			// B-32: the clip sits under the 3d heading («3d & video» on the panel), not among the images.
-			wantGroup = PurposeGroup3D
-		}
-		if p.Group != wantGroup {
-			t.Errorf("%s: group %q, want %q for capability %s", p.Key, p.Group, wantGroup, p.Capability)
+			if p.Group != PurposeGroup3D {
+				t.Errorf("%s: group %q, want %q for capability %s", p.Key, p.Group, PurposeGroup3D, p.Capability)
+			}
+		default:
+			if p.Group != PurposeGroupImages {
+				t.Errorf("%s: group %q, want %q for capability %s", p.Key, p.Group, PurposeGroupImages, p.Capability)
+			}
 		}
 		for field, v := range map[string]string{"label": p.Label, "hint": p.Hint} {
 			if strings.TrimSpace(v) == "" {

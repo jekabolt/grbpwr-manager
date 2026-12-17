@@ -84,7 +84,6 @@ func TestAIShapePurposesAreThePlansTwelve(t *testing.T) {
 	want := map[string]string{
 		"chat.techcard_enhance":   AICapabilityChat,
 		"chat.techcard_analysis":  AICapabilityChat,
-		"chat.note_markdown":      AICapabilityChat,
 		"chat.email_translate":    AICapabilityChat,
 		"chat.techpack_translate": AICapabilityChat, // tech-pack translation (teams-guard lane 3, 0496)
 		"chat.design_draft_idea":  AICapabilityChat,

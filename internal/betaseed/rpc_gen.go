@@ -11,7 +11,7 @@ import (
 
 var _ = context.Background
 
-// ---- admin (519 rpc) ----
+// ---- admin (520 rpc) ----
 
 func (c *Client) AccrueCorporationTax(ctx context.Context, in *admin.AccrueCorporationTaxRequest) (*admin.AccrueCorporationTaxResponse, error) {
 	out := new(admin.AccrueCorporationTaxResponse)
@@ -1104,14 +1104,6 @@ func (c *Client) FinishStripeConnect(ctx context.Context, in *admin.FinishStripe
 func (c *Client) FlattenDesignEditLayer(ctx context.Context, in *admin.FlattenDesignEditLayerRequest) (*admin.FlattenDesignEditLayerResponse, error) {
 	out := new(admin.FlattenDesignEditLayerResponse)
 	if err := c.call(ctx, "POST", "/api/admin/tech-card/{tech_card_id}/design/layer/{layer_id}/flatten", in, out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *Client) FormatLibraryNoteMarkdown(ctx context.Context, in *admin.FormatLibraryNoteMarkdownRequest) (*admin.FormatLibraryNoteMarkdownResponse, error) {
-	out := new(admin.FormatLibraryNoteMarkdownResponse)
-	if err := c.call(ctx, "POST", "/api/admin/files/note/format", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -2317,6 +2309,14 @@ func (c *Client) ListModels(ctx context.Context, in *admin.ListModelsRequest) (*
 	return out, nil
 }
 
+func (c *Client) ListMyMentions(ctx context.Context, in *admin.ListMyMentionsRequest) (*admin.ListMyMentionsResponse, error) {
+	out := new(admin.ListMyMentionsResponse)
+	if err := c.call(ctx, "GET", "/api/admin/task/mention/list", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *Client) ListMyRecentTechCards(ctx context.Context, in *admin.ListMyRecentTechCardsRequest) (*admin.ListMyRecentTechCardsResponse, error) {
 	out := new(admin.ListMyRecentTechCardsResponse)
 	if err := c.call(ctx, "GET", "/api/admin/me/recent-tech-cards", in, out); err != nil {
@@ -2760,6 +2760,14 @@ func (c *Client) PutTechCardPatternSemanticSidecar(ctx context.Context, in *admi
 func (c *Client) PutTechCardPatternSizeIndex(ctx context.Context, in *admin.PutTechCardPatternSizeIndexRequest) (*admin.PutTechCardPatternSizeIndexResponse, error) {
 	out := new(admin.PutTechCardPatternSizeIndexResponse)
 	if err := c.call(ctx, "POST", "/api/admin/tech-card/{tech_card_id}/pattern-size-index", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) ReadMyMentions(ctx context.Context, in *admin.ReadMyMentionsRequest) (*admin.ReadMyMentionsResponse, error) {
+	out := new(admin.ReadMyMentionsResponse)
+	if err := c.call(ctx, "POST", "/api/admin/task/mention/read", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil

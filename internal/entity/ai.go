@@ -111,7 +111,6 @@ func AIProviderServes(key, capability string) bool {
 const (
 	AIPurposeTechCardEnhance  = "chat.techcard_enhance"
 	AIPurposeTechCardAnalysis = "chat.techcard_analysis"
-	AIPurposeNoteMarkdown     = "chat.note_markdown"
 	// AIPurposeVoiceMarkdown — voice input (the mic in a task description or a note, 0506): one
 	// audio+JSON call returning the raw transcript and the same words as markdown.
 	AIPurposeVoiceMarkdown  = "chat.voice_markdown"
@@ -173,7 +172,7 @@ const (
 func AIPurposes() []string {
 	return []string{
 		AIPurposeTechCardEnhance, AIPurposeTechCardAnalysis,
-		AIPurposeNoteMarkdown, AIPurposeVoiceMarkdown, AIPurposeEmailTranslate, AIPurposeShopTranslate, AIPurposeTechPackTranslate, AIPurposeFittingEdits, AIPurposeDesignDraftIdea, AIPurposeDesignQuiz, AIPurposeDesignParts, AIPurposeCalloutSuggest, AIPurposeDesignJoins, AIPurposePatternPieces, AIPurposePatternPages, AIPurposeAssemblySkeleton, AIPurposeTechCardSeams,
+		AIPurposeVoiceMarkdown, AIPurposeEmailTranslate, AIPurposeShopTranslate, AIPurposeTechPackTranslate, AIPurposeFittingEdits, AIPurposeDesignDraftIdea, AIPurposeDesignQuiz, AIPurposeDesignParts, AIPurposeCalloutSuggest, AIPurposeDesignJoins, AIPurposePatternPieces, AIPurposePatternPages, AIPurposeAssemblySkeleton, AIPurposeTechCardSeams,
 		AIPurposeBoardLabel, AIPurposeBoardRead,
 		AIPurposePlaygroundIdeas, AIPurposeImageGenerate, AIPurposeImageCutout, AIPurposeImageExtend, AIPurposeImageInpaint,
 		AIPurposeThreed, AIPurposeVideoGenerate,
@@ -189,7 +188,7 @@ func IsAIPurpose(v string) bool {
 func AIPurposeCapability(p string) string {
 	switch p {
 	case AIPurposeTechCardEnhance, AIPurposeTechCardAnalysis,
-		AIPurposeNoteMarkdown, AIPurposeVoiceMarkdown, AIPurposeEmailTranslate, AIPurposeShopTranslate, AIPurposeTechPackTranslate, AIPurposeFittingEdits, AIPurposeDesignDraftIdea, AIPurposeDesignQuiz, AIPurposeDesignParts, AIPurposeCalloutSuggest, AIPurposeDesignJoins, AIPurposePatternPieces, AIPurposePatternPages, AIPurposeAssemblySkeleton, AIPurposeTechCardSeams,
+		AIPurposeVoiceMarkdown, AIPurposeEmailTranslate, AIPurposeShopTranslate, AIPurposeTechPackTranslate, AIPurposeFittingEdits, AIPurposeDesignDraftIdea, AIPurposeDesignQuiz, AIPurposeDesignParts, AIPurposeCalloutSuggest, AIPurposeDesignJoins, AIPurposePatternPieces, AIPurposePatternPages, AIPurposeAssemblySkeleton, AIPurposeTechCardSeams,
 		AIPurposeBoardLabel, AIPurposeBoardRead,
 		AIPurposePlaygroundIdeas:
 		return AICapabilityChat

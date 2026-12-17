@@ -340,13 +340,13 @@ func TestChatPricesFromTheTableOrLeavesItNull(t *testing.T) {
 		return &aiprov.ChatResult{Text: "a", Model: slugIdeasFB, Usage: usage,
 			CostUSD: decimal.NullDecimal{Decimal: decimal.Zero, Valid: true}}, nil
 	}
-	_, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	_, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.NoError(t, err)
 
 	rg.or.do = func(context.Context, string, aiprov.ChatRequest) (*aiprov.ChatResult, error) {
 		return &aiprov.ChatResult{Text: "b", Model: slugIdeas, Usage: usage}, nil
 	}
-	_, err = rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	_, err = rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.NoError(t, err)
 
 	rows := rg.rows()
@@ -373,11 +373,11 @@ func TestChatPricesFromTheTableOrLeavesItNull(t *testing.T) {
 // MUTATION: FallbackFrom: "" on every row → red.
 // MUTATION: failEnd books a not-engaged failure `unknown` → red.
 func TestChatFallsBackPastAFailureThatNeverLeft(t *testing.T) {
-	rg := newRig(t, fallbackRoute(entity.AIPurposeNoteMarkdown), testDefaults, 0)
+	rg := newRig(t, fallbackRoute(entity.AIPurposeDesignQuiz), testDefaults, 0)
 	rg.or.do = fails(errTransport(entity.AIProviderOpenRouter))
 	rg.oa.do = answers("from openai")
 
-	res, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	res, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.NoError(t, err)
 	require.Equal(t, "from openai", res.Text)
 	require.Equal(t, entity.AIProviderOpenAI, res.Provider)
@@ -410,10 +410,10 @@ func TestChatFallsBackPastAFailureThatNeverLeft(t *testing.T) {
 // MUTATION: the exhausted error is fmt.Errorf("%w: %v", ErrAllCandidatesFailed, last) → red (not Is ErrModelUnavailable).
 // MUTATION: the exhausted error is `last` unwrapped → red (not Is ErrAllCandidatesFailed).
 func TestChatA404FallsBackAndStaysConfiguration(t *testing.T) {
-	rg := newRig(t, fallbackRoute(entity.AIPurposeNoteMarkdown), testDefaults, 0)
+	rg := newRig(t, fallbackRoute(entity.AIPurposeDesignQuiz), testDefaults, 0)
 	rg.or.do = fails(errStatus(entity.AIProviderOpenRouter, 404))
 	for range 4 {
-		_, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+		_, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 		require.NoError(t, err)
 	}
 	require.Equal(t, 4, rg.or.n(), "four 404s never opened the breaker")
@@ -426,7 +426,7 @@ func TestChatA404FallsBackAndStaysConfiguration(t *testing.T) {
 	// One candidate: the refusal reaches the handler as configuration.
 	one := newRig(t, nil, testDefaults, 0)
 	one.or.do = fails(errStatus(entity.AIProviderOpenRouter, 404))
-	_, err := one.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	_, err := one.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.ErrorIs(t, err, aiprov.ErrAllCandidatesFailed)
 	require.ErrorIs(t, err, aiprov.ErrModelUnavailable)
 	ce, ok := aiprov.AsCallError(err)
@@ -441,17 +441,17 @@ func TestChatA404FallsBackAndStaysConfiguration(t *testing.T) {
 //
 // MUTATION: a not-engaged failure ends with reg.Release instead of reg.RecordFailure → red (never opens).
 func TestChatTransientFaultsOpenTheBreaker(t *testing.T) {
-	rg := newRig(t, fallbackRoute(entity.AIPurposeNoteMarkdown), testDefaults, 0)
+	rg := newRig(t, fallbackRoute(entity.AIPurposeDesignQuiz), testDefaults, 0)
 	for _, status := range []int{429, 502, 503} {
 		rg.or.do = fails(errStatus(entity.AIProviderOpenRouter, status))
-		res, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+		res, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 		require.NoError(t, err)
 		require.Equal(t, entity.AIProviderOpenAI, res.Provider)
 	}
 	require.Equal(t, registry.BreakerOpen, rg.reg.BreakerState(entity.AIProviderOpenRouter, entity.AICapabilityChat))
 
 	rg.or.do = answers("should not be called")
-	res, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	res, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.NoError(t, err)
 	require.Equal(t, entity.AIProviderOpenAI, res.Provider)
 	require.Equal(t, 3, rg.or.n(), "an open breaker is not called")
@@ -469,11 +469,11 @@ func TestChatTransientFaultsOpenTheBreaker(t *testing.T) {
 //
 // MUTATION: the engaged branch `continue`s like the not-engaged one → red (openai called).
 func TestChatEngagedFailureIsTerminal(t *testing.T) {
-	rg := newRig(t, fallbackRoute(entity.AIPurposeNoteMarkdown), testDefaults, 0)
+	rg := newRig(t, fallbackRoute(entity.AIPurposeDesignQuiz), testDefaults, 0)
 	want := errEngaged(entity.AIProviderOpenRouter)
 	rg.or.do = fails(want)
 
-	res, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	res, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.Nil(t, res)
 	require.Same(t, want, err)
 	require.NotErrorIs(t, err, aiprov.ErrAllCandidatesFailed)
@@ -496,11 +496,11 @@ func TestChatEngagedFailureIsTerminal(t *testing.T) {
 // MUTATION: `if !isCE || aiprov.Engaged(err)` → `if isCE && aiprov.Engaged(err)` → red (openai called, row free).
 // MUTATION: the (nil, nil) guard in call removed → red (nil answer dereferenced).
 func TestChatAnUnclassifiedFailureIsTerminal(t *testing.T) {
-	rg := newRig(t, fallbackRoute(entity.AIPurposeNoteMarkdown), testDefaults, 0)
+	rg := newRig(t, fallbackRoute(entity.AIPurposeDesignQuiz), testDefaults, 0)
 	boom := errors.New("boom")
 	rg.or.do = fails(boom)
 
-	_, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	_, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.Same(t, boom, err)
 	require.Zero(t, rg.oa.n())
 	rows := rg.rows()
@@ -512,7 +512,7 @@ func TestChatAnUnclassifiedFailureIsTerminal(t *testing.T) {
 	// A transport that answers nothing and says nothing broke its contract after the request may have
 	// left: the same terminal, never a nil answer handed on as a success.
 	rg.or.do = func(context.Context, string, aiprov.ChatRequest) (*aiprov.ChatResult, error) { return nil, nil }
-	res, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	res, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.Nil(t, res)
 	require.ErrorContains(t, err, "neither an answer nor an error")
 	require.Zero(t, rg.oa.n())
@@ -560,24 +560,24 @@ func TestChatEngagedPartialResultBooksItsTokens(t *testing.T) {
 // the next Chat is refused and falls to openai).
 // MUTATION: the failure path reports a retryable not-engaged CallError to RecordFailure → red (re-opened).
 func TestChatEngagedFailureReleasesAProbeWithoutCountingIt(t *testing.T) {
-	rg := newRig(t, fallbackRoute(entity.AIPurposeNoteMarkdown), testDefaults, 0)
+	rg := newRig(t, fallbackRoute(entity.AIPurposeDesignQuiz), testDefaults, 0)
 	rg.or.do = fails(errStatus(entity.AIProviderOpenRouter, 503))
 	for range 3 {
-		_, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+		_, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 		require.NoError(t, err)
 	}
 	require.Equal(t, registry.BreakerOpen, rg.reg.BreakerState(entity.AIProviderOpenRouter, entity.AICapabilityChat))
 	rg.clk.advance(5*time.Minute + time.Second)
 
 	rg.or.do = fails(errEngaged(entity.AIProviderOpenRouter))
-	_, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	_, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.True(t, aiprov.Engaged(err), "the probe's engaged failure is terminal")
 	require.Equal(t, 4, rg.or.n())
 	require.Equal(t, registry.BreakerHalfOpen, rg.reg.BreakerState(entity.AIProviderOpenRouter, entity.AICapabilityChat),
 		"an engaged failure neither re-opens nor closes")
 
 	rg.or.do = answers("probe ok")
-	res, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	res, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.NoError(t, err)
 	require.Equal(t, entity.AIProviderOpenRouter, res.Provider, "the freed probe was handed to the next Chat")
 	require.Equal(t, registry.BreakerClosed, rg.reg.BreakerState(entity.AIProviderOpenRouter, entity.AICapabilityChat))
@@ -590,11 +590,11 @@ func TestChatEngagedFailureReleasesAProbeWithoutCountingIt(t *testing.T) {
 //
 // MUTATION: the D-16 branch returns (res, err) (`hung` treated as not hung) → red.
 func TestChatEngagedTimeoutAdvances(t *testing.T) {
-	rg := newRig(t, fallbackRoute(entity.AIPurposeNoteMarkdown), testDefaults, 0)
+	rg := newRig(t, fallbackRoute(entity.AIPurposeDesignQuiz), testDefaults, 0)
 	rg.or.do = fails(errEngagedTimeout(entity.AIProviderOpenRouter))
 	rg.oa.do = answers("after the hang")
 
-	res, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	res, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.NoError(t, err)
 	require.Equal(t, "after the hang", res.Text)
 
@@ -620,7 +620,7 @@ func TestChatEngagedTimeoutAdvances(t *testing.T) {
 // MUTATION: the call context is ctx itself (no WithTimeout) → red (the fake never returns: test timeout
 // guard below fails it).
 func TestChatOwnBudgetExpiryIsAHangWhateverTheCode(t *testing.T) {
-	rg := newRig(t, fallbackRoute(entity.AIPurposeNoteMarkdown), testDefaults, 40*time.Millisecond)
+	rg := newRig(t, fallbackRoute(entity.AIPurposeDesignQuiz), testDefaults, 40*time.Millisecond)
 	rg.or.do = func(ctx context.Context, _ string, _ aiprov.ChatRequest) (*aiprov.ChatResult, error) {
 		select {
 		case <-ctx.Done():
@@ -632,7 +632,7 @@ func TestChatOwnBudgetExpiryIsAHangWhateverTheCode(t *testing.T) {
 	}
 	rg.oa.do = answers("after our own deadline")
 
-	res, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, aiprov.ChatRequest{User: "u"})
+	res, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, aiprov.ChatRequest{User: "u"})
 	require.NoError(t, err)
 	require.Equal(t, "after our own deadline", res.Text)
 	require.Equal(t, entity.AICallUnknown, rg.rows()[0].Status)
@@ -643,7 +643,7 @@ func TestChatOwnBudgetExpiryIsAHangWhateverTheCode(t *testing.T) {
 //
 // MUTATION: the between-candidates ctx.Err() check removed → red (openai called).
 func TestChatStopsOnTheCallersTimeout(t *testing.T) {
-	rg := newRig(t, fallbackRoute(entity.AIPurposeNoteMarkdown), testDefaults, 0)
+	rg := newRig(t, fallbackRoute(entity.AIPurposeDesignQuiz), testDefaults, 0)
 	rg.or.do = func(ctx context.Context, _ string, _ aiprov.ChatRequest) (*aiprov.ChatResult, error) {
 		<-ctx.Done()
 		return nil, errEngagedTimeout(entity.AIProviderOpenRouter)
@@ -651,7 +651,7 @@ func TestChatStopsOnTheCallersTimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 
-	_, err := rg.router.Chat(ctx, entity.AIPurposeNoteMarkdown, chatReq)
+	_, err := rg.router.Chat(ctx, entity.AIPurposeDesignQuiz, chatReq)
 	ce, ok := aiprov.AsCallError(err)
 	require.True(t, ok)
 	require.Equal(t, aiprov.CodeTimeout, ce.Code)
@@ -665,7 +665,7 @@ func TestChatStopsOnTheCallersTimeout(t *testing.T) {
 //
 // MUTATION: the between-candidates ctx.Err() check removed → red (openai called).
 func TestChatStopsWhenTheCallerLeavesBetweenCandidates(t *testing.T) {
-	rg := newRig(t, fallbackRoute(entity.AIPurposeNoteMarkdown), testDefaults, 0)
+	rg := newRig(t, fallbackRoute(entity.AIPurposeDesignQuiz), testDefaults, 0)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	want := &aiprov.CallError{Provider: entity.AIProviderOpenRouter, Code: "canceled",
@@ -675,7 +675,7 @@ func TestChatStopsWhenTheCallerLeavesBetweenCandidates(t *testing.T) {
 		return nil, want
 	}
 
-	_, err := rg.router.Chat(ctx, entity.AIPurposeNoteMarkdown, chatReq)
+	_, err := rg.router.Chat(ctx, entity.AIPurposeDesignQuiz, chatReq)
 	require.Same(t, want, err)
 	require.Zero(t, rg.oa.n())
 	rows := rg.rows()
@@ -684,7 +684,7 @@ func TestChatStopsWhenTheCallerLeavesBetweenCandidates(t *testing.T) {
 	require.NotContains(t, rg.logs.String(), "trying the next", "no promise of a next candidate that never comes")
 
 	// Dead before the first call: nothing is called, nothing is booked.
-	_, err = rg.router.Chat(ctx, entity.AIPurposeNoteMarkdown, chatReq)
+	_, err = rg.router.Chat(ctx, entity.AIPurposeDesignQuiz, chatReq)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Equal(t, 1, rg.or.n())
 	require.Len(t, rg.rows(), 1)
@@ -697,11 +697,11 @@ func TestChatStopsWhenTheCallerLeavesBetweenCandidates(t *testing.T) {
 //
 // MUTATION: the exhausted error wraps the FIRST failure instead of the last → red.
 func TestChatExhaustedWrapsTheLast(t *testing.T) {
-	rg := newRig(t, fallbackRoute(entity.AIPurposeNoteMarkdown), testDefaults, 0)
+	rg := newRig(t, fallbackRoute(entity.AIPurposeDesignQuiz), testDefaults, 0)
 	rg.or.do = fails(errStatus(entity.AIProviderOpenRouter, 503))
 	rg.oa.do = fails(errStatus(entity.AIProviderOpenAI, 429))
 
-	_, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	_, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.ErrorIs(t, err, aiprov.ErrAllCandidatesFailed)
 	ce, ok := aiprov.AsCallError(err)
 	require.True(t, ok)
@@ -717,11 +717,11 @@ func TestChatExhaustedWrapsTheLast(t *testing.T) {
 //
 // MUTATION: withEarlierEngagement returns err unchanged → red (aiprov.Engaged false).
 func TestChatKeepsAnEarlierEngagementOnTheExhaustedError(t *testing.T) {
-	rg := newRig(t, fallbackRoute(entity.AIPurposeNoteMarkdown), testDefaults, 0)
+	rg := newRig(t, fallbackRoute(entity.AIPurposeDesignQuiz), testDefaults, 0)
 	rg.or.do = fails(errEngagedTimeout(entity.AIProviderOpenRouter))
 	rg.oa.do = fails(errStatus(entity.AIProviderOpenAI, 503))
 
-	_, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	_, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.ErrorIs(t, err, aiprov.ErrAllCandidatesFailed)
 	ce, ok := aiprov.AsCallError(err)
 	require.True(t, ok)
@@ -737,10 +737,10 @@ func TestChatKeepsAnEarlierEngagementOnTheExhaustedError(t *testing.T) {
 //
 // MUTATION: `if !admitted` branch removed (the call goes ahead) → red.
 func TestChatSkipsAProviderItsBreakerRefuses(t *testing.T) {
-	rg := newRig(t, fallbackRoute(entity.AIPurposeNoteMarkdown), testDefaults, 0)
+	rg := newRig(t, fallbackRoute(entity.AIPurposeDesignQuiz), testDefaults, 0)
 	rg.or.do = fails(errStatus(entity.AIProviderOpenRouter, 503))
 	for range 3 {
-		_, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+		_, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 		require.NoError(t, err)
 	}
 	rg.clk.advance(5*time.Minute + time.Second)
@@ -749,7 +749,7 @@ func TestChatSkipsAProviderItsBreakerRefuses(t *testing.T) {
 	defer rg.reg.Release(entity.AIProviderOpenRouter, entity.AICapabilityChat, probe)
 	calls, rows := rg.or.n(), len(rg.rows())
 
-	res, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	res, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.NoError(t, err)
 	require.Equal(t, entity.AIProviderOpenAI, res.Provider)
 	require.Equal(t, calls, rg.or.n(), "refused: no call")
@@ -761,13 +761,13 @@ func TestChatSkipsAProviderItsBreakerRefuses(t *testing.T) {
 	// Alone on its route.
 	rg.store.edit(func(c *entity.AIConfig) {
 		for i := range c.Routes {
-			if c.Routes[i].Purpose == entity.AIPurposeNoteMarkdown {
+			if c.Routes[i].Purpose == entity.AIPurposeDesignQuiz {
 				c.Routes[i].Candidates = []entity.AIRouteCandidate{at(1, entity.AIProviderOpenRouter, "")}
 			}
 		}
 	})
 	require.NoError(t, rg.reg.Reload(context.Background()))
-	_, err = rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	_, err = rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.ErrorIs(t, err, aiprov.ErrAllCandidatesFailed)
 	require.ErrorIs(t, err, ErrPaused, "a probe held elsewhere is a pause, not a missing setting")
 	require.Contains(t, err.Error(), "circuit breaker")
@@ -797,8 +797,8 @@ func TestChatSkipsAProviderWithNoTransport(t *testing.T) {
 		})
 		logs := &bytes.Buffer{}
 		st.log = slog.New(slog.NewTextHandler(logs, nil))
-		require.Equal(t, entity.AIProviderOpenRouter, st.PrimaryProvider(entity.AIPurposeNoteMarkdown))
-		res, err := st.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+		require.Equal(t, entity.AIProviderOpenRouter, st.PrimaryProvider(entity.AIPurposeDesignQuiz))
+		res, err := st.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 		require.NoError(t, err)
 		require.Equal(t, entity.AIProviderOpenRouter, res.Provider)
 		require.Equal(t, []string{"m"}, or.models())
@@ -806,14 +806,14 @@ func TestChatSkipsAProviderWithNoTransport(t *testing.T) {
 		require.Equal(t, 1, strings.Count(logs.String(), "no chat transport"))
 	})
 
-	rg := newRig(t, map[string][]entity.AIRouteCandidate{entity.AIPurposeNoteMarkdown: {
+	rg := newRig(t, map[string][]entity.AIRouteCandidate{entity.AIPurposeDesignQuiz: {
 		at(1, entity.AIProviderAnthropic, "claude-sonnet-5"), at(2, entity.AIProviderOpenRouter, ""),
 	}}, testDefaults, 0)
 
-	require.Equal(t, entity.AIProviderOpenRouter, rg.router.PrimaryProvider(entity.AIPurposeNoteMarkdown))
-	require.Equal(t, slugChat, rg.router.PrimaryModel(entity.AIPurposeNoteMarkdown))
+	require.Equal(t, entity.AIProviderOpenRouter, rg.router.PrimaryProvider(entity.AIPurposeDesignQuiz))
+	require.Equal(t, slugChat, rg.router.PrimaryModel(entity.AIPurposeDesignQuiz))
 	for range 2 {
-		res, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+		res, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 		require.NoError(t, err)
 		require.Equal(t, entity.AIProviderOpenRouter, res.Provider)
 	}
@@ -826,7 +826,7 @@ func TestChatSkipsAProviderWithNoTransport(t *testing.T) {
 	// A new config version is a new chance to be told.
 	rg.store.edit(func(*entity.AIConfig) {})
 	require.NoError(t, rg.reg.Reload(context.Background()))
-	_, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	_, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.NoError(t, err)
 	require.Equal(t, 2, strings.Count(rg.logs.String(), "no chat transport"))
 	require.Contains(t, rg.logs.String(), "provider=anthropic")
@@ -841,18 +841,18 @@ func TestChatSkipsAProviderWithNoTransport(t *testing.T) {
 //
 // MUTATION: the `model == ""` skip removed → red (apibost called with "").
 func TestChatSkipsACandidateWithNoModel(t *testing.T) {
-	rg := newRig(t, map[string][]entity.AIRouteCandidate{entity.AIPurposeNoteMarkdown: {
+	rg := newRig(t, map[string][]entity.AIRouteCandidate{entity.AIPurposeDesignQuiz: {
 		at(1, entity.AIProviderApibost, ""), at(2, entity.AIProviderOpenRouter, ""),
 	}}, testDefaults, 0)
-	res, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	res, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.NoError(t, err)
 	require.Equal(t, entity.AIProviderOpenRouter, res.Provider)
 	require.Zero(t, rg.ab.n())
 	require.Equal(t, []string{slugChat}, rg.or.models())
 
 	off := newRig(t, nil, Defaults{}, 0)
-	require.False(t, off.router.Enabled(entity.AIPurposeNoteMarkdown))
-	_, err = off.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	require.False(t, off.router.Enabled(entity.AIPurposeDesignQuiz))
+	_, err = off.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.ErrorIs(t, err, aiprov.ErrNotConfigured)
 	require.Zero(t, off.or.n())
 	require.Empty(t, off.rows())
@@ -873,7 +873,7 @@ func TestEffectiveModelKeepsTodaysEnvSemantics(t *testing.T) {
 	for purpose, want := range map[string]string{
 		entity.AIPurposeTechCardEnhance:  slugAnalysis,
 		entity.AIPurposeTechCardAnalysis: slugAnalysis,
-		entity.AIPurposeNoteMarkdown:     slugChat,
+		entity.AIPurposeDesignQuiz:       slugChat,
 		entity.AIPurposeEmailTranslate:   slugChat,
 		entity.AIPurposeDesignDraftIdea:  slugChat,
 		entity.AIPurposePlaygroundIdeas:  slugIdeas,
@@ -882,7 +882,7 @@ func TestEffectiveModelKeepsTodaysEnvSemantics(t *testing.T) {
 		require.Equal(t, want, r.EffectiveModel(purpose, or("")), purpose)
 		require.Equal(t, "x/y", r.EffectiveModel(purpose, or(" x/y ")), purpose)
 	}
-	require.Empty(t, r.EffectiveModel(entity.AIPurposeNoteMarkdown,
+	require.Empty(t, r.EffectiveModel(entity.AIPurposeDesignQuiz,
 		registry.Candidate{ProviderKey: entity.AIProviderOpenAI}), "an OpenRouter slug is never sent to OpenAI")
 
 	// The kill switch, against the seeded two-row route.
@@ -894,7 +894,7 @@ func TestEffectiveModelKeepsTodaysEnvSemantics(t *testing.T) {
 	_, err := rg.router.Chat(context.Background(), entity.AIPurposePlaygroundIdeas, chatReq)
 	require.ErrorIs(t, err, aiprov.ErrNotConfigured)
 	require.Zero(t, rg.or.n(), "off means neither the slug nor its fallback is called")
-	require.True(t, rg.router.Enabled(entity.AIPurposeNoteMarkdown), "the switch is the door's, not the provider's")
+	require.True(t, rg.router.Enabled(entity.AIPurposeDesignQuiz), "the switch is the door's, not the provider's")
 
 	// On: the door's default first, the seeded fallback row second.
 	on := newRig(t, nil, testDefaults, 0)
@@ -932,16 +932,16 @@ func TestADirectProviderRowWithNoModelCallsItsDefault(t *testing.T) {
 	}
 	r := New(nil, nil, nil, d, 0)
 	cand := func(pk, m string) registry.Candidate { return registry.Candidate{ProviderKey: pk, Model: m} }
-	require.Equal(t, "gpt-5-mini", r.EffectiveModel(entity.AIPurposeNoteMarkdown, cand(entity.AIProviderOpenAI, "")))
+	require.Equal(t, "gpt-5-mini", r.EffectiveModel(entity.AIPurposeDesignQuiz, cand(entity.AIProviderOpenAI, "")))
 	require.Equal(t, "gpt-5-mini", r.EffectiveModel(entity.AIPurposeTechCardAnalysis, cand(entity.AIProviderOpenAI, " ")),
 		"one default for every chat purpose")
 	require.Equal(t, "claude-sonnet-5", r.EffectiveModel(entity.AIPurposeEmailTranslate, cand(entity.AIProviderApibost, "")))
-	require.Equal(t, "gpt-5.2", r.EffectiveModel(entity.AIPurposeNoteMarkdown, cand(entity.AIProviderOpenAI, "gpt-5.2")),
+	require.Equal(t, "gpt-5.2", r.EffectiveModel(entity.AIPurposeDesignQuiz, cand(entity.AIProviderOpenAI, "gpt-5.2")),
 		"the row's own model wins")
-	require.Equal(t, slugChat, r.EffectiveModel(entity.AIPurposeNoteMarkdown, cand(entity.AIProviderOpenRouter, "")),
+	require.Equal(t, slugChat, r.EffectiveModel(entity.AIPurposeDesignQuiz, cand(entity.AIProviderOpenRouter, "")),
 		"openrouter answers with its env slug, never with ByProvider")
 	require.Equal(t, slugAnalysis, r.EffectiveModel(entity.AIPurposeTechCardEnhance, cand(entity.AIProviderOpenRouter, "")))
-	require.Empty(t, r.EffectiveModel(entity.AIPurposeNoteMarkdown, cand(entity.AIProviderAnthropic, "")),
+	require.Empty(t, r.EffectiveModel(entity.AIPurposeDesignQuiz, cand(entity.AIProviderAnthropic, "")),
 		"a provider with no default stays uncallable")
 	require.Empty(t, r.EffectiveModel(entity.AIPurposeImageGenerate, cand(entity.AIProviderOpenAI, "")),
 		"a chat default is never an image slug")
@@ -952,17 +952,17 @@ func TestADirectProviderRowWithNoModelCallsItsDefault(t *testing.T) {
 
 	// Through the registry: (openai, "") is callable, called with the default, and priced.
 	rg := newRig(t, map[string][]entity.AIRouteCandidate{
-		entity.AIPurposeNoteMarkdown: {at(1, entity.AIProviderOpenAI, "")},
+		entity.AIPurposeDesignQuiz: {at(1, entity.AIProviderOpenAI, "")},
 	}, d, 0)
-	require.True(t, rg.router.Enabled(entity.AIPurposeNoteMarkdown))
-	p, m := rg.router.RouteHead(entity.AIPurposeNoteMarkdown)
+	require.True(t, rg.router.Enabled(entity.AIPurposeDesignQuiz))
+	p, m := rg.router.RouteHead(entity.AIPurposeDesignQuiz)
 	require.Equal(t, entity.AIProviderOpenAI, p)
 	require.Equal(t, "gpt-5-mini", m)
 	rg.oa.do = func(_ context.Context, model string, _ aiprov.ChatRequest) (*aiprov.ChatResult, error) {
 		return &aiprov.ChatResult{Text: "ok", Model: model + "-2025-08-07",
 			Usage: aiprov.TokenUsage{Prompt: 1000, Completion: 500}}, nil
 	}
-	res, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	res, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.NoError(t, err)
 	require.Equal(t, entity.AIProviderOpenAI, res.Provider)
 	require.Equal(t, []string{"gpt-5-mini"}, rg.oa.models())
@@ -1028,16 +1028,16 @@ func TestChainBudgetIsTheSumOfTheCallableChain(t *testing.T) {
 		at(3, entity.AIProviderOpenAI, "gpt-5-mini"), at(4, entity.AIProviderApibost, "claude-sonnet-5"),
 	}
 	rg := newRig(t, map[string][]entity.AIRouteCandidate{
-		entity.AIPurposeNoteMarkdown: three, entity.AIPurposeDesignDraftIdea: three,
+		entity.AIPurposeDesignQuiz: three, entity.AIPurposeDesignDraftIdea: three,
 		entity.AIPurposeEmailTranslate: {at(1, entity.AIProviderApibost, "")},
 	}, testDefaults, 90*time.Second)
 
 	one := aiprov.CompletionBudget(90*time.Second, 8000) // 90 s + 8000/30 s
 	require.Equal(t, 90*time.Second+8000*time.Second/30, one)
-	require.Equal(t, 3*one, rg.router.ChainBudget(entity.AIPurposeNoteMarkdown, 8000))
+	require.Equal(t, 3*one, rg.router.ChainBudget(entity.AIPurposeDesignQuiz, 8000))
 	require.Equal(t, 2*one, rg.router.ChainBudget(entity.AIPurposeDesignDraftIdea, 8000))
 	require.Equal(t, one, rg.router.ChainBudget(entity.AIPurposeEmailTranslate, 8000), "nothing callable: one call's worth")
-	require.Equal(t, aiprov.CompletionBudget(0, 300), (*Router)(nil).ChainBudget(entity.AIPurposeNoteMarkdown, 300))
+	require.Equal(t, aiprov.CompletionBudget(0, 300), (*Router)(nil).ChainBudget(entity.AIPurposeDesignQuiz, 300))
 }
 
 // TestChatStopsAtTheLeasedChainCap — the draft-idea lease is sized for two calls, so a chain of three
@@ -1059,13 +1059,13 @@ func TestChatStopsAtTheLeasedChainCap(t *testing.T) {
 	require.Equal(t, 502, ce.HTTPStatus)
 
 	// The same route on an unleased purpose goes all the way.
-	rg2 := newRig(t, map[string][]entity.AIRouteCandidate{entity.AIPurposeNoteMarkdown: {
+	rg2 := newRig(t, map[string][]entity.AIRouteCandidate{entity.AIPurposeDesignQuiz: {
 		at(1, entity.AIProviderOpenRouter, ""), at(2, entity.AIProviderOpenAI, "gpt-5-mini"),
 		at(3, entity.AIProviderApibost, "claude-sonnet-5"),
 	}}, testDefaults, 0)
 	rg2.or.do = fails(errTransport(entity.AIProviderOpenRouter))
 	rg2.oa.do = fails(errStatus(entity.AIProviderOpenAI, 502))
-	_, err = rg2.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	_, err = rg2.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.NoError(t, err)
 	require.Equal(t, 1, rg2.ab.n())
 }
@@ -1077,7 +1077,7 @@ func TestChatStopsAtTheLeasedChainCap(t *testing.T) {
 func TestChatBoundsEachCallByItsBudget(t *testing.T) {
 	rg := newRig(t, nil, testDefaults, 0)
 	before := time.Now()
-	_, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	_, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.NoError(t, err)
 	c := rg.or.calls[0]
 	require.True(t, c.hasDL, "every call is bounded")
@@ -1104,8 +1104,8 @@ func TestNewSingleAndNewStatic(t *testing.T) {
 	require.Equal(t, []string{"some/slug"}, c.models())
 	require.True(t, s.Enabled(entity.AIPurposeTechCardAnalysis))
 	require.False(t, s.Enabled(entity.AIPurposeImageGenerate))
-	require.Equal(t, entity.AIProviderOpenRouter, s.PrimaryProvider(entity.AIPurposeNoteMarkdown))
-	require.Equal(t, "some/slug", s.PrimaryModel(entity.AIPurposeNoteMarkdown))
+	require.Equal(t, entity.AIProviderOpenRouter, s.PrimaryProvider(entity.AIPurposeDesignQuiz))
+	require.Equal(t, "some/slug", s.PrimaryModel(entity.AIPurposeDesignQuiz))
 	require.Equal(t, []string{"some/slug"}, s.OpenRouterSlugs())
 
 	first := &chatter{do: fails(errStatus(entity.AIProviderOpenRouter, 404))}
@@ -1156,7 +1156,7 @@ func TestCompleterIsTranslateShaped(t *testing.T) {
 // MUTATION: the ProviderKey != openrouter filter removed → red (apibost's claude-sonnet-5 is listed).
 func TestOpenRouterSlugs(t *testing.T) {
 	rg := newRig(t, map[string][]entity.AIRouteCandidate{
-		entity.AIPurposeNoteMarkdown:  {at(1, entity.AIProviderOpenRouter, ""), at(2, entity.AIProviderApibost, "claude-sonnet-5")},
+		entity.AIPurposeDesignQuiz:    {at(1, entity.AIProviderOpenRouter, ""), at(2, entity.AIProviderApibost, "claude-sonnet-5")},
 		entity.AIPurposeImageGenerate: {at(1, entity.AIProviderOpenRouter, "openai/gpt-image-2")},
 	}, testDefaults, 0)
 	require.Equal(t, []string{slugAnalysis, slugChat, slugIdeas, slugIdeasFB}, rg.router.OpenRouterSlugs())
@@ -1167,15 +1167,15 @@ func TestOpenRouterSlugs(t *testing.T) {
 func TestNilLedgerAndNilRouter(t *testing.T) {
 	rg := newRig(t, nil, testDefaults, 0)
 	bare := New(rg.reg, nil, map[string]aiprov.Chatter{entity.AIProviderOpenRouter: rg.or}, testDefaults, 0)
-	_, err := bare.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	_, err := bare.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.NoError(t, err)
 	require.Empty(t, rg.rows())
 
 	var r *Router
-	_, err = r.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	_, err = r.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.ErrorIs(t, err, aiprov.ErrNotConfigured)
-	require.False(t, r.Enabled(entity.AIPurposeNoteMarkdown))
-	require.Empty(t, r.PrimaryProvider(entity.AIPurposeNoteMarkdown))
+	require.False(t, r.Enabled(entity.AIPurposeDesignQuiz))
+	require.Empty(t, r.PrimaryProvider(entity.AIPurposeDesignQuiz))
 	require.Empty(t, r.OpenRouterSlugs())
 }
 
@@ -1203,7 +1203,7 @@ func TestAStaticRouterReadsTheDefaults(t *testing.T) {
 	r := NewSingle(entity.AIProviderOpenRouter, c, "", WithDefaults(testDefaults))
 	_, err := r.Chat(context.Background(), entity.AIPurposeTechCardEnhance, chatReq)
 	require.NoError(t, err)
-	_, err = r.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	_, err = r.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.NoError(t, err)
 	// lekalo M: fitting edits left chat.techcard_enhance but keep its default slug; shop copy left
 	// chat.email_translate and keeps the chat default.
@@ -1219,7 +1219,7 @@ func TestAStaticRouterReadsTheDefaults(t *testing.T) {
 	switchedOff := NewSingle(entity.AIProviderOpenRouter, c, "", WithDefaults(off))
 	require.False(t, switchedOff.Enabled(entity.AIPurposePlaygroundIdeas))
 	require.True(t, switchedOff.SwitchedOff(entity.AIPurposePlaygroundIdeas), "the door names the switch")
-	require.False(t, switchedOff.SwitchedOff(entity.AIPurposeNoteMarkdown), "the switch is the Ideas door's only")
+	require.False(t, switchedOff.SwitchedOff(entity.AIPurposeDesignQuiz), "the switch is the Ideas door's only")
 	require.False(t, r.SwitchedOff(entity.AIPurposePlaygroundIdeas))
 	require.False(t, (*Router)(nil).SwitchedOff(entity.AIPurposePlaygroundIdeas))
 }
@@ -1235,9 +1235,9 @@ func TestAKeylessTransportIsPassedOver(t *testing.T) {
 	r := NewSingle(entity.AIProviderOpenRouter, keyless, "m")
 	var logs bytes.Buffer
 	r.log = slog.New(slog.NewTextHandler(&logs, nil))
-	require.False(t, r.Enabled(entity.AIPurposeNoteMarkdown))
-	require.Empty(t, r.PrimaryProvider(entity.AIPurposeNoteMarkdown))
-	_, err := r.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	require.False(t, r.Enabled(entity.AIPurposeDesignQuiz))
+	require.Empty(t, r.PrimaryProvider(entity.AIPurposeDesignQuiz))
+	_, err := r.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.ErrorIs(t, err, aiprov.ErrNotConfigured)
 	require.Zero(t, keyless.n())
 	require.NotContains(t, logs.String(), "no chat transport")
@@ -1247,11 +1247,11 @@ func TestAKeylessTransportIsPassedOver(t *testing.T) {
 		{ProviderKey: entity.AIProviderOpenRouter, Chatter: keyless, Model: "m"},
 		{ProviderKey: entity.AIProviderOpenAI, Chatter: next, Model: "gpt"},
 	})
-	res, err := two.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	res, err := two.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.NoError(t, err)
 	require.Equal(t, entity.AIProviderOpenAI, res.Provider)
 	require.Zero(t, keyless.n())
-	require.Equal(t, entity.AIProviderOpenAI, two.PrimaryProvider(entity.AIPurposeNoteMarkdown))
+	require.Equal(t, entity.AIProviderOpenAI, two.PrimaryProvider(entity.AIPurposeDesignQuiz))
 }
 
 // TestTheBudgetIsTheTransportsOwnBase — a transport that reports its base (OPENROUTER_HTTP_TIMEOUT
@@ -1264,11 +1264,11 @@ func TestTheBudgetIsTheTransportsOwnBase(t *testing.T) {
 	r := NewSingle(entity.AIProviderOpenRouter, tr, "m")
 	want := aiprov.CompletionBudget(240*time.Second, 8000)
 	require.Equal(t, 240*time.Second+8000*time.Second/30, want)
-	require.Equal(t, want, r.ChainBudget(entity.AIPurposeNoteMarkdown, 8000))
+	require.Equal(t, want, r.ChainBudget(entity.AIPurposeDesignQuiz, 8000))
 	require.Equal(t, 2*want, r.ChainBudget(entity.AIPurposeDesignDraftIdea, 8000), "the lease: the cap's worth of THIS base")
 
 	before := time.Now()
-	_, err := r.Chat(context.Background(), entity.AIPurposeNoteMarkdown, aiprov.ChatRequest{User: "u", MaxTokens: 8000})
+	_, err := r.Chat(context.Background(), entity.AIPurposeDesignQuiz, aiprov.ChatRequest{User: "u", MaxTokens: 8000})
 	require.NoError(t, err)
 	require.True(t, tr.calls[0].hasDL)
 	require.InDelta(t, want.Seconds(), tr.calls[0].deadline.Sub(before).Seconds(), 1.0)
@@ -1285,14 +1285,14 @@ func TestPausedTellsTheBreakerFromMissingConfig(t *testing.T) {
 	rg := newRig(t, nil, testDefaults, 0)
 	rg.or.do = fails(errStatus(entity.AIProviderOpenRouter, 503))
 	for range 3 {
-		_, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+		_, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 		require.ErrorIs(t, err, aiprov.ErrAllCandidatesFailed)
 	}
 	calls := rg.or.n()
-	require.False(t, rg.router.Enabled(entity.AIPurposeNoteMarkdown))
-	require.True(t, rg.router.Paused(entity.AIPurposeNoteMarkdown))
+	require.False(t, rg.router.Enabled(entity.AIPurposeDesignQuiz))
+	require.True(t, rg.router.Paused(entity.AIPurposeDesignQuiz))
 
-	_, err := rg.router.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	_, err := rg.router.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.ErrorIs(t, err, ErrPaused)
 	require.ErrorIs(t, err, aiprov.ErrAllCandidatesFailed)
 	require.NotErrorIs(t, err, aiprov.ErrNotConfigured)
@@ -1302,15 +1302,15 @@ func TestPausedTellsTheBreakerFromMissingConfig(t *testing.T) {
 	noSlug := testDefaults
 	noSlug.Chat = ""
 	off := New(rg.reg, nil, map[string]aiprov.Chatter{entity.AIProviderOpenRouter: rg.or}, noSlug, 0)
-	require.False(t, off.Paused(entity.AIPurposeNoteMarkdown))
-	_, err = off.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	require.False(t, off.Paused(entity.AIPurposeDesignQuiz))
+	_, err = off.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.ErrorIs(t, err, aiprov.ErrNotConfigured)
 
 	rg.clk.advance(5*time.Minute + time.Second)
-	require.True(t, rg.router.Enabled(entity.AIPurposeNoteMarkdown))
-	require.False(t, rg.router.Paused(entity.AIPurposeNoteMarkdown))
-	require.False(t, (*Router)(nil).Paused(entity.AIPurposeNoteMarkdown))
-	require.False(t, NewSingle(entity.AIProviderOpenRouter, &keyedChatter{}, "m").Paused(entity.AIPurposeNoteMarkdown),
+	require.True(t, rg.router.Enabled(entity.AIPurposeDesignQuiz))
+	require.False(t, rg.router.Paused(entity.AIPurposeDesignQuiz))
+	require.False(t, (*Router)(nil).Paused(entity.AIPurposeDesignQuiz))
+	require.False(t, NewSingle(entity.AIProviderOpenRouter, &keyedChatter{}, "m").Paused(entity.AIPurposeDesignQuiz),
 		"a static router has no breakers")
 }
 
@@ -1324,7 +1324,7 @@ func TestPausedTellsTheBreakerFromMissingConfig(t *testing.T) {
 func TestTheNoTransportWarningIsKeyedByTheListsOwnVersion(t *testing.T) {
 	ring := testRing(t)
 	st := &cfgStore{Store: &aiprovtest.Store{}, cfg: config(t, ring, map[string][]entity.AIRouteCandidate{
-		entity.AIPurposeNoteMarkdown: {at(1, entity.AIProviderAnthropic, "claude-sonnet-5"), at(2, entity.AIProviderOpenRouter, "")},
+		entity.AIPurposeDesignQuiz: {at(1, entity.AIProviderAnthropic, "claude-sonnet-5"), at(2, entity.AIProviderOpenRouter, "")},
 	})}
 	clk := newClock()
 	var (
@@ -1346,17 +1346,17 @@ func TestTheNoTransportWarningIsKeyedByTheListsOwnVersion(t *testing.T) {
 	r.log = slog.New(slog.NewTextHandler(&logs, nil))
 	warnings := func() int { return strings.Count(logs.String(), "no chat transport") }
 
-	_, err := r.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	_, err := r.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.NoError(t, err)
 	require.Equal(t, 1, warnings())
 
 	reload.Store(true) // the reload lands inside the next Chat's walk of the route
-	_, err = r.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	_, err = r.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.NoError(t, err)
 	require.Equal(t, uint64(2), reg.Version(), "the reload did land")
 	require.Equal(t, 1, warnings(), "the old list was already warned about under its own version")
 
-	_, err = r.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+	_, err = r.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 	require.NoError(t, err)
 	require.Equal(t, 2, warnings(), "the new version is a new chance to be told")
 	require.Contains(t, logs.String(), "config_version=2")
@@ -1389,15 +1389,15 @@ func TestRouteHeadNamesTheWouldBeCallee(t *testing.T) {
 		{ProviderKey: entity.AIProviderOpenRouter, Chatter: keyless, Model: "dead/row"},
 		{ProviderKey: entity.AIProviderOpenAI, Chatter: &keyedChatter{up: true}, Model: "gpt-5-mini"},
 	})
-	p, m = two.RouteHead(entity.AIPurposeNoteMarkdown)
-	require.Equal(t, two.PrimaryProvider(entity.AIPurposeNoteMarkdown), p)
+	p, m = two.RouteHead(entity.AIPurposeDesignQuiz)
+	require.Equal(t, two.PrimaryProvider(entity.AIPurposeDesignQuiz), p)
 	require.Equal(t, "gpt-5-mini", m)
 
 	off := testDefaults
 	off.Ideas, off.IdeasOff = "", true
 	p, m = NewSingle(entity.AIProviderOpenRouter, keyless, "", WithDefaults(off)).RouteHead(entity.AIPurposePlaygroundIdeas)
 	require.Empty(t, p+m, "the kill switch names nothing")
-	p, m = (*Router)(nil).RouteHead(entity.AIPurposeNoteMarkdown)
+	p, m = (*Router)(nil).RouteHead(entity.AIPurposeDesignQuiz)
 	require.Empty(t, p+m)
 }
 
@@ -1451,7 +1451,7 @@ func TestTheSameSlugTwiceIsNotAFallback(t *testing.T) {
 			{ProviderKey: entity.AIProviderOpenRouter, Chatter: hung},                  // '' → the default Chat slug
 			{ProviderKey: entity.AIProviderOpenRouter, Chatter: hung, Model: slugChat}, // that very slug, by name
 		}, WithDefaults(testDefaults))
-		_, err := r.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
+		_, err := r.Chat(context.Background(), entity.AIPurposeDesignQuiz, chatReq)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.Equal(t, []string{slugChat}, hung.models(), "a hung call is not repeated on the same provider and slug")
 	})
@@ -1482,7 +1482,7 @@ func TestALeasedPurposeIsSizedForTheCap(t *testing.T) {
 	single := NewSingle(entity.AIProviderOpenRouter, &keyedChatter{up: true, base: time.Minute}, "m")
 	one := aiprov.CompletionBudget(time.Minute, 8000)
 	require.Equal(t, 2*one, single.ChainBudget(draft, 8000), "one callable candidate still leases the cap")
-	require.Equal(t, one, single.ChainBudget(entity.AIPurposeNoteMarkdown, 8000), "an unleased purpose: the chain seen")
+	require.Equal(t, one, single.ChainBudget(entity.AIPurposeDesignQuiz, 8000), "an unleased purpose: the chain seen")
 
 	// Registry-backed: only openrouter (60 s) is on the draft route, but the router also holds an
 	// openai transport whose calls run on 240 s — an owner can put it on the route before Chat runs.
@@ -1551,15 +1551,15 @@ func TestTheNoTransportWarningIsMonotonic(t *testing.T) {
 	warnings := func() int { return strings.Count(logs.String(), "no chat transport") }
 	ctx := context.Background()
 
-	r.warnNoTransport(ctx, entity.AIProviderAnthropic, entity.AIPurposeNoteMarkdown, 2) // B, after the reload
+	r.warnNoTransport(ctx, entity.AIProviderAnthropic, entity.AIPurposeDesignQuiz, 2) // B, after the reload
 	require.Equal(t, 1, warnings())
-	r.warnNoTransport(ctx, entity.AIProviderAnthropic, entity.AIPurposeNoteMarkdown, 1) // A resumes on its old list
+	r.warnNoTransport(ctx, entity.AIProviderAnthropic, entity.AIPurposeDesignQuiz, 1) // A resumes on its old list
 	require.Equal(t, 1, warnings(), "an older version than the one warned at is not news")
-	r.warnNoTransport(ctx, entity.AIProviderAnthropic, entity.AIPurposeNoteMarkdown, 2) // the next v2 Chat
+	r.warnNoTransport(ctx, entity.AIProviderAnthropic, entity.AIPurposeDesignQuiz, 2) // the next v2 Chat
 	require.Equal(t, 1, warnings(), "the memory was not pulled back to v1")
-	r.warnNoTransport(ctx, entity.AIProviderAnthropic, entity.AIPurposeNoteMarkdown, 3)
+	r.warnNoTransport(ctx, entity.AIProviderAnthropic, entity.AIPurposeDesignQuiz, 3)
 	require.Equal(t, 2, warnings(), "a newer version is a new chance to be told")
-	r.warnNoTransport(ctx, entity.AIProviderApibost, entity.AIPurposeNoteMarkdown, 1)
+	r.warnNoTransport(ctx, entity.AIProviderApibost, entity.AIPurposeDesignQuiz, 1)
 	require.Equal(t, 3, warnings(), "the memory is per provider")
 }
 
@@ -1587,18 +1587,18 @@ func TestTheBudgetIsTheWireCeiling(t *testing.T) {
 	r := NewSingle(entity.AIProviderAnthropic, tr, "m")
 	want := aiprov.CompletionBudget(time.Minute, 4096)
 	require.Equal(t, time.Minute+4096*time.Second/30, want)
-	require.Equal(t, want, r.ChainBudget(entity.AIPurposeNoteMarkdown, 0), "no caller ceiling: the wire's")
+	require.Equal(t, want, r.ChainBudget(entity.AIPurposeDesignQuiz, 0), "no caller ceiling: the wire's")
 	require.Equal(t, 2*want, r.ChainBudget(entity.AIPurposeDesignDraftIdea, 0), "the lease: the cap's worth of the wire's ceiling")
-	require.Equal(t, aiprov.CompletionBudget(time.Minute, 8000), r.ChainBudget(entity.AIPurposeNoteMarkdown, 8000),
+	require.Equal(t, aiprov.CompletionBudget(time.Minute, 8000), r.ChainBudget(entity.AIPurposeDesignQuiz, 8000),
 		"the caller's own ceiling wins")
 
 	before := time.Now()
-	_, err := r.Chat(context.Background(), entity.AIPurposeNoteMarkdown, aiprov.ChatRequest{User: "u"})
+	_, err := r.Chat(context.Background(), entity.AIPurposeDesignQuiz, aiprov.ChatRequest{User: "u"})
 	require.NoError(t, err)
 	require.True(t, tr.calls[0].hasDL)
 	require.InDelta(t, want.Seconds(), tr.calls[0].deadline.Sub(before).Seconds(), 1.0)
 
 	plain := NewSingle(entity.AIProviderOpenRouter, &keyedChatter{up: true, base: time.Minute}, "m")
-	require.Equal(t, aiprov.CompletionBudget(time.Minute, 0), plain.ChainBudget(entity.AIPurposeNoteMarkdown, 0),
+	require.Equal(t, aiprov.CompletionBudget(time.Minute, 0), plain.ChainBudget(entity.AIPurposeDesignQuiz, 0),
 		"a transport that fills no ceiling: the caller's zero, the base alone")
 }

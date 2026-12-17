@@ -868,7 +868,6 @@ var methodRequirements = map[string]Requirement{
 	// в буфер и сохранит, и читатель библиотеки не должен уметь запустить авторинг. Заодно это
 	// единственный тормоз расхода на модель — платный вызов не должен быть доступен всякому, у кого
 	// есть files:read.
-	"FormatLibraryNoteMarkdown": wr(SectionFiles),
 	// task archive + checklist
 	"ArchiveTask":              wr(SectionTasks),
 	"UnarchiveTask":            wr(SectionTasks),

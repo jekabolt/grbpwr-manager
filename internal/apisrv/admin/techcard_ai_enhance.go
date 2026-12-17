@@ -204,8 +204,7 @@ type enhanceTextInput struct {
 // ordinary write.
 //
 // What reaches the model is the text and the client-assembled card facts, both as DATA in the user
-// message; the system prompt is fixed and filled only from server-side maps. Degradation mirrors
-// FormatLibraryNoteMarkdown: no key or a slug the provider does not serve → FailedPrecondition with
+// message; the system prompt is fixed and filled only from server-side maps. Degradation: no key or a slug the provider does not serve → FailedPrecondition with
 // an ErrorInfo reason; transport/API failure → Unavailable; an empty answer (including a completion
 // budget spent without an answer) → Internal. The provider's raw error text never leaves the server.
 func (s *Server) EnhanceText(ctx context.Context, req *pb_admin.EnhanceTextRequest) (*pb_admin.EnhanceTextResponse, error) {

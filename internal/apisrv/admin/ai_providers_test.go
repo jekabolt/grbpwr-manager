@@ -672,7 +672,7 @@ func TestAiConfigEffectiveModelIsTheSlugACandidateIsCalledWith(t *testing.T) {
 	h := newAIHarness(t, aiHarnessOpt{})
 	aiWithChatRouter(h, aiEnvIdeasSlug)
 	h.cfg.Settings.DefaultChatProviderKey = entity.AIProviderAnthropic
-	aiRouteRows(t, &h.cfg, entity.AIPurposeNoteMarkdown, aiRow("openai", ""), aiRow("openrouter", ""))
+	aiRouteRows(t, &h.cfg, entity.AIPurposeDesignQuiz, aiRow("openai", ""), aiRow("openrouter", ""))
 	aiRouteRows(t, &h.cfg, entity.AIPurposeTechCardAnalysis, aiRow("openrouter", ""), aiRow("openrouter", "x-ai/grok-9"))
 	aiRouteRows(t, &h.cfg, entity.AIPurposePlaygroundIdeas, aiRow("openrouter", ""))
 	aiRouteRows(t, &h.cfg, entity.AIPurposeEmailTranslate, aiRow("", ""), aiRow("google", ""))
@@ -682,7 +682,7 @@ func TestAiConfigEffectiveModelIsTheSlugACandidateIsCalledWith(t *testing.T) {
 	require.NoError(t, err)
 
 	for purpose, want := range map[string][2]string{
-		entity.AIPurposeNoteMarkdown:     {"gpt-5-mini", aiEnvChatSlug},
+		entity.AIPurposeDesignQuiz:       {"gpt-5-mini", aiEnvChatSlug},
 		entity.AIPurposeTechCardAnalysis: {aiEnvAnalysisSlug, "x-ai/grok-9"},
 		entity.AIPurposeTechCardEnhance:  {aiEnvAnalysisSlug, "-"}, // the seed: openrouter, ""
 		entity.AIPurposeDesignDraftIdea:  {aiEnvChatSlug, "-"},
@@ -719,7 +719,7 @@ func TestAiConfigEffectiveModelIdeasOffIsEmpty(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, [2]string{"", ""}, aiEffective(t, cfg, entity.AIPurposePlaygroundIdeas))
 	require.Equal(t, "vendor/named-ideas", aiPurpose(t, cfg, entity.AIPurposePlaygroundIdeas).GetFallback().GetModel())
-	require.Equal(t, [2]string{aiEnvChatSlug, "-"}, aiEffective(t, cfg, entity.AIPurposeNoteMarkdown))
+	require.Equal(t, [2]string{aiEnvChatSlug, "-"}, aiEffective(t, cfg, entity.AIPurposeDesignQuiz))
 }
 
 // TestAiConfigEffectiveModelWithoutARouterIsEmpty — a Server without SetAIRouter refuses every chat
@@ -730,12 +730,12 @@ func TestAiConfigEffectiveModelIdeasOffIsEmpty(t *testing.T) {
 // the router's nil-safe answer is the row's own model → "x-ai/grok-9" on a server that calls nothing.
 func TestAiConfigEffectiveModelWithoutARouterIsEmpty(t *testing.T) {
 	h := newAIHarness(t, aiHarnessOpt{}) // no SetAIRouter
-	aiRouteRows(t, &h.cfg, entity.AIPurposeNoteMarkdown, aiRow("openrouter", "x-ai/grok-9"), aiRow("openai", ""))
+	aiRouteRows(t, &h.cfg, entity.AIPurposeDesignQuiz, aiRow("openrouter", "x-ai/grok-9"), aiRow("openai", ""))
 	h.expectConfigRead(nil)
 
 	cfg, err := h.s.GetAiProvidersConfig(aiCtx(), &pb_admin.GetAiProvidersConfigRequest{})
 	require.NoError(t, err)
-	require.Equal(t, [2]string{"", ""}, aiEffective(t, cfg, entity.AIPurposeNoteMarkdown))
+	require.Equal(t, [2]string{"", ""}, aiEffective(t, cfg, entity.AIPurposeDesignQuiz))
 	require.Equal(t, [2]string{"openai/gpt-image-2", "fal-ai/flux"}, aiEffective(t, cfg, entity.AIPurposeImageGenerate))
 }
 
@@ -793,11 +793,11 @@ func TestAiProviderStalePageIsFailedPrecondition(t *testing.T) {
 		},
 		"SetAiRoute": {
 			expect: func(h *aiHarness) {
-				h.ai.EXPECT().SetRoute(mock.Anything, entity.AIPurposeNoteMarkdown, mock.Anything, uint64(3), aiTestUser).Return(conflict).Once()
+				h.ai.EXPECT().SetRoute(mock.Anything, entity.AIPurposeDesignQuiz, mock.Anything, uint64(3), aiTestUser).Return(conflict).Once()
 			},
 			call: func(s *Server) error {
 				_, err := s.SetAiRoute(aiCtx(), &pb_admin.SetAiRouteRequest{
-					Purpose:         entity.AIPurposeNoteMarkdown,
+					Purpose:         entity.AIPurposeDesignQuiz,
 					Primary:         &pb_admin.AiRouteCandidate{ProviderKey: "openrouter", Model: "x-ai/never-recorded"},
 					ExpectedVersion: 3,
 				})
@@ -884,7 +884,7 @@ func TestAiProviderUnknownRefusedBeforeAnyWrite(t *testing.T) {
 			return err
 		}, codes.InvalidArgument, "fallback.provider_key"},
 		{"route: unknown provider", func(s *Server) error {
-			_, err := s.SetAiRoute(aiCtx(), &pb_admin.SetAiRouteRequest{Purpose: entity.AIPurposeNoteMarkdown,
+			_, err := s.SetAiRoute(aiCtx(), &pb_admin.SetAiRouteRequest{Purpose: entity.AIPurposeDesignQuiz,
 				Primary: &pb_admin.AiRouteCandidate{ProviderKey: "nope"}})
 			return err
 		}, codes.InvalidArgument, "primary.provider_key"},
@@ -894,7 +894,7 @@ func TestAiProviderUnknownRefusedBeforeAnyWrite(t *testing.T) {
 			return err
 		}, codes.InvalidArgument, "primary.provider_key"},
 		{"route: model over 128 characters", func(s *Server) error {
-			_, err := s.SetAiRoute(aiCtx(), &pb_admin.SetAiRouteRequest{Purpose: entity.AIPurposeNoteMarkdown,
+			_, err := s.SetAiRoute(aiCtx(), &pb_admin.SetAiRouteRequest{Purpose: entity.AIPurposeDesignQuiz,
 				Primary: &pb_admin.AiRouteCandidate{ProviderKey: "openrouter", Model: long}})
 			return err
 		}, codes.InvalidArgument, "primary.model"},
@@ -951,14 +951,14 @@ func TestAiDefaultsApplyToRoutesReachesTheStore(t *testing.T) {
 // entered (a "" provider replaced by a guess, the fallback dropped, the model untrimmed).
 func TestAiRouteLeavesModelRecordingToTheStore(t *testing.T) {
 	h := newAIHarness(t, aiHarnessOpt{})
-	h.ai.EXPECT().SetRoute(mock.Anything, entity.AIPurposeNoteMarkdown, []entity.AIRouteCandidate{
+	h.ai.EXPECT().SetRoute(mock.Anything, entity.AIPurposeDesignQuiz, []entity.AIRouteCandidate{
 		{Position: 1, ProviderKey: "", Model: "custom/chat-1"},
 		{Position: 2, ProviderKey: "openrouter", Model: "x-ai/grok-9"},
 	}, aiTestVersion, aiTestUser).Return(nil).Once()
 	h.expectConfigRead(nil)
 
 	_, err := h.s.SetAiRoute(aiCtx(), &pb_admin.SetAiRouteRequest{
-		Purpose:         " " + entity.AIPurposeNoteMarkdown + " ",
+		Purpose:         " " + entity.AIPurposeDesignQuiz + " ",
 		Primary:         &pb_admin.AiRouteCandidate{ProviderKey: "", Model: " custom/chat-1 "},
 		Fallback:        &pb_admin.AiRouteCandidate{ProviderKey: "openrouter", Model: "x-ai/grok-9"},
 		ExpectedVersion: aiTestVersion,
@@ -1019,7 +1019,7 @@ func TestAiRouteFallbackSameAsPrimaryInEffectRefused(t *testing.T) {
 				h.ai.EXPECT().GetConfig(mock.Anything).Return(&cfg, nil).Once()
 			}
 			_, err := h.s.SetAiRoute(aiCtx(), &pb_admin.SetAiRouteRequest{
-				Purpose: entity.AIPurposeNoteMarkdown, Primary: c.primary, Fallback: c.fallback, ExpectedVersion: aiTestVersion,
+				Purpose: entity.AIPurposeDesignQuiz, Primary: c.primary, Fallback: c.fallback, ExpectedVersion: aiTestVersion,
 			})
 			st := aiRequireCode(t, err, codes.InvalidArgument)
 			require.Equal(t, "fallback", aiViolationField(st))
@@ -1073,7 +1073,7 @@ func TestAiRouteFallbackSameAsPrimaryRefused(t *testing.T) {
 			}
 			before := h.store.reloads()
 			_, err := h.s.SetAiRoute(aiCtx(), &pb_admin.SetAiRouteRequest{
-				Purpose: entity.AIPurposeNoteMarkdown, Primary: c.primary, Fallback: c.fallback, ExpectedVersion: aiTestVersion,
+				Purpose: entity.AIPurposeDesignQuiz, Primary: c.primary, Fallback: c.fallback, ExpectedVersion: aiTestVersion,
 			})
 			st := aiRequireCode(t, err, codes.InvalidArgument)
 			require.Equal(t, "fallback", aiViolationField(st))
@@ -1109,13 +1109,13 @@ func TestAiRouteFallbackSameAsPrimaryRefused(t *testing.T) {
 			if c.want == codes.FailedPrecondition {
 				storeErr = entity.ErrAIVersionConflict
 			}
-			h.ai.EXPECT().SetRoute(mock.Anything, entity.AIPurposeNoteMarkdown, mock.Anything, aiTestVersion, aiTestUser).
+			h.ai.EXPECT().SetRoute(mock.Anything, entity.AIPurposeDesignQuiz, mock.Anything, aiTestVersion, aiTestUser).
 				Return(storeErr).Once()
 			if c.want == codes.OK {
 				h.expectConfigRead(nil)
 			}
 			_, err := h.s.SetAiRoute(aiCtx(), &pb_admin.SetAiRouteRequest{
-				Purpose: entity.AIPurposeNoteMarkdown, Primary: c.primary, Fallback: c.fallback, ExpectedVersion: aiTestVersion,
+				Purpose: entity.AIPurposeDesignQuiz, Primary: c.primary, Fallback: c.fallback, ExpectedVersion: aiTestVersion,
 			})
 			if c.want == codes.OK {
 				require.NoError(t, err)

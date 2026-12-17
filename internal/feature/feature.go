@@ -261,7 +261,6 @@ var methodOverrides = map[string][]Key{
 	// Paid AI calls: the domain feature and the ai capability must both be on.
 	"AutoTranslateEmailCampaign":  {EmailCampaigns, AI},
 	"DraftFittingEdits":           {Fittings, AI},
-	"FormatLibraryNoteMarkdown":   {Files, AI},
 	"EnhanceText":                 {TechCards, AI},
 	"SuggestPrompts":              {TechCards, AI},
 	"SuggestCallouts":             {TechCards, AI},

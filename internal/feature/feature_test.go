@@ -143,7 +143,6 @@ func TestAISpendingRPCsRequireDomainAndAI(t *testing.T) {
 	}{
 		{name: "AutoTranslateEmailCampaign", domain: EmailCampaigns},
 		{name: "DraftFittingEdits", domain: Fittings},
-		{name: "FormatLibraryNoteMarkdown", domain: Files},
 		{name: "EnhanceText", domain: TechCards},
 		{name: "SuggestPrompts", domain: TechCards},
 		{name: "SuggestCallouts", domain: TechCards},
@@ -382,7 +381,7 @@ func TestNewTeamHasNoAI(t *testing.T) {
 	if eff[AI] {
 		t.Fatal("a new team starts with ai on")
 	}
-	for _, name := range []string{"FormatLibraryNoteMarkdown", "StartDesignRun", "DraftFittingEdits", "EnhanceText"} {
+	for _, name := range []string{"TranscribeVoice", "StartDesignRun", "DraftFittingEdits", "EnhanceText"} {
 		keys, ok := ForMethod(rbac.MethodPrefix + name)
 		if !ok || Allowed(eff, keys) {
 			t.Errorf("%s = %v on a new team, want feature_off", name, keys)
