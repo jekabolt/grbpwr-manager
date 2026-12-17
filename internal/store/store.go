@@ -41,6 +41,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/store/model"
 	"github.com/jekabolt/grbpwr-manager/internal/store/order"
 	"github.com/jekabolt/grbpwr-manager/internal/store/patternobject"
+	"github.com/jekabolt/grbpwr-manager/internal/store/patternproject"
 	"github.com/jekabolt/grbpwr-manager/internal/store/product"
 	"github.com/jekabolt/grbpwr-manager/internal/store/productionrun"
 	"github.com/jekabolt/grbpwr-manager/internal/store/promo"
@@ -145,39 +146,40 @@ type MYSQLStore struct {
 	close  context.CancelFunc
 
 	// Sub-stores (composed for transaction propagation)
-	productStore       *product.Store
-	orderStore         *order.Store
-	bqcache            *bqcache.Store
-	ga4                *ga4data.Store
-	syncStatus         *ga4data.SyncStatusStore
-	metrics            *metrics.Store
-	content            *content.Store
-	campaignStore      *campaign.Store
-	settingsStore      *settings.Store
-	dictionaryStore    *dictionary.Store
-	comm               *communication.Store
-	supportStore       *support.Store
-	adminStore         *admin.Store
-	promoStore         *promo.Store
-	langStore          *language.Store
-	accountStore       *account.Store
-	membershipStore    *membership.Store
-	modelStore         *model.Store
-	fittingStore       *fitting.Store
-	taskStore          *task.Store
-	filesStore         *fileslibrary.Store
-	libraryStore       *library.Store
-	techCardFiles      *techcardfiles.Store
-	fulfillmentStore   *fulfillment.Store
-	techCardStore      *techcard.Store
-	productionRunStore *productionrun.Store
-	materialStockStore *inventory.Store
-	sampleStore        *sample.Store
-	accounting         *accounting.Store
-	patternObjectStore *patternobject.Store
-	workshopStore      *workshop.Store
-	aiStore            *ai.Store
-	designStore        *design.Store
+	productStore        *product.Store
+	orderStore          *order.Store
+	bqcache             *bqcache.Store
+	ga4                 *ga4data.Store
+	syncStatus          *ga4data.SyncStatusStore
+	metrics             *metrics.Store
+	content             *content.Store
+	campaignStore       *campaign.Store
+	settingsStore       *settings.Store
+	dictionaryStore     *dictionary.Store
+	comm                *communication.Store
+	supportStore        *support.Store
+	adminStore          *admin.Store
+	promoStore          *promo.Store
+	langStore           *language.Store
+	accountStore        *account.Store
+	membershipStore     *membership.Store
+	modelStore          *model.Store
+	fittingStore        *fitting.Store
+	taskStore           *task.Store
+	filesStore          *fileslibrary.Store
+	libraryStore        *library.Store
+	techCardFiles       *techcardfiles.Store
+	fulfillmentStore    *fulfillment.Store
+	techCardStore       *techcard.Store
+	productionRunStore  *productionrun.Store
+	materialStockStore  *inventory.Store
+	sampleStore         *sample.Store
+	accounting          *accounting.Store
+	patternObjectStore  *patternobject.Store
+	patternProjectStore *patternproject.Store
+	workshopStore       *workshop.Store
+	aiStore             *ai.Store
+	designStore         *design.Store
 }
 
 // resolveCertPath resolves @certs paths to the config/certs directory
@@ -474,6 +476,7 @@ func initSubStores(ms *MYSQLStore) {
 	ms.materialStockStore = inventory.New(base, ms.Tx)
 	ms.sampleStore = sample.New(base, ms.Tx)
 	ms.patternObjectStore = patternobject.New(base)
+	ms.patternProjectStore = patternproject.New(base, ms.Tx)
 	ms.workshopStore = workshop.New(base, ms.Tx)
 	// readTx: GetConfig reads the whole AI config, and SpendReport its four reads, in one REPEATABLE
 	// READ snapshot each (see store/ai).
@@ -517,6 +520,7 @@ func initSubStoresForTx(txStore *MYSQLStore, outerTx func(context.Context, func(
 	txStore.materialStockStore = inventory.New(base, outerTx)
 	txStore.sampleStore = sample.New(base, outerTx)
 	txStore.patternObjectStore = patternobject.New(base)
+	txStore.patternProjectStore = patternproject.New(base, outerTx)
 	txStore.workshopStore = workshop.New(base, outerTx)
 	// NOT outerTx for the read role: outerTx is the ROOT store's Tx (txBegin), a second transaction on
 	// another connection. GetConfig reads through txStore itself — the enclosing transaction.
@@ -572,45 +576,46 @@ func (ms *MYSQLStore) Ping(ctx context.Context) error {
 
 // ========== Repository Accessor Methods ==========
 
-func (ms *MYSQLStore) Products() dependency.Products             { return ms.productStore }
-func (ms *MYSQLStore) Order() dependency.Order                   { return ms.orderStore }
-func (ms *MYSQLStore) BQCache() dependency.BQCacheStore          { return ms.bqcache }
-func (ms *MYSQLStore) GA4Data() dependency.GA4DataStore          { return ms.ga4 }
-func (ms *MYSQLStore) SyncStatus() dependency.SyncStatusStore    { return ms.syncStatus }
-func (ms *MYSQLStore) Metrics() dependency.Metrics               { return ms.metrics }
-func (ms *MYSQLStore) Retention() dependency.Retention           { return ms.metrics }
-func (ms *MYSQLStore) Inventory() dependency.Inventory           { return ms.metrics }
-func (ms *MYSQLStore) Analytics() dependency.Analytics           { return ms.metrics }
-func (ms *MYSQLStore) Hero() dependency.Hero                     { return ms.content }
-func (ms *MYSQLStore) Campaigns() dependency.Campaigns           { return ms.campaignStore }
-func (ms *MYSQLStore) Archive() dependency.Archive               { return ms.content }
-func (ms *MYSQLStore) Media() dependency.Media                   { return ms.content }
-func (ms *MYSQLStore) Library() dependency.Library               { return ms.libraryStore }
-func (ms *MYSQLStore) TechCardFiles() dependency.TechCardFiles   { return ms.techCardFiles }
-func (ms *MYSQLStore) Settings() dependency.Settings             { return ms.settingsStore }
-func (ms *MYSQLStore) Workshop() dependency.Workshop             { return ms.workshopStore }
-func (ms *MYSQLStore) AI() dependency.AI                         { return ms.aiStore }
-func (ms *MYSQLStore) Cache() dependency.Cache                   { return ms.settingsStore }
-func (ms *MYSQLStore) Dictionary() dependency.Dictionary         { return ms.dictionaryStore }
-func (ms *MYSQLStore) Mail() dependency.Mail                     { return ms.comm }
-func (ms *MYSQLStore) Subscribers() dependency.Subscribers       { return ms.comm }
-func (ms *MYSQLStore) Support() dependency.Support               { return ms.supportStore }
-func (ms *MYSQLStore) Admin() dependency.Admin                   { return ms.adminStore }
-func (ms *MYSQLStore) Promo() dependency.Promo                   { return ms.promoStore }
-func (ms *MYSQLStore) Language() dependency.Language             { return ms.langStore }
-func (ms *MYSQLStore) Membership() dependency.Membership         { return ms.membershipStore }
-func (ms *MYSQLStore) Models() dependency.Models                 { return ms.modelStore }
-func (ms *MYSQLStore) Fittings() dependency.Fittings             { return ms.fittingStore }
-func (ms *MYSQLStore) PatternObjects() dependency.PatternObjects { return ms.patternObjectStore }
-func (ms *MYSQLStore) Design() dependency.Design                 { return ms.designStore }
-func (ms *MYSQLStore) Tasks() dependency.Tasks                   { return ms.taskStore }
-func (ms *MYSQLStore) Files() dependency.Files                   { return ms.filesStore }
-func (ms *MYSQLStore) Fulfillment() dependency.Fulfillment       { return ms.fulfillmentStore }
-func (ms *MYSQLStore) TechCards() dependency.TechCards           { return ms.techCardStore }
-func (ms *MYSQLStore) ProductionRuns() dependency.ProductionRuns { return ms.productionRunStore }
-func (ms *MYSQLStore) MaterialStock() dependency.MaterialStock   { return ms.materialStockStore }
-func (ms *MYSQLStore) Accounting() dependency.Accounting         { return ms.accounting }
-func (ms *MYSQLStore) Samples() dependency.Samples               { return ms.sampleStore }
+func (ms *MYSQLStore) Products() dependency.Products               { return ms.productStore }
+func (ms *MYSQLStore) Order() dependency.Order                     { return ms.orderStore }
+func (ms *MYSQLStore) BQCache() dependency.BQCacheStore            { return ms.bqcache }
+func (ms *MYSQLStore) GA4Data() dependency.GA4DataStore            { return ms.ga4 }
+func (ms *MYSQLStore) SyncStatus() dependency.SyncStatusStore      { return ms.syncStatus }
+func (ms *MYSQLStore) Metrics() dependency.Metrics                 { return ms.metrics }
+func (ms *MYSQLStore) Retention() dependency.Retention             { return ms.metrics }
+func (ms *MYSQLStore) Inventory() dependency.Inventory             { return ms.metrics }
+func (ms *MYSQLStore) Analytics() dependency.Analytics             { return ms.metrics }
+func (ms *MYSQLStore) Hero() dependency.Hero                       { return ms.content }
+func (ms *MYSQLStore) Campaigns() dependency.Campaigns             { return ms.campaignStore }
+func (ms *MYSQLStore) Archive() dependency.Archive                 { return ms.content }
+func (ms *MYSQLStore) Media() dependency.Media                     { return ms.content }
+func (ms *MYSQLStore) Library() dependency.Library                 { return ms.libraryStore }
+func (ms *MYSQLStore) TechCardFiles() dependency.TechCardFiles     { return ms.techCardFiles }
+func (ms *MYSQLStore) Settings() dependency.Settings               { return ms.settingsStore }
+func (ms *MYSQLStore) Workshop() dependency.Workshop               { return ms.workshopStore }
+func (ms *MYSQLStore) AI() dependency.AI                           { return ms.aiStore }
+func (ms *MYSQLStore) Cache() dependency.Cache                     { return ms.settingsStore }
+func (ms *MYSQLStore) Dictionary() dependency.Dictionary           { return ms.dictionaryStore }
+func (ms *MYSQLStore) Mail() dependency.Mail                       { return ms.comm }
+func (ms *MYSQLStore) Subscribers() dependency.Subscribers         { return ms.comm }
+func (ms *MYSQLStore) Support() dependency.Support                 { return ms.supportStore }
+func (ms *MYSQLStore) Admin() dependency.Admin                     { return ms.adminStore }
+func (ms *MYSQLStore) Promo() dependency.Promo                     { return ms.promoStore }
+func (ms *MYSQLStore) Language() dependency.Language               { return ms.langStore }
+func (ms *MYSQLStore) Membership() dependency.Membership           { return ms.membershipStore }
+func (ms *MYSQLStore) Models() dependency.Models                   { return ms.modelStore }
+func (ms *MYSQLStore) Fittings() dependency.Fittings               { return ms.fittingStore }
+func (ms *MYSQLStore) PatternObjects() dependency.PatternObjects   { return ms.patternObjectStore }
+func (ms *MYSQLStore) PatternProjects() dependency.PatternProjects { return ms.patternProjectStore }
+func (ms *MYSQLStore) Design() dependency.Design                   { return ms.designStore }
+func (ms *MYSQLStore) Tasks() dependency.Tasks                     { return ms.taskStore }
+func (ms *MYSQLStore) Files() dependency.Files                     { return ms.filesStore }
+func (ms *MYSQLStore) Fulfillment() dependency.Fulfillment         { return ms.fulfillmentStore }
+func (ms *MYSQLStore) TechCards() dependency.TechCards             { return ms.techCardStore }
+func (ms *MYSQLStore) ProductionRuns() dependency.ProductionRuns   { return ms.productionRunStore }
+func (ms *MYSQLStore) MaterialStock() dependency.MaterialStock     { return ms.materialStockStore }
+func (ms *MYSQLStore) Accounting() dependency.Accounting           { return ms.accounting }
+func (ms *MYSQLStore) Samples() dependency.Samples                 { return ms.sampleStore }
 func (ms *MYSQLStore) StorefrontAccount() dependency.StorefrontAccount {
 	return ms.accountStore
 }

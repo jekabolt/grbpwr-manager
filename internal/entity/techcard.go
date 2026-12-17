@@ -5036,6 +5036,9 @@ type TechCardInsert struct {
 	// store re-creates those of the pieces holding no fold today, before the step links settle (see
 	// PlanTechCardPieceFoldsRestore). nil (every other save, a snapshot without folds) writes none.
 	RestorePieceFolds *TechCardPieceFoldsRestore `db:"-"`
+	// RestorePieceCloth is set only by snapshot restore. nil means a snapshot older than piece_cloth;
+	// a non-nil empty slice explicitly clears today's rows.
+	RestorePieceCloth *[]TechCardPieceClothInput `db:"-"`
 
 	// CutStrips is the card's cut-to-length strips (0449). On a write they are stored only with
 	// CutStripsAware. Without the flag the RPC layer fills them from the stored card, so that a step's
@@ -5593,6 +5596,9 @@ type TechCard struct {
 	// resolved. Populated on the single-card read (nil on lists/writes). Written only through
 	// Upsert/DeleteTechCardPieceFolds — outside every section digest and outside lock_version.
 	PieceFolds []TechCardPieceFold `db:"-"`
+	// PieceCloth are per-piece drape overrides (tech_card_piece_cloth, 0499), written only through
+	// SetTechCardPieceCloth and outside section digests and lock_version.
+	PieceCloth []TechCardPieceCloth `db:"-"`
 	// WorkshopSeamAllowanceMm is the SHOP's default seam allowance (0277) carried onto the card at
 	// read time, so a reader can resolve the standard's full cascade — card override, else shop — with
 	// RequiredSeamAllowanceMm(tc.RequiredSeamAllowanceMm, tc.WorkshopSeamAllowanceMm).

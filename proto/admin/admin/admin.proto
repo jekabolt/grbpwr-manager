@@ -1305,6 +1305,37 @@ service AdminService {
     option (google.api.http) = {get: "/api/admin/task/{task_id}/comments"};
   }
 
+  // ListTaskDescriptionVersions returns a task's description history, newest first, with full texts
+  // (the client diffs locally). One version = one edit session of one author. rd(tasks).
+  rpc ListTaskDescriptionVersions(ListTaskDescriptionVersionsRequest) returns (ListTaskDescriptionVersionsResponse) {
+    option (google.api.http) = {get: "/api/admin/task/{task_id}/description/versions"};
+  }
+
+  // GetTaskDescriptionVersion returns one description version of a task; NotFound when the version
+  // does not belong to the task. Restore has no rpc: the client saves the old text with UpdateTask,
+  // which records a new version. rd(tasks).
+  rpc GetTaskDescriptionVersion(GetTaskDescriptionVersionRequest) returns (GetTaskDescriptionVersionResponse) {
+    option (google.api.http) = {get: "/api/admin/task/{task_id}/description/versions/{version_id}"};
+  }
+
+  // ListMyMentions returns the caller's @mentions in task comments and descriptions, newest first,
+  // plus how many are unread. A mention is written when a comment or a description is saved with
+  // "@username" of a workspace person (not the author); a description records only the people
+  // newly added to it, so an autosave does not mention anybody twice. rd(tasks).
+  rpc ListMyMentions(ListMyMentionsRequest) returns (ListMyMentionsResponse) {
+    option (google.api.http) = {get: "/api/admin/task/mention/list"};
+  }
+
+  // ReadMyMentions marks the caller's mentions read: the listed ids, or all of them. Only the
+  // caller's own rows change; ids of somebody else's mentions are ignored. rd(tasks): it changes
+  // nothing but the reader's own unread state.
+  rpc ReadMyMentions(ReadMyMentionsRequest) returns (ReadMyMentionsResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/task/mention/read"
+      body: "*"
+    };
+  }
+
   // ListTasks lists tasks with optional board/status/assignee filters. Declared
   // last (see route-ordering note above) so GET /task/list is not shadowed by
   // GET /task/{id}.
@@ -1400,6 +1431,16 @@ service AdminService {
   rpc SetTaskParent(SetTaskParentRequest) returns (SetTaskParentResponse) {
     option (google.api.http) = {
       post: "/api/admin/task/parent"
+      body: "*"
+    };
+  }
+
+  // SetTaskFolders replaces the library folders attached to a task (a folder is a live link: the
+  // card shows what the folder holds now). A separate RPC, not a TaskInsert field, for the same
+  // reason as SetTaskParent: UpdateTask replaces the content wholesale and must not wipe folders.
+  rpc SetTaskFolders(SetTaskFoldersRequest) returns (SetTaskFoldersResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/task/folders"
       body: "*"
     };
   }
@@ -1889,6 +1930,19 @@ service AdminService {
     };
   }
 
+  // TranscribeVoice turns one dictated recording (the mic in a task description or
+  // a note) into text: the raw transcript plus the same words as tidy markdown.
+  // Like FormatLibraryNoteMarkdown it is a SUGGESTION and persists NOTHING — the
+  // audio lives in this request's memory only (never stored, never logged), the
+  // client inserts the markdown at the cursor and the write is the editor's own.
+  // Capped: WAV only, ≤ 5 minutes, ≤ 10 MB. No key → FailedPrecondition.
+  rpc TranscribeVoice(TranscribeVoiceRequest) returns (TranscribeVoiceResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/ai/voice"
+      body: "*"
+    };
+  }
+
   // EnhanceText rewrites ONE free-text field of a tech card — improve (fix errors,
   // clearer), expand (more detail), shorten, or prompt (the text as an
   // image-generation prompt, O-50) — for the small `ai ✦` button in the corner
@@ -2204,6 +2258,48 @@ service AdminService {
   // read right; the route lives outside /tech-card/ so the {id} pattern cannot shadow it.
   rpc ListMyRecentTechCards(ListMyRecentTechCardsRequest) returns (ListMyRecentTechCardsResponse) {
     option (google.api.http) = {get: "/api/admin/me/recent-tech-cards"};
+  }
+
+  // GetPatternProject returns one opaque prototype ZIP, latest when revision is zero.
+  rpc GetPatternProject(GetPatternProjectRequest) returns (GetPatternProjectResponse) {
+    option (google.api.http) = {get: "/api/admin/pattern-project/{id}"};
+  }
+
+  // ListPatternProjects lists live standalone editor projects, optionally attached to one card.
+  // Declared after GetPatternProject so the literal /list route wins over /{id} in this gateway.
+  rpc ListPatternProjects(ListPatternProjectsRequest) returns (ListPatternProjectsResponse) {
+    option (google.api.http) = {get: "/api/admin/pattern-project/list"};
+  }
+
+  rpc ListPatternProjectRevisions(ListPatternProjectRevisionsRequest) returns (ListPatternProjectRevisionsResponse) {
+    option (google.api.http) = {get: "/api/admin/pattern-project/{id}/revisions"};
+  }
+
+  // SavePatternProject creates a project when project_id is empty, otherwise compares
+  // expected_lock_version and appends one immutable payload revision.
+  rpc SavePatternProject(SavePatternProjectRequest) returns (SavePatternProjectResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/pattern-project/save"
+      body: "*"
+    };
+  }
+
+  rpc AttachPatternProject(AttachPatternProjectRequest) returns (AttachPatternProjectResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/pattern-project/{project_id}/attach"
+      body: "*"
+    };
+  }
+
+  rpc DetachPatternProject(DetachPatternProjectRequest) returns (DetachPatternProjectResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/pattern-project/{project_id}/detach"
+      body: "*"
+    };
+  }
+
+  rpc DeletePatternProject(DeletePatternProjectRequest) returns (DeletePatternProjectResponse) {
+    option (google.api.http) = {delete: "/api/admin/pattern-project/{id}"};
   }
 
   // GetStylePipeline returns the development board: per-stage counts + a few light cards per column
@@ -3061,6 +3157,34 @@ service AdminService {
     };
   }
 
+  // GetTechCardClothForm returns the best stored 3D shape of a card on one size and one fit model
+  // (model_id 0 = the default mannequin), judged by the SERVER against today's inputs: FRESH when
+  // it was computed on today's pieces, patterns, seams, folds, fabric, mannequin and this build;
+  // STALE when only the structure and the format still match (stale_reasons names what moved, the
+  // solver re-fits from it); NONE otherwise. current_token and form_token are state ids, for
+  // comparison only; the save token is GetTechCard's cloth_form_token, read with the card data.
+  // rd(tech_cards). A POST because the build rides in the body.
+  rpc GetTechCardClothForm(GetTechCardClothFormRequest) returns (GetTechCardClothFormResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/tech-card/{tech_card_id}/cloth-form:read"
+      body: "*"
+    };
+  }
+
+  // SaveTechCardClothForm stores a computed shape under the input computed_on_token names (the
+  // cloth_form_token GetTechCard returned with the card data the shape was computed on). When the
+  // inputs moved meanwhile the shape is ACCEPTED AS STALE (a first drape takes minutes; it is the
+  // best start for a re-fit); when the pieces or the seam topology moved it is FailedPrecondition
+  // `structure_moved` on computed_on_token and nothing is written. At most 3 shapes per slot; the
+  // one matching today's input is never pruned. A cache, not card content: no lock_version bump, no
+  // released-card refusal. wr(tech_cards), the same right as the seams.
+  rpc SaveTechCardClothForm(SaveTechCardClothFormRequest) returns (SaveTechCardClothFormResponse) {
+    option (google.api.http) = {
+      put: "/api/admin/tech-card/{tech_card_id}/cloth-form"
+      body: "*"
+    };
+  }
+
   // ChangeTechCardSeams applies one seam gesture atomically: upsert rows, link them to steps, detach
   // them from steps and delete rows, all in ONE transaction under the card's lock_version.
   //
@@ -3117,6 +3241,16 @@ service AdminService {
   rpc ReplaceTechCardPieceFolds(ReplaceTechCardPieceFoldsRequest) returns (ReplaceTechCardPieceFoldsResponse) {
     option (google.api.http) = {
       post: "/api/admin/tech-card/{tech_card_id}/piece-folds:replace"
+      body: "*"
+    };
+  }
+
+  // SetTechCardPieceCloth keyed-upserts per-piece CLO layer and interlining overrides. A row with no
+  // layer and empty interlining removes that piece's override. The card row is locked first, the
+  // piece must belong to it, a released card refuses, and lock_version does not move. wr(tech_cards).
+  rpc SetTechCardPieceCloth(SetTechCardPieceClothRequest) returns (SetTechCardPieceClothResponse) {
+    option (google.api.http) = {
+      put: "/api/admin/tech-card/{tech_card_id}/piece-cloth"
       body: "*"
     };
   }
@@ -7375,6 +7509,9 @@ message GetTaskResponse {
   // Detail-only status audit trail, ordered by changed_at DESC, id DESC. Kept off common.Task
   // because that message is reused in heavy lists and durable snapshots.
   repeated common.TaskStatusChange status_history = 3;
+  // Attached library folders, in common.Task.folder_ids order. A folder deleted meanwhile is gone
+  // from both (the link cascades).
+  repeated LibraryFolder folders = 4;
 }
 
 // LibraryFile is one file in the shared library.
@@ -8396,6 +8533,18 @@ message FormatLibraryNoteMarkdownResponse {
   string content = 1;
 }
 
+message TranscribeVoiceRequest {
+  // audio is the whole recording: a RIFF/WAVE file (16-bit PCM), ≤ 5 minutes.
+  bytes audio = 1;
+}
+
+message TranscribeVoiceResponse {
+  // raw is what was said, word for word, with punctuation.
+  string raw = 1;
+  // markdown is the same words tidied: paragraphs, lists where a list was dictated.
+  string markdown = 2;
+}
+
 // EnhanceTextMode is what the rewrite should do. UNKNOWN is refused
 // (InvalidArgument) — there is no default mode.
 enum EnhanceTextMode {
@@ -8563,6 +8712,9 @@ message ReorderTaskBoardsResponse {
 
 message AddTaskBoardRequest {
   string name = 1; // required; trimmed, 1..64 chars
+  // Optional ticker (task key prefix); "" = derived from the name. Same rules as
+  // UpdateTaskBoardRequest.ticker; taken by another board = ALREADY_EXISTS.
+  string ticker = 2;
 }
 
 message AddTaskBoardResponse {
@@ -8572,6 +8724,9 @@ message AddTaskBoardResponse {
 message UpdateTaskBoardRequest {
   int32 id = 1;
   string name = 2; // required; trimmed, 1..64 chars
+  // Optional new ticker (task key prefix); "" = keep. Upper-cased; a letter then up to 7 letters or
+  // digits, else INVALID_ARGUMENT; taken by another board = ALREADY_EXISTS. Task numbers stay.
+  string ticker = 3;
 }
 
 message UpdateTaskBoardResponse {
@@ -8632,6 +8787,10 @@ message ListTasksResponse {
   repeated common.TaskClosed closed = 3; // latest transition into DONE for every returned DONE task
   repeated common.TaskTiming timing = 4; // status age for every returned task
   repeated common.TaskMatch matches = 5; // one row per returned task only when query is non-empty
+  // cover_files: task id → its first attached library picture (png/jpeg/webp/gif/avif), only for a
+  // returned task with no media: the board card shows it as the cover. Presigned urls with a 6-12h
+  // life, like GetTaskResponse.files — never persist them.
+  map<int32, LibraryFile> cover_files = 6;
 }
 
 message AddTaskCommentRequest {
@@ -8648,6 +8807,73 @@ message ListTaskCommentsRequest {
 
 message ListTaskCommentsResponse {
   repeated common.TaskComment comments = 1;
+}
+
+// TaskDescriptionVersion is one edit session of a task description: autosaves of the same author
+// within 10 minutes of the previous save update the same version. The author pair is the one
+// TaskComment carries.
+message TaskDescriptionVersion {
+  int32 id = 1;
+  int32 task_id = 2;
+  string description = 3; // full text of this version; "" when the description was cleared
+  string author = 4; // AdminAccount.username as of writing; "" when unknown (backfill)
+  int32 author_id = 5; // live link to the author's account; 0 = the account is gone or unknown
+  google.protobuf.Timestamp created_at = 6; // start of the edit session
+  google.protobuf.Timestamp updated_at = 7; // last save of the edit session
+}
+
+message ListTaskDescriptionVersionsRequest {
+  int32 task_id = 1;
+}
+
+message ListTaskDescriptionVersionsResponse {
+  repeated TaskDescriptionVersion versions = 1; // newest first
+}
+
+message GetTaskDescriptionVersionRequest {
+  int32 task_id = 1;
+  int32 version_id = 2;
+}
+
+message GetTaskDescriptionVersionResponse {
+  TaskDescriptionVersion version = 1;
+}
+
+// TaskMention is one "@you" in a task: who wrote it, where (the task, and the comment or the
+// description), when, and whether the mentioned person has read it.
+message TaskMention {
+  int32 id = 1;
+  int32 task_id = 2;
+  string task_title = 3;
+  // comment_id is the comment that mentions; 0 = the task's description.
+  int32 comment_id = 4;
+  // author is the username of the person who wrote the mention.
+  string author = 5;
+  // excerpt is the text around the mention as it was saved, trimmed to about 160 characters.
+  string excerpt = 6;
+  google.protobuf.Timestamp created_at = 7;
+  bool read = 8;
+}
+
+message ListMyMentionsRequest {
+  // limit caps the list; 0 = 50, at most 200.
+  int32 limit = 1;
+}
+
+message ListMyMentionsResponse {
+  repeated TaskMention mentions = 1;
+  // unread counts every unread mention of the caller, not only those in this page.
+  int32 unread = 2;
+}
+
+message ReadMyMentionsRequest {
+  repeated int32 ids = 1;
+  // all marks every unread mention of the caller read; ids are then ignored.
+  bool all = 2;
+}
+
+message ReadMyMentionsResponse {
+  int32 unread = 1;
 }
 
 message ArchiveTaskRequest {
@@ -8690,6 +8916,13 @@ message SetTaskParentRequest {
 }
 
 message SetTaskParentResponse {}
+
+message SetTaskFoldersRequest {
+  int32 id = 1; // the task
+  repeated int32 folder_ids = 2; // the whole new list in display order; empty = no folders
+}
+
+message SetTaskFoldersResponse {}
 
 message AddTaskLinkRequest {
   int32 task_id = 1;
@@ -10523,6 +10756,102 @@ message RunTierBackfillResponse {
 
 // TECH CARD MANAGER messages
 
+// PatternProject is searchable metadata for one live opaque editor project. tech_card_id = 0 means
+// detached. Payload bytes are returned only by GetPatternProject.
+message PatternProject {
+  string id = 1;
+  string title = 2;
+  int32 tech_card_id = 3;
+  string format = 4;
+  string payload_sha256 = 5;
+  uint64 payload_size = 6;
+  uint32 current_revision = 7;
+  uint64 lock_version = 8;
+  string created_by = 9;
+  google.protobuf.Timestamp created_at = 10;
+  string updated_by = 11;
+  google.protobuf.Timestamp updated_at = 12;
+}
+
+message PatternProjectRevision {
+  uint32 revision = 1;
+  string payload_sha256 = 2;
+  uint64 payload_size = 3;
+  string author = 4;
+  google.protobuf.Timestamp created_at = 5;
+}
+
+message ListPatternProjectsRequest {
+  int32 tech_card_id = 1; // 0 = all live projects
+  int32 limit = 2;
+  int32 offset = 3;
+}
+
+message ListPatternProjectsResponse {
+  repeated PatternProject projects = 1;
+}
+
+message GetPatternProjectRequest {
+  string id = 1;
+  uint32 revision = 2; // 0 = latest
+}
+
+message GetPatternProjectResponse {
+  PatternProject project = 1;
+  PatternProjectRevision revision = 2;
+  bytes payload = 3; // the prototype's lekalo-shirt-project/1 ZIP, unchanged
+}
+
+message SavePatternProjectRequest {
+  string project_id = 1; // empty = create
+  string title = 2;
+  int32 tech_card_id = 3; // create only; 0 = detached
+  string format = 4;
+  bytes payload = 5;
+  string payload_sha256 = 6; // lower-case hex SHA-256 of payload
+  uint64 expected_lock_version = 7; // 0 only for create
+}
+
+message SavePatternProjectResponse {
+  PatternProject project = 1;
+}
+
+message ListPatternProjectRevisionsRequest {
+  string id = 1;
+}
+
+message ListPatternProjectRevisionsResponse {
+  repeated PatternProjectRevision revisions = 1;
+}
+
+message AttachPatternProjectRequest {
+  string project_id = 1;
+  int32 tech_card_id = 2;
+  uint64 expected_lock_version = 3;
+}
+
+message AttachPatternProjectResponse {
+  PatternProject project = 1;
+}
+
+message DetachPatternProjectRequest {
+  string project_id = 1;
+  uint64 expected_lock_version = 2;
+}
+
+message DetachPatternProjectResponse {
+  PatternProject project = 1;
+}
+
+message DeletePatternProjectRequest {
+  string id = 1;
+  uint64 expected_lock_version = 2;
+}
+
+message DeletePatternProjectResponse {
+  uint64 lock_version = 1;
+}
+
 message CreateTechCardRequest {
   common.TechCardInsert tech_card = 1;
   // Client-minted key (≤64 chars, trimmed; "" = none). A repeat under the same key returns the card
@@ -10619,6 +10948,11 @@ message GetTechCardRequest {
   // country, which is what a studio pricing a style means by "the margin" unless it says otherwise.
   // An ISO 3166-1 alpha-2 code with no rate on file nets nothing (export) rather than erroring.
   string vat_country_code = 2;
+  // cloth_form_size_id > 0 asks for cloth_form_token of that size and fit model (0 = the default
+  // mannequin): the save token of a 3D shape, read in the same snapshot as the card. The size must be
+  // in the card's size range.
+  int32 cloth_form_size_id = 3;
+  int32 cloth_form_model_id = 4;
 }
 
 message GetTechCardResponse {
@@ -10630,6 +10964,19 @@ message GetTechCardResponse {
   // blob, and a capability token must never reach a persisted snapshot. Never persisted;
   // empty when the pattern service is not wired.
   string pattern_viewer_token = 2;
+  // The input of a 3D shape of this card on the asked size and fit model, computed in the same
+  // snapshot as tech_card: send it back as SaveTechCardClothForm.computed_on_token. Empty unless
+  // cloth_form_size_id was set. Never persisted.
+  string cloth_form_token = 3;
+  // The fit model the shape is draped on, read in the same snapshot as tech_card and
+  // cloth_form_token: drape on exactly these measurements, and check the pose by pose_sha256. Unset
+  // for the default mannequin (cloth_form_model_id 0) and when cloth_form_size_id was not set.
+  // Never persisted.
+  TechCardClothFormMannequin cloth_form_mannequin = 4;
+  // What the shape is computed on that tech_card does not carry, resolved as cloth_form_token hashes
+  // it and read in the same snapshot: take these values from here, never from another read. Unset
+  // when cloth_form_size_id was not set. Never persisted.
+  TechCardClothFormInputs cloth_form_inputs = 5;
 }
 
 message UpdateTechCardRequest {
@@ -12815,6 +13162,141 @@ message DeleteTechCardSeamsResponse {
   int32 deleted = 2; // rows actually removed
 }
 
+// TechCardClothFormBuild describes how a shape was made: the inputs the server does not hold. Equal
+// builds on equal server inputs give interchangeable shapes. solver_version is required.
+message TechCardClothFormBuild {
+  string solver_version = 1;
+  string mesher = 2; // mesher id + parameters (edge length, ...)
+  string scene_builder = 3;
+  string body = 4; // mannequin body asset id
+  map<string, string> fabric_by_panel = 5; // scene panel id -> fabric / physical preset id
+}
+
+// TechCardClothFormPanel is one scene panel's contiguous vertex range.
+message TechCardClothFormPanel {
+  string id = 1;
+  int32 vertex_start = 2;
+  int32 vertex_count = 3;
+}
+
+// TechCardClothFormSettleReason says why the solver stopped.
+enum TechCardClothFormSettleReason {
+  TECH_CARD_CLOTH_FORM_SETTLE_REASON_UNKNOWN = 0;
+  TECH_CARD_CLOTH_FORM_SETTLE_REASON_REST = 1; // the rest test held
+  TECH_CARD_CLOTH_FORM_SETTLE_REASON_STEP_LIMIT = 2; // the rest test ran, the step limit came first
+  TECH_CARD_CLOTH_FORM_SETTLE_REASON_FIXED = 3; // a fixed number of steps, no rest test
+}
+
+// TechCardClothFormSettle is how a shape was obtained. The rest test: the largest per-step vertex
+// move stays strictly below threshold_mm for window_steps steps in a row (both 0 for FIXED).
+// residual_mm is the largest per-step vertex move of the last step. Required on save. threshold_mm is
+// 0.01..5 mm for REST and STEP_LIMIT; a REST needs residual_mm < threshold_mm. A second save of the
+// same input replaces the stored shape, except a non-rest never replaces a rest.
+message TechCardClothFormSettle {
+  TechCardClothFormSettleReason reason = 1;
+  double threshold_mm = 2;
+  uint32 window_steps = 3;
+  uint32 steps = 4;
+  double residual_mm = 5;
+}
+
+// TechCardClothForm is the shape and the mesh it was computed on. format_version 1:
+// positions f32 little-endian xyz per vertex (metres, scene frame, scene vertex order);
+// flat f32 LE uv per vertex; triangles u32 LE x3 per triangle; panels in order cover [0, vertex_count).
+// At most 100000 vertices and 400000 triangles. Positions only: a resting shape has no velocity.
+message TechCardClothForm {
+  int32 format_version = 1;
+  int32 vertex_count = 2;
+  int32 triangle_count = 3;
+  bytes positions = 4;
+  bytes flat = 5;
+  bytes triangles = 6;
+  repeated TechCardClothFormPanel panels = 7;
+  TechCardClothFormSettle settle = 8;
+}
+
+// A fit model as a 3D shape is computed on it: the inputs of the shape, not the model record.
+message TechCardClothFormMannequin {
+  int32 model_id = 1;
+  string gender = 2;
+  map<string, int32> measurements_mm = 3; // measurement name -> millimetres
+  int32 pose_schema = 4; // 0: the model has no pose
+  string pose_sha256 = 5; // canonical hash of the pose the model read returns; empty: no pose
+}
+
+// The inputs of a 3D shape that the card does not carry (GetTechCardResponse.cloth_form_inputs). The
+// rest the shape is computed on is the card itself: its pieces, strips with their cut_mm and sewn_mm
+// on the size, confirmed seams, folds, BOM lines and sheets (a sheet with no sha256 cannot be checked).
+message TechCardClothFormInputs {
+  // The interlining strip width of every strip-fused piece: its own width, else the card's seam
+  // allowance, else the workshop default.
+  repeated TechCardClothFormFusingWidth fusing_widths = 1;
+  // The catalogue fabric of every roll-goods line linked to a material.
+  repeated TechCardClothFormFabric fabric = 2;
+}
+
+message TechCardClothFormFusingWidth {
+  string piece_line_key = 1;
+  google.type.Decimal width_mm = 2;
+}
+
+// Unset or empty: unknown.
+message TechCardClothFormFabric {
+  string bom_line_key = 1;
+  google.type.Decimal weight_gsm = 2; // material_fabric_attr.weight_gsm, else the material's own weight
+  string fabric_direction = 3; // material_fabric_attr.fabric_direction
+  google.type.Decimal shrinkage_pct = 4; // material_fabric_attr.shrinkage_pct
+}
+
+enum TechCardClothFormState {
+  TECH_CARD_CLOTH_FORM_STATE_UNKNOWN = 0;
+  TECH_CARD_CLOTH_FORM_STATE_NONE = 1;
+  TECH_CARD_CLOTH_FORM_STATE_FRESH = 2;
+  TECH_CARD_CLOTH_FORM_STATE_STALE = 3;
+}
+
+message GetTechCardClothFormRequest {
+  int32 tech_card_id = 1;
+  int32 size_id = 2;
+  int32 model_id = 3; // 0 = default mannequin
+  TechCardClothFormBuild build = 4;
+}
+
+message GetTechCardClothFormResponse {
+  TechCardClothFormState state = 1;
+  // Today's input as a state id: compare only (equal parts after the prefix = equal input). A save
+  // refuses it: the save token is GetTechCard's cloth_form_token.
+  string current_token = 2;
+  TechCardClothForm form = 3; // unset when state is NONE
+  string form_token = 4; // the input the returned shape was computed on, as a state id
+  // What moved since the returned shape was computed (STALE only): structure never appears here;
+  // pattern, seams, folds, fabric, mannequin, build.
+  repeated string stale_reasons = 5;
+  TechCardClothFormBuild form_build = 6; // the build the returned shape was made with
+  google.protobuf.Timestamp saved_at = 7;
+  string saved_by = 8;
+}
+
+message SaveTechCardClothFormRequest {
+  int32 tech_card_id = 1;
+  int32 size_id = 2;
+  int32 model_id = 3; // 0 = default mannequin
+  TechCardClothFormBuild build = 4;
+  string computed_on_token = 5; // GetTechCard's cloth_form_token, from the read the shape was computed on
+  TechCardClothForm form = 6;
+}
+
+message SaveTechCardClothFormResponse {
+  TechCardClothFormState state = 1; // FRESH or STALE
+  string current_token = 2; // state id, as in GetTechCardClothFormResponse
+  string form_token = 3; // state id of computed_on_token
+  repeated string stale_reasons = 4;
+  google.protobuf.Timestamp saved_at = 5;
+  // The stored shape of the same input rested and the sent one did not: the sent one was not written.
+  bool kept_existing = 6;
+  TechCardClothFormSettle settle = 7; // how the stored shape was obtained (the kept one if kept_existing)
+}
+
 // SeamLink names one step → seam link by the step's operation_number on the card.
 message SeamLink {
   int32 operation_number = 1;
@@ -12891,6 +13373,16 @@ message ReplaceTechCardPieceFoldsResponse {
   repeated common.TechCardPieceFold folds = 1; // the card's full list after the write, stale resolved
   int32 written = 2; // rows inserted or replaced
   int32 deleted = 3; // rows actually removed
+}
+
+message SetTechCardPieceClothRequest {
+  int32 tech_card_id = 1;
+  // Entries are keyed by piece_line_key. No layer plus empty interlining deletes that row.
+  repeated common.TechCardPieceCloth pieces = 2;
+}
+
+message SetTechCardPieceClothResponse {
+  repeated common.TechCardPieceCloth pieces = 1; // the card's full list after the write
 }
 
 message AddTechCardSeamDecisionsRequest {

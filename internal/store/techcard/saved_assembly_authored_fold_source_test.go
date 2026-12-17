@@ -27,8 +27,10 @@ func authoredFoldFixture() (*entity.TechCard, entity.SavedPatternRowIdentity, []
 		TechCardPieceFoldInput: entity.TechCardPieceFoldInput{
 			FoldKey: authoredFoldFirst, PieceLineKey: completeSourceMainPiece, Seq: 1,
 			Kind: entity.TechCardPieceFoldInward, Source: entity.TechCardPieceFoldSourceOwner,
-			Line:   []entity.TechCardSeamSample{{U: .25, V: .1}, {U: .25, V: .9}},
-			FlipAt: entity.TechCardSeamSample{U: .75, V: .5}, ContourSig: "#dxf/front",
+			AngleDeg: sql.NullFloat64{Float64: 35.5, Valid: true},
+			Strength: sql.NullFloat64{Float64: 6.25, Valid: true},
+			Line:     []entity.TechCardSeamSample{{U: .25, V: .1}, {U: .25, V: .9}},
+			FlipAt:   entity.TechCardSeamSample{U: .75, V: .5}, ContourSig: "#dxf/front",
 			AnchoredSize: "S", Note: "Press the first turn",
 		},
 		TechCardId: card.Id, SourceFingerprint: strings.Repeat("b", 64),
@@ -57,6 +59,8 @@ func TestSavedAssemblyAuthoredFoldSourceSealsExactOwnedRowsAtCurrentRank(t *test
 	require.Equal(t, "S", source.Folds[0].Fold.AnchoredSize)
 	require.Contains(t, string(source.CanonicalJSON), `"selectedSizeId":58`)
 	require.Contains(t, string(source.CanonicalJSON), `"sourceFingerprint":"`+card.PieceFolds[1].SourceFingerprint+`"`)
+	require.Contains(t, string(source.CanonicalJSON), `"angleDeg":35.5`)
+	require.Contains(t, string(source.CanonicalJSON), `"strength":6.25`)
 	require.NotContains(t, string(source.CanonicalJSON), `"canonicalJson"`)
 	require.NotContains(t, string(source.CanonicalJSON), `"sourceSha256"`)
 	sum := sha256.Sum256(append([]byte("tech-card-saved-assembly-authored-fold-source/1\x00"), source.CanonicalJSON...))
@@ -77,6 +81,10 @@ func TestSavedAssemblyAuthoredFoldSourceSealsExactOwnedRowsAtCurrentRank(t *test
 	require.Equal(t, base.CanonicalJSON, sameClock.CanonicalJSON)
 	_, err = buildCheckedSavedAssemblyAuthoredFoldSourceV1(card, sameClock, sizes, request)
 	require.ErrorIs(t, err, entity.ErrTechCardSavedAssemblyMoved)
+	card.PieceFolds[1].FlipAt.U = .75
+	card.PieceFolds[1].AngleDeg.Float64 = 36
+	_, err = buildCheckedSavedAssemblyAuthoredFoldSourceV1(card, sameClock, sizes, request)
+	require.ErrorIs(t, err, entity.ErrTechCardSavedAssemblyMoved, "fold angle is part of the authored source seal")
 	_, err = buildCheckedSavedAssemblyCompleteSourceV1(card, anchor, lines,
 		"asm:v1:0123456789abcdef0123456789abcdef:20", base.SourceSHA256)
 	require.ErrorIs(t, err, entity.ErrTechCardSavedAssemblyMoved)

@@ -11,7 +11,7 @@ import (
 
 var _ = context.Background
 
-// ---- admin (505 rpc) ----
+// ---- admin (519 rpc) ----
 
 func (c *Client) AccrueCorporationTax(ctx context.Context, in *admin.AccrueCorporationTaxRequest) (*admin.AccrueCorporationTaxResponse, error) {
 	out := new(admin.AccrueCorporationTaxResponse)
@@ -352,6 +352,14 @@ func (c *Client) AssignTechCardRole(ctx context.Context, in *admin.AssignTechCar
 func (c *Client) AttachLibraryFileToTask(ctx context.Context, in *admin.AttachLibraryFileToTaskRequest) (*admin.AttachLibraryFileToTaskResponse, error) {
 	out := new(admin.AttachLibraryFileToTaskResponse)
 	if err := c.call(ctx, "POST", "/api/admin/files/task/attach", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) AttachPatternProject(ctx context.Context, in *admin.AttachPatternProjectRequest) (*admin.AttachPatternProjectResponse, error) {
+	out := new(admin.AttachPatternProjectResponse)
+	if err := c.call(ctx, "POST", "/api/admin/pattern-project/{project_id}/attach", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -821,6 +829,14 @@ func (c *Client) DeleteOrderReview(ctx context.Context, in *admin.DeleteOrderRev
 	return out, nil
 }
 
+func (c *Client) DeletePatternProject(ctx context.Context, in *admin.DeletePatternProjectRequest) (*admin.DeletePatternProjectResponse, error) {
+	out := new(admin.DeletePatternProjectResponse)
+	if err := c.call(ctx, "DELETE", "/api/admin/pattern-project/{id}", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *Client) DeleteProductionRun(ctx context.Context, in *admin.DeleteProductionRunRequest) (*admin.DeleteProductionRunResponse, error) {
 	out := new(admin.DeleteProductionRunResponse)
 	if err := c.call(ctx, "DELETE", "/api/admin/production-runs/{id}", in, out); err != nil {
@@ -984,6 +1000,14 @@ func (c *Client) DeliveredOrder(ctx context.Context, in *admin.DeliveredOrderReq
 func (c *Client) DetachLibraryFileFromTask(ctx context.Context, in *admin.DetachLibraryFileFromTaskRequest) (*admin.DetachLibraryFileFromTaskResponse, error) {
 	out := new(admin.DetachLibraryFileFromTaskResponse)
 	if err := c.call(ctx, "POST", "/api/admin/files/task/detach", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) DetachPatternProject(ctx context.Context, in *admin.DetachPatternProjectRequest) (*admin.DetachPatternProjectResponse, error) {
+	out := new(admin.DetachPatternProjectResponse)
+	if err := c.call(ctx, "POST", "/api/admin/pattern-project/{project_id}/detach", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -1573,6 +1597,14 @@ func (c *Client) GetOssReturn(ctx context.Context, in *admin.GetOssReturnRequest
 	return out, nil
 }
 
+func (c *Client) GetPatternProject(ctx context.Context, in *admin.GetPatternProjectRequest) (*admin.GetPatternProjectResponse, error) {
+	out := new(admin.GetPatternProjectResponse)
+	if err := c.call(ctx, "GET", "/api/admin/pattern-project/{id}", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *Client) GetPayables(ctx context.Context, in *admin.GetPayablesRequest) (*admin.GetPayablesResponse, error) {
 	out := new(admin.GetPayablesResponse)
 	if err := c.call(ctx, "GET", "/api/admin/accounting/reports/payables", in, out); err != nil {
@@ -1725,6 +1757,14 @@ func (c *Client) GetTask(ctx context.Context, in *admin.GetTaskRequest) (*admin.
 	return out, nil
 }
 
+func (c *Client) GetTaskDescriptionVersion(ctx context.Context, in *admin.GetTaskDescriptionVersionRequest) (*admin.GetTaskDescriptionVersionResponse, error) {
+	out := new(admin.GetTaskDescriptionVersionResponse)
+	if err := c.call(ctx, "GET", "/api/admin/task/{task_id}/description/versions/{version_id}", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *Client) GetTaskFileContent(ctx context.Context, in *admin.GetTaskFileContentRequest) (*admin.GetTaskFileContentResponse, error) {
 	out := new(admin.GetTaskFileContentResponse)
 	if err := c.call(ctx, "GET", "/api/admin/task/{task_id}/file/{file_id}/content", in, out); err != nil {
@@ -1752,6 +1792,14 @@ func (c *Client) GetTeamStorage(ctx context.Context, in *admin.GetTeamStorageReq
 func (c *Client) GetTechCard(ctx context.Context, in *admin.GetTechCardRequest) (*admin.GetTechCardResponse, error) {
 	out := new(admin.GetTechCardResponse)
 	if err := c.call(ctx, "GET", "/api/admin/tech-card/{id}", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) GetTechCardClothForm(ctx context.Context, in *admin.GetTechCardClothFormRequest) (*admin.GetTechCardClothFormResponse, error) {
+	out := new(admin.GetTechCardClothFormResponse)
+	if err := c.call(ctx, "POST", "/api/admin/tech-card/{tech_card_id}/cloth-form:read", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -2341,6 +2389,22 @@ func (c *Client) ListPackagingRecipe(ctx context.Context, in *admin.ListPackagin
 	return out, nil
 }
 
+func (c *Client) ListPatternProjectRevisions(ctx context.Context, in *admin.ListPatternProjectRevisionsRequest) (*admin.ListPatternProjectRevisionsResponse, error) {
+	out := new(admin.ListPatternProjectRevisionsResponse)
+	if err := c.call(ctx, "GET", "/api/admin/pattern-project/{id}/revisions", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) ListPatternProjects(ctx context.Context, in *admin.ListPatternProjectsRequest) (*admin.ListPatternProjectsResponse, error) {
+	out := new(admin.ListPatternProjectsResponse)
+	if err := c.call(ctx, "GET", "/api/admin/pattern-project/list", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *Client) ListPieceCodeDictionary(ctx context.Context, in *admin.ListPieceCodeDictionaryRequest) (*admin.ListPieceCodeDictionaryResponse, error) {
 	out := new(admin.ListPieceCodeDictionaryResponse)
 	if err := c.call(ctx, "GET", "/api/admin/piece-code-dictionary", in, out); err != nil {
@@ -2472,6 +2536,14 @@ func (c *Client) ListTaskBoards(ctx context.Context, in *admin.ListTaskBoardsReq
 func (c *Client) ListTaskComments(ctx context.Context, in *admin.ListTaskCommentsRequest) (*admin.ListTaskCommentsResponse, error) {
 	out := new(admin.ListTaskCommentsResponse)
 	if err := c.call(ctx, "GET", "/api/admin/task/{task_id}/comments", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) ListTaskDescriptionVersions(ctx context.Context, in *admin.ListTaskDescriptionVersionsRequest) (*admin.ListTaskDescriptionVersionsResponse, error) {
+	out := new(admin.ListTaskDescriptionVersionsResponse)
+	if err := c.call(ctx, "GET", "/api/admin/task/{task_id}/description/versions", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -2997,6 +3069,14 @@ func (c *Client) SaveLibraryNoteContent(ctx context.Context, in *admin.SaveLibra
 	return out, nil
 }
 
+func (c *Client) SavePatternProject(ctx context.Context, in *admin.SavePatternProjectRequest) (*admin.SavePatternProjectResponse, error) {
+	out := new(admin.SavePatternProjectResponse)
+	if err := c.call(ctx, "POST", "/api/admin/pattern-project/save", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *Client) SaveProductionRunCutReceipt(ctx context.Context, in *admin.SaveProductionRunCutReceiptRequest) (*admin.SaveProductionRunCutReceiptResponse, error) {
 	out := new(admin.SaveProductionRunCutReceiptResponse)
 	if err := c.call(ctx, "POST", "/api/admin/production-runs/{run_id}/lays/{lay_key}/cut-receipts", in, out); err != nil {
@@ -3016,6 +3096,14 @@ func (c *Client) SaveProductionRunLay(ctx context.Context, in *admin.SaveProduct
 func (c *Client) SaveTaskFileContent(ctx context.Context, in *admin.SaveTaskFileContentRequest) (*admin.SaveTaskFileContentResponse, error) {
 	out := new(admin.SaveTaskFileContentResponse)
 	if err := c.call(ctx, "POST", "/api/admin/task/file/content/save", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) SaveTechCardClothForm(ctx context.Context, in *admin.SaveTechCardClothFormRequest) (*admin.SaveTechCardClothFormResponse, error) {
+	out := new(admin.SaveTechCardClothFormResponse)
+	if err := c.call(ctx, "PUT", "/api/admin/tech-card/{tech_card_id}/cloth-form", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -3357,6 +3445,14 @@ func (c *Client) SetTaskChecklistItemDone(ctx context.Context, in *admin.SetTask
 	return out, nil
 }
 
+func (c *Client) SetTaskFolders(ctx context.Context, in *admin.SetTaskFoldersRequest) (*admin.SetTaskFoldersResponse, error) {
+	out := new(admin.SetTaskFoldersResponse)
+	if err := c.call(ctx, "POST", "/api/admin/task/folders", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *Client) SetTaskParent(ctx context.Context, in *admin.SetTaskParentRequest) (*admin.SetTaskParentResponse, error) {
 	out := new(admin.SetTaskParentResponse)
 	if err := c.call(ctx, "POST", "/api/admin/task/parent", in, out); err != nil {
@@ -3400,6 +3496,14 @@ func (c *Client) SetTechCardFindingSeen(ctx context.Context, in *admin.SetTechCa
 func (c *Client) SetTechCardMarkerNorm(ctx context.Context, in *admin.SetTechCardMarkerNormRequest) (*admin.SetTechCardMarkerNormResponse, error) {
 	out := new(admin.SetTechCardMarkerNormResponse)
 	if err := c.call(ctx, "POST", "/api/admin/tech-card/marker/{id}/norm", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) SetTechCardPieceCloth(ctx context.Context, in *admin.SetTechCardPieceClothRequest) (*admin.SetTechCardPieceClothResponse, error) {
+	out := new(admin.SetTechCardPieceClothResponse)
+	if err := c.call(ctx, "PUT", "/api/admin/tech-card/{tech_card_id}/piece-cloth", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -3544,6 +3648,14 @@ func (c *Client) SuggestTechCardSeamHints(ctx context.Context, in *admin.Suggest
 func (c *Client) SyncColorwayCostFromOwningStyle(ctx context.Context, in *admin.SyncColorwayCostFromOwningStyleRequest) (*admin.SyncColorwayCostFromOwningStyleResponse, error) {
 	out := new(admin.SyncColorwayCostFromOwningStyleResponse)
 	if err := c.call(ctx, "POST", "/api/admin/colorways/{colorway_id}/cost/sync", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) TranscribeVoice(ctx context.Context, in *admin.TranscribeVoiceRequest) (*admin.TranscribeVoiceResponse, error) {
+	out := new(admin.TranscribeVoiceResponse)
+	if err := c.call(ctx, "POST", "/api/admin/ai/voice", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil

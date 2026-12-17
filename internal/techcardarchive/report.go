@@ -76,6 +76,8 @@ const (
 	// EntityFold is one piece fold of card.json (pieceFolds) — a row of tech_card_piece_fold. Counted
 	// the seams' way: the counter appears only when the archive carries folds.
 	EntityFold = "fold"
+	// EntityPieceCloth is one per-piece drape override from card.json pieceCloth.
+	EntityPieceCloth = "piece_cloth"
 	// EntityCutStrip is one cut-to-length strip of card.json (cutStrips), a row of tech_card_cut_strip.
 	// Counted the seams' way: the counter appears only when the archive carries strips.
 	EntityCutStrip = "cut_strip"

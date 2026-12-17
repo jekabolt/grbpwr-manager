@@ -26,26 +26,28 @@ import (
 
 // pieceFoldRow is one tech_card_piece_fold row as scanned. JSON columns are scanned as bytes.
 type pieceFoldRow struct {
-	TechCardId        int           `db:"tech_card_id"`
-	FoldKey           string        `db:"fold_key"`
-	PieceLineKey      string        `db:"piece_line_key"`
-	Seq               int           `db:"seq"`
-	Kind              string        `db:"kind"`
-	Source            string        `db:"source"`
-	LineUV            []byte        `db:"line_uv"`
-	FlipAt            []byte        `db:"flip_at"`
-	EdgeHint          string        `db:"edge_hint"`
-	EdgeSamples       []byte        `db:"edge_samples"`
-	OffsetMm          float64       `db:"offset_mm"`
-	ContourSig        string        `db:"contour_sig"`
-	SizeId            sql.NullInt64 `db:"size_id"`
-	AnchoredSize      string        `db:"anchored_size"`
-	Note              string        `db:"note"`
-	SourceFingerprint string        `db:"source_fingerprint"`
-	CreatedBy         string        `db:"created_by"`
-	CreatedAt         time.Time     `db:"created_at"`
-	UpdatedBy         string        `db:"updated_by"`
-	UpdatedAt         time.Time     `db:"updated_at"`
+	TechCardId        int             `db:"tech_card_id"`
+	FoldKey           string          `db:"fold_key"`
+	PieceLineKey      string          `db:"piece_line_key"`
+	Seq               int             `db:"seq"`
+	Kind              string          `db:"kind"`
+	Source            string          `db:"source"`
+	AngleDeg          sql.NullFloat64 `db:"angle_deg"`
+	Strength          sql.NullFloat64 `db:"strength"`
+	LineUV            []byte          `db:"line_uv"`
+	FlipAt            []byte          `db:"flip_at"`
+	EdgeHint          string          `db:"edge_hint"`
+	EdgeSamples       []byte          `db:"edge_samples"`
+	OffsetMm          float64         `db:"offset_mm"`
+	ContourSig        string          `db:"contour_sig"`
+	SizeId            sql.NullInt64   `db:"size_id"`
+	AnchoredSize      string          `db:"anchored_size"`
+	Note              string          `db:"note"`
+	SourceFingerprint string          `db:"source_fingerprint"`
+	CreatedBy         string          `db:"created_by"`
+	CreatedAt         time.Time       `db:"created_at"`
+	UpdatedBy         string          `db:"updated_by"`
+	UpdatedAt         time.Time       `db:"updated_at"`
 }
 
 // GetTechCardPieceFolds returns a card's fold lines in (piece, seq) order, staleness resolved. A card
@@ -56,7 +58,8 @@ func (s *Store) GetTechCardPieceFolds(ctx context.Context, techCardID int) ([]en
 
 func listTechCardPieceFolds(ctx context.Context, db dependency.DB, techCardID int) ([]entity.TechCardPieceFold, error) {
 	rows, err := storeutil.QueryListNamed[pieceFoldRow](ctx, db, `
-		SELECT tech_card_id, fold_key, piece_line_key, seq, kind, source, line_uv, flip_at, edge_hint,
+		SELECT tech_card_id, fold_key, piece_line_key, seq, kind, source, angle_deg, strength,
+		       line_uv, flip_at, edge_hint,
 		       edge_samples, offset_mm, contour_sig, size_id, anchored_size, note, source_fingerprint,
 		       created_by, created_at, updated_by, updated_at
 		FROM tech_card_piece_fold
@@ -81,6 +84,8 @@ func listTechCardPieceFolds(ctx context.Context, db dependency.DB, techCardID in
 				Seq:          r.Seq,
 				Kind:         entity.TechCardPieceFoldKind(r.Kind),
 				Source:       entity.TechCardPieceFoldSource(r.Source),
+				AngleDeg:     r.AngleDeg,
+				Strength:     r.Strength,
 				EdgeHint:     r.EdgeHint,
 				OffsetMm:     r.OffsetMm,
 				ContourSig:   r.ContourSig,
@@ -364,16 +369,19 @@ func writeTechCardPieceFoldsTx(ctx context.Context, db dependency.DB, techCardID
 		// created_* survive a replace; updated_* name the latest write.
 		if err := storeutil.ExecNamed(ctx, db, `
 			INSERT INTO tech_card_piece_fold
-				(tech_card_id, fold_key, piece_line_key, seq, kind, source, line_uv, flip_at, edge_hint,
+				(tech_card_id, fold_key, piece_line_key, seq, kind, source, angle_deg, strength,
+				 line_uv, flip_at, edge_hint,
 				 edge_samples, offset_mm, contour_sig, anchored_size, note, source_fingerprint,
 				 created_by, updated_by)
 			VALUES
-				(:tech_card_id, :fold_key, :piece_line_key, :seq, :kind, :source, :line_uv, :flip_at,
+				(:tech_card_id, :fold_key, :piece_line_key, :seq, :kind, :source, :angle_deg, :strength,
+				 :line_uv, :flip_at,
 				 :edge_hint, :edge_samples, :offset_mm, :contour_sig, :anchored_size, :note,
 				 :source_fingerprint, :by, :by)
 			ON DUPLICATE KEY UPDATE
 				piece_line_key = VALUES(piece_line_key), seq = VALUES(seq), kind = VALUES(kind),
-				source = VALUES(source), line_uv = VALUES(line_uv), flip_at = VALUES(flip_at),
+				source = VALUES(source), angle_deg = VALUES(angle_deg), strength = VALUES(strength),
+				line_uv = VALUES(line_uv), flip_at = VALUES(flip_at),
 				edge_hint = VALUES(edge_hint), edge_samples = VALUES(edge_samples),
 				offset_mm = VALUES(offset_mm), contour_sig = VALUES(contour_sig),
 				anchored_size = VALUES(anchored_size), note = VALUES(note),
@@ -386,6 +394,8 @@ func writeTechCardPieceFoldsTx(ctx context.Context, db dependency.DB, techCardID
 				"seq":                f.Seq,
 				"kind":               string(f.Kind),
 				"source":             string(f.Source),
+				"angle_deg":          f.AngleDeg,
+				"strength":           f.Strength,
 				"line_uv":            string(line),
 				"flip_at":            string(flip),
 				"edge_hint":          f.EdgeHint,

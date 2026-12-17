@@ -443,6 +443,13 @@ func buildRequest(slug string, req aiprov.ChatRequest, ceiling int, pictures []i
 	for _, p := range pictures {
 		parts = append(parts, p)
 	}
+	if req.Audio != nil {
+		mime := aiprov.AudioMIME(req.Audio.Format)
+		if mime == "" || len(req.Audio.Data) == 0 {
+			return nil, fmt.Errorf("%s: audio part needs data in a known format", provider)
+		}
+		parts = append(parts, inlinePart{InlineData: inlineData{MimeType: mime, Data: base64.StdEncoding.EncodeToString(req.Audio.Data)}})
+	}
 	body := generateRequest{
 		Contents: []userContent{{Role: "user", Parts: parts}},
 		GenerationConfig: generationConfig{

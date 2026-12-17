@@ -89,7 +89,7 @@ func TestTaskProjectTopicLink(t *testing.T) {
 
 		require.NoError(t, s.Tasks().UpdateTask(ctx, task, &entity.TaskInsert{
 			Title: "отретушировать отобранное", Priority: entity.TaskPriorityUnknown,
-		}))
+		}, "test-editor"))
 		_, ok = projectOf(t, task)
 		require.False(t, ok, "пустая ссылка в присланном содержимом означает «проекта больше не указано»")
 	})
@@ -122,7 +122,7 @@ func TestTaskProjectTopicLink(t *testing.T) {
 		err = s.Tasks().UpdateTask(ctx, task, &entity.TaskInsert{
 			Title: "живая карточка", Priority: entity.TaskPriorityUnknown,
 			ProjectTopicId: sql.NullInt32{Int32: int32(plain), Valid: true},
-		})
+		}, "test-editor")
 		require.ErrorIs(t, err, entity.ErrTaskNeedsProjectTopic)
 
 		got, ok := projectOf(t, task)

@@ -33,6 +33,32 @@ type ChatRequest struct {
 	// OpenRouter dialect only (oaichat); the plain OpenAI dialect, Anthropic and Gemini keep their own
 	// rule. nil = the transport's default, byte for byte what every caller sent before the field.
 	Temperature *float64
+	// Audio, when non-nil, rides in the user turn as ONE inline audio part after the text (voice
+	// dictation). It lives in memory for this one call: no transport stores it, logs it or puts it in
+	// an error. A transport that cannot hear refuses the request before anything is sent.
+	Audio *AudioInput
+}
+
+// AudioInput is one recording sent inline. Format is the container word the wire wants ("wav");
+// Data the raw file bytes (the transport base64-encodes them).
+type AudioInput struct {
+	Data   []byte
+	Format string
+}
+
+// AudioMIME is the MIME type of an audio container word, "" for one this layer does not send.
+func AudioMIME(format string) string {
+	switch format {
+	case "wav":
+		return "audio/wav"
+	case "mp3":
+		return "audio/mp3"
+	case "ogg":
+		return "audio/ogg"
+	case "flac":
+		return "audio/flac"
+	}
+	return ""
 }
 
 // ChatResult is what came back, with the PROVENANCE the ledger books: Provider is the billing

@@ -60,6 +60,15 @@ func (s *Store) AddTask(ctx context.Context, t *entity.Task) (int, error) {
 		if err := ensureProjectTopic(ctx, rep.DB(), t.ProjectTopicId); err != nil {
 			return err
 		}
+		// Tasks an older binary left unnumbered on this board go first, so numbers follow creation.
+		if err := numberUnnumbered(ctx, rep.DB(), board.Id); err != nil {
+			return err
+		}
+		number, err := allocTaskNumber(ctx, rep.DB(), board.Id)
+		if err != nil {
+			return err
+		}
+		t.BoardNumber = sql.NullInt32{Int32: int32(number), Valid: true}
 		// Append to the end of the target column. Archived tasks are excluded from
 		// position accounting (they are outside the visible sequence).
 		pos, err := storeutil.QueryCountNamed(ctx, rep.DB(),
@@ -71,6 +80,7 @@ func (s *Store) AddTask(ctx context.Context, t *entity.Task) (int, error) {
 		params := taskContentParams(&t.TaskInsert)
 		params["board"] = string(t.Board)
 		params["boardId"] = board.Id
+		params["boardNumber"] = number
 		params["status"] = string(t.Status)
 		params["position"] = pos
 		params["createdBy"] = t.CreatedBy
@@ -81,8 +91,8 @@ func (s *Store) AddTask(ctx context.Context, t *entity.Task) (int, error) {
 		// может быть ничьим предком.
 		params["parentTaskId"] = t.ParentTaskId
 		id, err = storeutil.ExecNamedLastId(ctx, rep.DB(), `
-			INSERT INTO task (title, description, board, board_id, status, position, priority, due_date, start_date, created_by, tech_card_id, product_id, order_uuid, archive_id, fitting_id, production_run_id, sample_id, project_topic_id, parent_task_id, started_at)
-			VALUES (:title, :description, :board, :boardId, :status, :position, :priority, :dueDate, :startDate, :createdBy, :techCardId, :productId, :orderUuid, :archiveId, :fittingId, :productionRunId, :sampleId, :projectTopicId, :parentTaskId,
+			INSERT INTO task (title, description, board, board_id, board_number, status, position, priority, due_date, start_date, created_by, tech_card_id, product_id, order_uuid, archive_id, fitting_id, production_run_id, sample_id, project_topic_id, parent_task_id, started_at)
+			VALUES (:title, :description, :board, :boardId, :boardNumber, :status, :position, :priority, :dueDate, :startDate, :createdBy, :techCardId, :productId, :orderUuid, :archiveId, :fittingId, :productionRunId, :sampleId, :projectTopicId, :parentTaskId,
 				CASE WHEN :status = 'in_progress' THEN UTC_TIMESTAMP() ELSE NULL END)`,
 			params)
 		if err != nil {
@@ -104,7 +114,11 @@ func (s *Store) AddTask(ctx context.Context, t *entity.Task) (int, error) {
 		if err := insertTaskMedia(ctx, rep.DB(), id, t.MediaIds, t.MediaAnnotations); err != nil {
 			return err
 		}
-		return insertTaskFiles(ctx, rep.DB(), id, t.FileIds)
+		if err := insertTaskFiles(ctx, rep.DB(), id, t.FileIds); err != nil {
+			return err
+		}
+		// The first description version, written by the creator; an empty description writes none.
+		return recordTaskDescriptionVersion(ctx, rep.DB(), id, t.Description, t.CreatedBy)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("can't add task: %w", err)
@@ -113,9 +127,10 @@ func (s *Store) AddTask(ctx context.Context, t *entity.Task) (int, error) {
 }
 
 // UpdateTask replaces a task's CONTENT and its labels/media. Placement
-// (board/status/position) and created_by are left untouched. Returns
-// sql.ErrNoRows when no task with the given id exists.
-func (s *Store) UpdateTask(ctx context.Context, id int, t *entity.TaskInsert) error {
+// (board/status/position) and created_by are left untouched. editor (the caller's username) is the
+// author of the description version the write records (0504). Returns sql.ErrNoRows when no task
+// with the given id exists.
+func (s *Store) UpdateTask(ctx context.Context, id int, t *entity.TaskInsert, editor string) error {
 	err := s.txFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
 		exists, err := storeutil.QueryCountNamed(ctx, rep.DB(),
 			`SELECT COUNT(*) FROM task WHERE id = :id`, map[string]any{"id": id})
@@ -147,6 +162,9 @@ func (s *Store) UpdateTask(ctx context.Context, id int, t *entity.TaskInsert) er
 				project_topic_id = :projectTopicId
 			WHERE id = :id`, params); err != nil {
 			return fmt.Errorf("failed to update task: %w", err)
+		}
+		if err := recordTaskDescriptionVersion(ctx, rep.DB(), id, t.Description, editor); err != nil {
+			return err
 		}
 		if err := storeutil.ExecNamed(ctx, rep.DB(),
 			`DELETE FROM task_label WHERE task_id = :id`, map[string]any{"id": id}); err != nil {
@@ -209,46 +227,38 @@ func (s *Store) MoveTask(ctx context.Context, id int, board entity.TaskBoardRef,
 			return err
 		}
 
-		// 1) Close the gap left in the source column. Archived tasks are outside
-		// the position sequence, so they are excluded here and below.
+		// Columns are re-sequenced from their ORDER, never shifted by arithmetic: a shift
+		// (`position >= :pos`) assumes the column is already a gap-free 0..n-1, and a column
+		// with a hole (a hard-deleted card, rows written by an older binary) then received
+		// the card one or more slots above where it was dropped.
+		//
+		// 1) Place the task in its new column; its position is settled by step 3.
 		if err := storeutil.ExecNamed(ctx, rep.DB(), `
-			UPDATE task SET position = position - 1
-			WHERE board_id = :boardId AND status = :status AND archived_at IS NULL AND position > :pos`,
-			map[string]any{"boardId": cur.BoardId, "status": string(cur.Status), "pos": cur.Position}); err != nil {
-			return fmt.Errorf("failed to compact source column: %w", err)
-		}
-
-		// 2) Clamp the target position to the target column's current size
-		// (excluding this task, which is not yet placed there).
-		n, err := storeutil.QueryCountNamed(ctx, rep.DB(), `
-			SELECT COUNT(*) FROM task WHERE board_id = :boardId AND status = :status AND archived_at IS NULL AND id != :id`,
-			map[string]any{"boardId": target.Id, "status": string(status), "id": id})
-		if err != nil {
-			return fmt.Errorf("failed to size target column: %w", err)
-		}
-		if position < 0 {
-			position = 0
-		}
-		if position > n {
-			position = n
-		}
-
-		// 3) Open a slot in the target column.
-		if err := storeutil.ExecNamed(ctx, rep.DB(), `
-			UPDATE task SET position = position + 1
-			WHERE board_id = :boardId AND status = :status AND archived_at IS NULL AND id != :id AND position >= :pos`,
-			map[string]any{"boardId": target.Id, "status": string(status), "id": id, "pos": position}); err != nil {
-			return fmt.Errorf("failed to open target slot: %w", err)
-		}
-
-		// 4) Place the task.
-		if err := storeutil.ExecNamed(ctx, rep.DB(), `
-			UPDATE task SET board_id = :boardId, board = :board, status = :status, position = :pos WHERE id = :id`,
-			map[string]any{"boardId": target.Id, "board": string(target.legacy()), "status": string(status), "pos": position, "id": id}); err != nil {
+			UPDATE task SET board_id = :boardId, board = :board, status = :status WHERE id = :id`,
+			map[string]any{"boardId": target.Id, "board": string(target.legacy()), "status": string(status), "id": id}); err != nil {
 			return fmt.Errorf("failed to place task: %w", err)
 		}
+		// A task that changes board takes the next number of its new board (LEK-12 → DES-40).
+		if target.Id != cur.BoardId {
+			if err := renumberTask(ctx, rep.DB(), id, target.Id); err != nil {
+				return err
+			}
+		}
 
-		// 5) Stamp the actual start the FIRST time the card enters in_progress. The
+		// 2) Close the gap left in the source column.
+		if cur.BoardId != target.Id || cur.Status != status {
+			if err := resequenceColumn(ctx, rep.DB(), cur.BoardId, cur.Status, 0, 0); err != nil {
+				return fmt.Errorf("failed to compact source column: %w", err)
+			}
+		}
+
+		// 3) Insert the task at `position` of the target column (clamped to its size) and
+		// renumber the column 0..n-1.
+		if err := resequenceColumn(ctx, rep.DB(), target.Id, status, id, position); err != nil {
+			return fmt.Errorf("failed to place task in target column: %w", err)
+		}
+
+		// 4) Stamp the actual start the FIRST time the card enters in_progress. The
 		// `started_at IS NULL` guard makes it idempotent — a later re-entry keeps the
 		// original start.
 		if status == entity.TaskStatusInProgress {
@@ -277,13 +287,63 @@ func (s *Store) MoveTask(ctx context.Context, id int, board entity.TaskBoardRef,
 	return nil
 }
 
-// DeleteTask deletes a task by id (labels, media, comments, checklist cascade).
+// DeleteTask deletes a task by id (labels, media, comments, checklist cascade) and closes the
+// gap it leaves in its column, so active positions stay gap-free.
 func (s *Store) DeleteTask(ctx context.Context, id int) error {
-	if err := storeutil.ExecNamed(ctx, s.DB,
-		`DELETE FROM task WHERE id = :id`, map[string]any{"id": id}); err != nil {
-		return fmt.Errorf("failed to delete task: %w", err)
+	return s.txFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
+		cur, err := storeutil.QueryNamedOne[taskPlacement](ctx, rep.DB(),
+			`SELECT board_id, status, position FROM task WHERE id = :id AND archived_at IS NULL`, map[string]any{"id": id})
+		active := err == nil
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("failed to read task placement: %w", err)
+		}
+		if err := storeutil.ExecNamed(ctx, rep.DB(),
+			`DELETE FROM task WHERE id = :id`, map[string]any{"id": id}); err != nil {
+			return fmt.Errorf("failed to delete task: %w", err)
+		}
+		if active {
+			if err := resequenceColumn(ctx, rep.DB(), cur.BoardId, cur.Status, 0, 0); err != nil {
+				return fmt.Errorf("failed to compact column after delete: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// resequenceColumn renumbers the active cards of one (board, status) column 0..n-1 in their
+// current order (position, then id). With insertId > 0 that card is taken out of the order and
+// put back at index insertAt, clamped to the column. Archived cards keep their frozen position.
+// Rows are locked, so two concurrent moves into one column serialise instead of interleaving.
+func resequenceColumn(ctx context.Context, db dependency.DB, boardId int, status entity.TaskStatus, insertId, insertAt int) error {
+	ids, err := storeutil.QueryListNamed[columnCard](ctx, db, `
+		SELECT id FROM task
+		WHERE board_id = :boardId AND status = :status AND archived_at IS NULL AND id != :insertId
+		ORDER BY position, id
+		FOR UPDATE`,
+		map[string]any{"boardId": boardId, "status": string(status), "insertId": insertId})
+	if err != nil {
+		return fmt.Errorf("failed to read column: %w", err)
+	}
+	order := make([]int, 0, len(ids)+1)
+	for _, c := range ids {
+		order = append(order, c.Id)
+	}
+	if insertId > 0 {
+		at := min(max(insertAt, 0), len(order))
+		order = append(order[:at], append([]int{insertId}, order[at:]...)...)
+	}
+	for i, cardId := range order {
+		if err := storeutil.ExecNamed(ctx, db,
+			`UPDATE task SET position = :pos WHERE id = :id AND position <> :pos`,
+			map[string]any{"pos": i, "id": cardId}); err != nil {
+			return fmt.Errorf("failed to renumber card %d: %w", cardId, err)
+		}
 	}
 	return nil
+}
+
+type columnCard struct {
+	Id int `db:"id"`
 }
 
 // ArchiveTask soft-archives an active task (hidden from the board, restorable) and
@@ -413,6 +473,11 @@ func (s *Store) DeleteTaskChecklistItem(ctx context.Context, id int) error {
 
 // GetTaskById returns a task with its labels and resolved media.
 func (s *Store) GetTaskById(ctx context.Context, id int) (*entity.Task, error) {
+	// Before the read: it numbers a task an older binary left without a number.
+	tickers, err := s.boardTickerMap(ctx)
+	if err != nil {
+		return nil, err
+	}
 	t, err := storeutil.QueryNamedOne[entity.Task](ctx, s.DB,
 		`SELECT * FROM task WHERE id = :id`, map[string]any{"id": id})
 	if err != nil {
@@ -432,6 +497,10 @@ func (s *Store) GetTaskById(ctx context.Context, id int) (*entity.Task, error) {
 	}
 	t.Labels = labels[id]
 	fileIDs, err := s.fileIdsByTaskIds(ctx, []int{id})
+	if err != nil {
+		return nil, err
+	}
+	folderIDs, err := s.folderIdsByTaskIds(ctx, []int{id})
 	if err != nil {
 		return nil, err
 	}
@@ -477,11 +546,13 @@ func (s *Store) GetTaskById(ctx context.Context, id int) (*entity.Task, error) {
 	t.MediaAnnotations = mediaAnnotations[id]
 	t.Checklist = checklist[id]
 	t.FileIds = fileIDs[id]
+	t.FolderIds = folderIDs[id]
 	t.Assignees = assignees[id]
 	t.Links = links[id]
 	t.SubtaskTotal = counts[id].Total
 	t.SubtaskDone = counts[id].Done
 	t.StatusHistory = history
+	t.Ticker = FormatTaskTicker(tickers[t.BoardId], t.BoardNumber)
 	return &t, nil
 }
 
@@ -491,6 +562,11 @@ func (s *Store) GetTaskById(ctx context.Context, id int) (*entity.Task, error) {
 // position so a board renders directly. Search results use relevance ordering.
 func (s *Store) ListTasks(ctx context.Context, f entity.TaskListFilter) ([]entity.Task, int, error) {
 	limit, offset := clampPagination(f.Limit, f.Offset)
+	// Read first: it also derives a missing board ticker, which the ticker search below needs.
+	tickers, err := s.boardTickerMap(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 
 	filterParams := map[string]any{}
 	from := "task"
@@ -612,6 +688,16 @@ func (s *Store) ListTasks(ctx context.Context, f entity.TaskListFilter) ([]entit
 			where += " OR task.id = :queryTaskId"
 			filterParams["queryTaskId"] = queryTaskID
 		}
+		if bare := bareBoardNumberQuery(f.Query); bare > 0 {
+			// Bare digits (no #) are also a board number: 67 finds LEK-67 and DES-67.
+			where += " OR task.board_number = :queryBareNumber"
+			filterParams["queryBareNumber"] = bare
+		}
+		if ticker, number, ok := parseTickerQuery(f.Query); ok {
+			where += " OR (task.board_number = :queryBoardNumber AND task.board_id = (SELECT qtb.id FROM task_board qtb WHERE qtb.ticker = :queryTicker))"
+			filterParams["queryBoardNumber"] = number
+			filterParams["queryTicker"] = ticker
+		}
 		where += ")"
 	}
 
@@ -653,6 +739,7 @@ func (s *Store) ListTasks(ctx context.Context, f entity.TaskListFilter) ([]entit
 	if len(tasks) == 0 {
 		return tasks, total, nil
 	}
+	fillTaskTickers(tasks, tickers)
 	ids := make([]int, 0, len(tasks))
 	for _, t := range tasks {
 		ids = append(ids, t.Id)
@@ -890,7 +977,7 @@ func (s *Store) attachTaskMatches(ctx context.Context, tasks []entity.Task, rawQ
 	}
 
 	for i := range tasks {
-		match := taskMatchForTask(&tasks[i], byTaskID[tasks[i].Id], needle, queryTaskID)
+		match := taskMatchForTask(&tasks[i], byTaskID[tasks[i].Id], needle, queryTaskID, rawQuery)
 		if match == nil {
 			// The page came from the same literal, case-insensitive predicate. Treat a divergence as an
 			// invariant failure instead of returning fewer match rows than tasks.
@@ -906,12 +993,24 @@ func taskMatchForTask(
 	rows []taskMatchTextRow,
 	needle string,
 	queryTaskID int,
+	rawQuery string,
 ) *entity.TaskMatch {
 	if _, _, ok := taskSearchRuneSpan(task.Title, needle); ok {
 		return &entity.TaskMatch{TaskId: task.Id, Field: "title"}
 	}
 	if queryTaskID > 0 && task.Id == queryTaskID {
 		return &entity.TaskMatch{TaskId: task.Id, Field: "id"}
+	}
+	if task.BoardNumber.Valid {
+		number := int(task.BoardNumber.Int32)
+		// By number, not by the formatted ticker: a board renamed between the page query and the
+		// ticker read must not turn a ticker hit into a missing match.
+		if _, n, ok := parseTickerQuery(rawQuery); ok && n == number {
+			return &entity.TaskMatch{TaskId: task.Id, Field: "ticker"}
+		}
+		if bare := bareBoardNumberQuery(rawQuery); bare > 0 && bare == number {
+			return &entity.TaskMatch{TaskId: task.Id, Field: "ticker"}
+		}
 	}
 	if task.Description.Valid {
 		if snippet, ok := taskMatchSnippet(task.Description.String, needle); ok {
@@ -1332,6 +1431,76 @@ func (s *Store) fileIdsByTaskIds(ctx context.Context, ids []int) (map[int][]int,
 	return out, nil
 }
 
+type taskFolderRow struct {
+	TaskID   int `db:"task_id"`
+	FolderID int `db:"folder_id"`
+}
+
+// folderIdsByTaskIds returns the attached library folder ids per task, in display order.
+func (s *Store) folderIdsByTaskIds(ctx context.Context, ids []int) (map[int][]int, error) {
+	if len(ids) == 0 {
+		return map[int][]int{}, nil
+	}
+	rows, err := storeutil.QueryListNamed[taskFolderRow](ctx, s.DB, `
+		SELECT task_id, folder_id
+		FROM task_folder
+		WHERE task_id IN (:ids)
+		ORDER BY task_id, display_order, id`, map[string]any{"ids": ids})
+	if err != nil {
+		return nil, fmt.Errorf("can't load task folders: %w", err)
+	}
+	out := make(map[int][]int, len(ids))
+	for _, r := range rows {
+		out[r.TaskID] = append(out[r.TaskID], r.FolderID)
+	}
+	return out, nil
+}
+
+// SetTaskFolders replaces the library folders attached to a task. Only this writes task_folder:
+// UpdateTask replaces the card content wholesale and never touches it. sql.ErrNoRows when the task
+// does not exist; a folder id that names no folder surfaces as a foreign-key violation. Duplicates
+// and non-positive ids are dropped, first occurrence wins (as file_ids).
+func (s *Store) SetTaskFolders(ctx context.Context, taskID int, folderIDs []int) error {
+	return s.txFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
+		// The row lock serialises two concurrent replaces of one card's folders.
+		exists, err := storeutil.QueryCountNamed(ctx, rep.DB(),
+			`SELECT COUNT(*) FROM task WHERE id = :id FOR UPDATE`, map[string]any{"id": taskID})
+		if err != nil {
+			return fmt.Errorf("failed to check task existence: %w", err)
+		}
+		if exists == 0 {
+			return sql.ErrNoRows
+		}
+		if err := storeutil.ExecNamed(ctx, rep.DB(),
+			`DELETE FROM task_folder WHERE task_id = :id`, map[string]any{"id": taskID}); err != nil {
+			return fmt.Errorf("failed to clear task folders: %w", err)
+		}
+		seen := make(map[int]struct{}, len(folderIDs))
+		rows := make([]map[string]any, 0, len(folderIDs))
+		for _, fid := range folderIDs {
+			if fid <= 0 {
+				continue
+			}
+			if _, ok := seen[fid]; ok {
+				continue
+			}
+			seen[fid] = struct{}{}
+			rows = append(rows, map[string]any{
+				"task_id":       taskID,
+				"folder_id":     fid,
+				"display_order": len(rows),
+			})
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		if err := storeutil.BulkInsert(ctx, rep.DB(), "task_folder", rows); err != nil {
+			return fmt.Errorf("failed to insert task folders: %w", err)
+		}
+		return nil
+	})
+}
+
 type taskLabelRow struct {
 	TaskID int    `db:"task_id"`
 	Label  string `db:"label"`
@@ -1454,4 +1623,18 @@ func (s *Store) checklistByTaskIds(ctx context.Context, ids []int) (map[int][]en
 		out[rows[i].TaskId] = append(out[rows[i].TaskId], rows[i])
 	}
 	return out, nil
+}
+
+// bareBoardNumberQuery returns the number of a query made only of digits (no leading #, which keeps
+// meaning "task id"), or 0.
+func bareBoardNumberQuery(raw string) int {
+	q := strings.TrimSpace(raw)
+	if q == "" || !isASCIIDigits(q) {
+		return 0
+	}
+	n, err := strconv.ParseInt(q, 10, 32)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return int(n)
 }

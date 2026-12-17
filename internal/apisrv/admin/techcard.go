@@ -344,8 +344,29 @@ func (s *Server) GetTechCard(ctx context.Context, req *pb_admin.GetTechCardReque
 	}
 	// One REPEATABLE READ snapshot: lock_version, the steps' seam links and the seam rows must agree,
 	// or a client gating a seam change on lock_version would pair a version with rows of another one.
-	pbTc, err := s.readTechCardForResponseWith(ctx, int(req.Id), req.GetVatCountryCode(),
-		s.repo.TechCards().GetTechCardByIdConsistent)
+	load := s.repo.TechCards().GetTechCardByIdConsistent
+	// A 3D shape's save token is computed in the same snapshot as the card it is computed on.
+	var clothFormInput entity.ClothFormCardInput
+	var clothFormRefusal error
+	slot := entity.ClothFormSlot{TechCardId: int(req.Id), SizeId: int(req.GetClothFormSizeId()), ModelId: int(req.GetClothFormModelId())}
+	if slot.SizeId != 0 || slot.ModelId != 0 {
+		if err := entity.ValidateClothFormSlot(slot); err != nil {
+			return nil, clothFormError(ctx, "read", slot, err)
+		}
+		load = func(ctx context.Context, id int) (*entity.TechCard, error) {
+			tc, in, err := s.repo.TechCards().GetTechCardWithClothFormInput(ctx, id, slot)
+			var ve *entity.ValidationError
+			if errors.As(err, &ve) {
+				clothFormRefusal = ve // a size outside the range, a missing fit model: InvalidArgument
+			}
+			clothFormInput = in
+			return tc, err
+		}
+	}
+	pbTc, err := s.readTechCardForResponseWith(ctx, int(req.Id), req.GetVatCountryCode(), load)
+	if clothFormRefusal != nil {
+		return nil, clothFormError(ctx, "read", slot, clothFormRefusal)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -355,6 +376,9 @@ func (s *Server) GetTechCard(ctx context.Context, req *pb_admin.GetTechCardReque
 		// it must never land on common.TechCard, which release snapshots persist. Best
 		// effort — "" on any failure, never a failed read.
 		PatternViewerToken: s.patternURLs.MintCardViewerToken(ctx, int(req.Id)),
+		ClothFormToken:     clothFormInput.Token,
+		ClothFormMannequin: dto.ClothFormMannequinToPb(clothFormInput.Mannequin),
+		ClothFormInputs:    dto.ClothFormInputsToPb(clothFormInput),
 	}, nil
 }
 
@@ -989,6 +1013,12 @@ func marshalTechCardPbSnapshot(pb *pb_common.TechCard) (string, error) {
 			return "", err
 		}
 	}
+	if len(snapshot.GetPieceCloth()) == 0 {
+		// Piece-cloth restore is a full list too: [] means clear, absence means an older snapshot.
+		if blob, err = withEmptySnapshotList(blob, snapshotPieceClothField); err != nil {
+			return "", err
+		}
+	}
 	// Topstitch lines are nested in full-replaced operations. Name every empty child list so a
 	// restore can distinguish "this operation had none" from a snapshot written before the field.
 	if blob, err = withSnapshotTopstitchLists(blob); err != nil {
@@ -1002,6 +1032,9 @@ const snapshotSeamsField = "seams"
 
 // snapshotCutStripsField is TechCard.cut_strips' JSON name, as protojson writes it.
 const snapshotCutStripsField = "cutStrips"
+
+// snapshotPieceClothField is TechCard.piece_cloth's JSON name.
+const snapshotPieceClothField = "pieceCloth"
 
 // snapshotTopstitchLinesField is TechCardOperation.topstitch_lines' JSON name.
 const snapshotTopstitchLinesField = "topstitchLines"

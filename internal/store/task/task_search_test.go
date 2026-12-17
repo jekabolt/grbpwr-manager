@@ -37,12 +37,12 @@ func TestTaskMatchFieldPriority(t *testing.T) {
 		{TaskId: 42, Field: "checklist", MatchText: "checklist needle"},
 	}
 
-	require.Equal(t, "id", taskMatchForTask(&task, rows, "42", 42).Field)
-	require.Equal(t, "description", taskMatchForTask(&task, rows, "needle", 0).Field)
+	require.Equal(t, "id", taskMatchForTask(&task, rows, "42", 42, "42").Field)
+	require.Equal(t, "description", taskMatchForTask(&task, rows, "needle", 0, "needle").Field)
 	task.Description = sql.NullString{}
-	require.Equal(t, "comment", taskMatchForTask(&task, rows, "needle", 0).Field)
+	require.Equal(t, "comment", taskMatchForTask(&task, rows, "needle", 0, "needle").Field)
 	task.Title = "NEEDLE in title"
-	match := taskMatchForTask(&task, rows, "needle", 0)
+	match := taskMatchForTask(&task, rows, "needle", 0, "needle")
 	require.Equal(t, "title", match.Field)
 	require.Empty(t, match.Snippet)
 }

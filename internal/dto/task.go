@@ -3,6 +3,7 @@ package dto
 import (
 	"database/sql"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -117,6 +118,18 @@ func ValidateTaskBoardName(name string) (string, error) {
 	return name, nil
 }
 
+var taskBoardTickerRe = regexp.MustCompile(`^[A-Z][A-Z0-9]{0,7}$`)
+
+// NormalizeTaskBoardTicker upper-cases a user-given board ticker and checks its shape (a latin
+// letter, then up to 7 letters/digits); entity.ErrTaskBoardTickerInvalid otherwise.
+func NormalizeTaskBoardTicker(raw string) (string, error) {
+	t := strings.ToUpper(strings.TrimSpace(raw))
+	if !taskBoardTickerRe.MatchString(t) {
+		return "", entity.ErrTaskBoardTickerInvalid
+	}
+	return t, nil
+}
+
 // ConvertEntityTaskBoardToPb maps one board row; legacy_board is the enum of a seeded board's slug
 // (UNKNOWN for a custom board).
 func ConvertEntityTaskBoardToPb(b *entity.TaskBoardEntry) *pb_common.TaskBoardEntry {
@@ -136,6 +149,7 @@ func ConvertEntityTaskBoardToPb(b *entity.TaskBoardEntry) *pb_common.TaskBoardEn
 		ArchivedTaskCount: int32(b.ArchivedTaskCount),
 		CreatedBy:         b.CreatedBy,
 		CreatedAt:         timestamppb.New(b.CreatedAt),
+		Ticker:            b.Ticker.String,
 	}
 }
 
@@ -507,8 +521,11 @@ func ConvertEntityTaskToPb(t *entity.Task) *pb_common.Task {
 		// заменой, и клиент, не знающий поля, стирал бы родителя каждым сохранением.
 		ParentTaskId: pbInt32FromNull(t.ParentTaskId),
 		Links:        ConvertEntityTaskLinksToPb(t.Links),
+		FolderIds:    int32s(t.FolderIds),
 		SubtaskTotal: int32(t.SubtaskTotal),
 		SubtaskDone:  int32(t.SubtaskDone),
+		Ticker:       t.Ticker,
+		BoardNumber:  pbInt32FromNull(t.BoardNumber),
 	}
 }
 
@@ -707,6 +724,23 @@ func ConvertPbTaskCommentInsertToEntity(pb *pb_common.TaskCommentInsert) (*entit
 }
 
 // ConvertEntityTaskCommentToPb converts a stored comment to proto.
+// ConvertEntityTaskDescriptionVersionToPb converts one description version (0504). The author pair
+// is the one TaskComment carries: author_id 0 = the account is gone or unknown.
+func ConvertEntityTaskDescriptionVersionToPb(v *entity.TaskDescriptionVersion) *pb_admin.TaskDescriptionVersion {
+	if v == nil {
+		return nil
+	}
+	return &pb_admin.TaskDescriptionVersion{
+		Id:          int32(v.Id),
+		TaskId:      int32(v.TaskId),
+		Description: v.Description,
+		Author:      v.Author,
+		AuthorId:    pbInt32FromNull(v.AuthorId),
+		CreatedAt:   timestamppb.New(v.CreatedAt),
+		UpdatedAt:   timestamppb.New(v.UpdatedAt),
+	}
+}
+
 func ConvertEntityTaskCommentToPb(c *entity.TaskComment) *pb_common.TaskComment {
 	if c == nil {
 		return nil
@@ -721,4 +755,12 @@ func ConvertEntityTaskCommentToPb(c *entity.TaskComment) *pb_common.TaskComment 
 		Body:      c.Body,
 		CreatedAt: timestamppb.New(c.CreatedAt),
 	}
+}
+
+func int32s(ids []int) []int32 {
+	out := make([]int32, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, int32(id))
+	}
+	return out
 }

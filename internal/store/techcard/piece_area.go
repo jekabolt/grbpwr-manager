@@ -284,6 +284,12 @@ func scopeSheetRefs(ctx context.Context, db dependency.DB, techCardID int, lines
 	if err != nil {
 		return nil, fmt.Errorf("load pattern sheets of tech card %d: %w", techCardID, err)
 	}
+	return sheetRefsByScope(sheets, lines), nil
+}
+
+// sheetRefsByScope buckets sheet rows by the fabric they address — the rule of scopeSheetRefs, for
+// rows read from the table or taken from a card read's answer.
+func sheetRefsByScope(sheets []patternSheetRow, lines []entity.RollGoodsLine) map[string][]entity.PatternSheetRef {
 	artifacts := make([]entity.FabricArtifact[entity.PatternSheetRef], 0, len(sheets))
 	for _, sh := range sheets {
 		artifacts = append(artifacts, entity.FabricArtifact[entity.PatternSheetRef]{
@@ -296,7 +302,7 @@ func scopeSheetRefs(ctx context.Context, db dependency.DB, techCardID int, lines
 	}
 	out := entity.PreferredFabricArtifactsByScope(artifacts, lines)
 	addLegacyInterliningPurposeBuckets(out, lines)
-	return out, nil
+	return out
 }
 
 // addLegacyInterliningPurposeBuckets keeps stored purpose-keyed measurements/indexes fresh for the
@@ -329,12 +335,7 @@ func addLegacyInterliningPurposeBuckets[T any](byScope map[string][]T, lines []e
 // под ключом строки, тогда как площади и деньги спрашивали про «main»: доказательство полноты
 // находило пустоту и отвечало «блоки не привязаны» — на карточке, где привязано всё.
 func scopeBlockRefs(ctx context.Context, db dependency.DB, techCardID int, lines []entity.RollGoodsLine) (map[string][]entity.PieceAreaBlockRef, error) {
-	rows, err := storeutil.QueryListNamed[struct {
-		BomLineKey    string `db:"bom_line_key"`
-		FabricPurpose string `db:"fabric_purpose"`
-		BlockName     string `db:"block_name"`
-		PieceLineKey  string `db:"piece_line_key"`
-	}](ctx, db, `
+	rows, err := storeutil.QueryListNamed[pieceBlockRow](ctx, db, `
 		SELECT COALESCE(a.bom_line_key, '') AS bom_line_key,
 		       COALESCE(a.fabric_purpose, '') AS fabric_purpose,
 		       a.block_name,
@@ -345,6 +346,20 @@ func scopeBlockRefs(ctx context.Context, db dependency.DB, techCardID int, lines
 	if err != nil {
 		return nil, fmt.Errorf("load dxf block links of tech card %d: %w", techCardID, err)
 	}
+	return blockRefsByScope(rows, lines), nil
+}
+
+// pieceBlockRow is one DXF block → piece link as scopeBlockRefs reads it (NULLs as "").
+type pieceBlockRow struct {
+	BomLineKey    string `db:"bom_line_key"`
+	FabricPurpose string `db:"fabric_purpose"`
+	BlockName     string `db:"block_name"`
+	PieceLineKey  string `db:"piece_line_key"`
+}
+
+// blockRefsByScope buckets block links by the fabric they address — the rule of scopeBlockRefs, for
+// rows read from the table or taken from a card read's answer.
+func blockRefsByScope(rows []pieceBlockRow, lines []entity.RollGoodsLine) map[string][]entity.PieceAreaBlockRef {
 	artifacts := make([]entity.FabricArtifact[entity.PieceAreaBlockRef], 0, len(rows))
 	for _, r := range rows {
 		artifacts = append(artifacts, entity.FabricArtifact[entity.PieceAreaBlockRef]{
@@ -357,7 +372,7 @@ func scopeBlockRefs(ctx context.Context, db dependency.DB, techCardID int, lines
 	}
 	out := entity.PreferredFabricArtifactsByScope(artifacts, lines)
 	addLegacyInterliningPurposeBuckets(out, lines)
-	return out, nil
+	return out
 }
 
 // sizeCoverageDiff returns "" when every measured piece covers the range in one of the two legal

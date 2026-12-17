@@ -662,7 +662,9 @@ type (
 	Tasks interface {
 		AddTask(ctx context.Context, t *entity.Task) (int, error)
 		GetTaskById(ctx context.Context, id int) (*entity.Task, error)
-		UpdateTask(ctx context.Context, id int, t *entity.TaskInsert) error
+		// UpdateTask: editor (the caller's username) authors the description version the write
+		// records (0504).
+		UpdateTask(ctx context.Context, id int, t *entity.TaskInsert, editor string) error
 		// MoveTask: a zero board ref keeps the current board; entity.ErrTaskBoardNotFound when the ref
 		// names no board.
 		MoveTask(ctx context.Context, id int, board entity.TaskBoardRef, status entity.TaskStatus, position int, changedBy string) error
@@ -673,6 +675,22 @@ type (
 		ListTaskIdsToAutoArchive(ctx context.Context, closedBefore time.Time) ([]int, error)
 		AddTaskComment(ctx context.Context, c *entity.TaskCommentInsert, author string) (int, error)
 		ListTaskComments(ctx context.Context, taskID int) ([]entity.TaskComment, error)
+		// ListTaskDescriptionVersions: newest first, full texts; a missing task has none (0504).
+		ListTaskDescriptionVersions(ctx context.Context, taskID int) ([]entity.TaskDescriptionVersion, error)
+		// GetTaskDescriptionVersion: sql.ErrNoRows (wrapped) when the version is missing or belongs
+		// to another task.
+		GetTaskDescriptionVersion(ctx context.Context, taskID, versionID int) (*entity.TaskDescriptionVersion, error)
+
+		// --- @-упоминания (0505) ---
+
+		// TaskDescription returns a task's description ("" for NULL); sql.ErrNoRows (wrapped) when missing.
+		TaskDescription(ctx context.Context, taskID int) (string, error)
+		// AddTaskMentions records mentions; a repeat of (comment, person) is skipped.
+		AddTaskMentions(ctx context.Context, ms []entity.TaskMentionInsert) error
+		// ListTaskMentions: the person's mentions newest first (limit 0 = 50, at most 200) and their unread count.
+		ListTaskMentions(ctx context.Context, mentioned string, limit int) ([]entity.TaskMention, int, error)
+		// ReadTaskMentions marks the person's mentions read (ids, or all) and returns the unread left.
+		ReadTaskMentions(ctx context.Context, mentioned string, ids []int, all bool) (int, error)
 		ArchiveTask(ctx context.Context, id int) error
 		UnarchiveTask(ctx context.Context, id int) error
 
@@ -682,12 +700,15 @@ type (
 		// GetTaskBoardById: sql.ErrNoRows (wrapped) when missing.
 		GetTaskBoardById(ctx context.Context, id int) (*entity.TaskBoardEntry, error)
 		// AddTaskBoard appends a custom board; a taken name is a unique violation.
-		AddTaskBoard(ctx context.Context, name, createdBy string) (int, error)
+		AddTaskBoard(ctx context.Context, name, ticker, createdBy string) (int, error)
 		// ReorderTaskBoards atomically assigns positions 0..n-1. ids must name every current board
 		// exactly once or it returns entity.ErrTaskBoardSetMismatch without changing any position.
 		ReorderTaskBoards(ctx context.Context, ids []int) ([]entity.TaskBoardEntry, error)
 		// RenameTaskBoard: sql.ErrNoRows when missing; a taken name is a unique violation.
 		RenameTaskBoard(ctx context.Context, id int, name string) error
+		// SetTaskBoardTicker sets a board's (normalized) ticker: sql.ErrNoRows when missing; a ticker
+		// taken by another board is a unique violation.
+		SetTaskBoardTicker(ctx context.Context, id int, ticker string) error
 		// DeleteTaskBoard moves the board's tasks (archived included) to moveToId, appended per
 		// column, then deletes it. entity.ErrTaskBoardNotFound / ErrTaskBoardLast /
 		// ErrTaskBoardNotEmpty / ErrTaskBoardMoveTarget.
@@ -705,6 +726,9 @@ type (
 		// задачи или она сама. Несуществующий РОДИТЕЛЬ доезжает нарушением внешнего ключа, как и
 		// восемь глубоких ссылок карточки.
 		SetTaskParent(ctx context.Context, taskID, parentID int) error
+		// SetTaskFolders replaces the library folders attached to a task (0503). sql.ErrNoRows when
+		// the task does not exist; a missing folder arrives as a foreign-key violation.
+		SetTaskFolders(ctx context.Context, taskID int, folderIDs []int) error
 		// AddTaskLink связывает две задачи ИДЕМПОТЕНТНО (повтор — no-op, не 1062). kind приезжает уже
 		// развёрнутым в сторону хранилища: BLOCKED_BY снимается перестановкой концов В DTO, потому
 		// что перспектива — свойство контракта. relates нормализуется здесь (min,max — инвариант
@@ -1264,6 +1288,17 @@ type (
 		// (entity.ErrTechCardLockVersionMoved otherwise, nothing written), one bump when anything
 		// changed, the response read in the same transaction.
 		ChangeTechCardSeams(ctx context.Context, in entity.TechCardSeamsChange) (entity.TechCardSeamsChangeResult, error)
+		// CLOTH FORM (0497). GetTechCardClothForm returns the best stored shape of a card × size ×
+		// fit model slot — fresh (computed on today's inputs and this build), else the newest stale
+		// one with today's structure, else none — and today's input as a state id (compare only).
+		GetTechCardClothForm(ctx context.Context, in entity.ClothFormRead) (entity.ClothFormResult, error)
+		// GetTechCardWithClothFormInput is GetTechCardByIdConsistent plus the save token of one slot
+		// and its fit model's measurements and pose hash, all read in the same snapshot as the card
+		// the client computes the shape on.
+		GetTechCardWithClothFormInput(ctx context.Context, id int, slot entity.ClothFormSlot) (*entity.TechCard, entity.ClothFormCardInput, error)
+		// SaveTechCardClothForm stores a shape under the input its token names; a moved input is
+		// accepted as stale, a moved structure is entity.ErrClothFormStructureMoved (nothing written).
+		SaveTechCardClothForm(ctx context.Context, in entity.ClothFormSave) (entity.ClothFormResult, error)
 		// PIECE FOLDS (0443). GetTechCardPieceFolds returns a card's fold lines in (piece, seq) order
 		// with staleness resolved against the piece's fabric scopes (the seams' fingerprint).
 		GetTechCardPieceFolds(ctx context.Context, techCardID int) ([]entity.TechCardPieceFold, error)
@@ -1279,6 +1314,10 @@ type (
 		// ReplaceTechCardPieceFolds deletes and upserts folds in one transaction, checks the final
 		// result once, and returns the full list plus written and actually-deleted row counts.
 		ReplaceTechCardPieceFolds(ctx context.Context, in entity.TechCardPieceFoldsReplace) ([]entity.TechCardPieceFold, int, int, error)
+		// PIECE CLOTH (0499). Set keyed-upserts layer/interlining overrides; an empty entry deletes
+		// its row. Both methods keep the rows outside lock_version and every card section digest.
+		GetTechCardPieceCloth(ctx context.Context, techCardID int) ([]entity.TechCardPieceCloth, error)
+		SetTechCardPieceCloth(ctx context.Context, in entity.TechCardPieceClothWrite) ([]entity.TechCardPieceCloth, error)
 		// AddTechCardSeamDecisions appends what the technologist did with seam guesses
 		// (tech_card_seam_decision): one immutable row each, in one statement. Never touches
 		// tech_card_seam, never bumps lock_version, works on a released card. `in` must already have
@@ -2544,6 +2583,25 @@ type (
 		CancelRun(ctx context.Context, runID int, actor string) (*entity.DesignRun, error)
 	}
 
+	// PatternProjects stores the metadata and immutable payload references of the standalone Lekalo
+	// editor. Payload bytes live in PatternProjectObjects, never in MySQL.
+	PatternProjects interface {
+		ListPatternProjects(ctx context.Context, techCardID, limit, offset int) ([]entity.PatternProject, error)
+		GetPatternProject(ctx context.Context, id string, revision uint32) (*entity.PatternProjectDocument, error)
+		SavePatternProject(ctx context.Context, save entity.PatternProjectSave, revisionLimit int) (*entity.PatternProject, []string, error)
+		ListPatternProjectRevisions(ctx context.Context, id string) ([]entity.PatternProjectRevision, error)
+		AttachPatternProject(ctx context.Context, id string, techCardID int, expectedLockVersion uint64, actor string) (*entity.PatternProject, error)
+		DetachPatternProject(ctx context.Context, id string, expectedLockVersion uint64, actor string) (*entity.PatternProject, error)
+		DeletePatternProject(ctx context.Context, id string, expectedLockVersion uint64, actor string) (*entity.PatternProject, error)
+	}
+
+	// PatternProjectObjects is the narrow private-object surface for opaque project ZIPs.
+	PatternProjectObjects interface {
+		UploadPatternProjectObject(ctx context.Context, projectID string, payload []byte) (string, error)
+		GetPatternProjectObject(ctx context.Context, objectKey string) ([]byte, error)
+		RemovePatternProjectObjects(ctx context.Context, objectKeys ...string) error
+	}
+
 	Repository interface {
 		Products() Products
 		Hero() Hero
@@ -2584,6 +2642,7 @@ type (
 		Support() Support
 		Language() Language
 		PatternObjects() PatternObjects
+		PatternProjects() PatternProjects
 		Design() Design
 		Tx(ctx context.Context, f func(context.Context, Repository) error) error
 		TxBegin(ctx context.Context) (Repository, error)

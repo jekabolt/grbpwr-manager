@@ -66,6 +66,10 @@ type Server struct {
 
 	repo   dependency.Repository
 	bucket dependency.FileStore
+	// patternProjectObjects stores the prototype's opaque ZIPs outside MySQL. It is a narrow
+	// interface because these objects have their own private segment and byte ceiling.
+	patternProjectObjects       dependency.PatternProjectObjects
+	patternProjectRevisionLimit int
 	// patternURLs mints output-only view_url/download_url on pattern messages (Ф7).
 	// Nil-safe by design — tests construct Servers without it and reads then simply
 	// omit the tokenized urls.
@@ -142,6 +146,10 @@ type Server struct {
 	// enhanceRuns is the per-admin hourly spend window in front of EnhanceText. Its zero value works
 	// (lazy limiter), like analysisRuns: a fence that bounds SPEND must not depend on New() having run.
 	enhanceRuns enhanceTextGuard
+	// voiceSem bounds concurrent TranscribeVoice calls (maxConcurrentVoice). NOT nil-safe, like
+	// noteFormatSem. voiceRuns is its own per-admin hourly window (zero value works).
+	voiceSem  chan struct{}
+	voiceRuns enhanceTextGuard
 	// suggestCache holds SuggestPrompts answers for ten minutes (design_suggest.go). Zero value works.
 	suggestCache suggestPromptsCache
 	// suggestFlight coalesces identical SuggestPrompts misses in flight (G-03, Codex 11). Zero value works.
@@ -270,12 +278,18 @@ func New(
 		return nil, fmt.Errorf("create campaign renderer: %w", err)
 	}
 	revalCtx, revalCancel := context.WithCancel(context.Background())
+	var patternProjectObjects dependency.PatternProjectObjects
+	if objects, ok := b.(dependency.PatternProjectObjects); ok {
+		patternProjectObjects = objects
+	}
 	return &Server{
-		repo:            r,
-		bucket:          b,
-		mailer:          m,
-		renderer:        renderer,
-		campaignTestSem: make(chan struct{}, maxConcurrentCampaignTestSends),
+		repo:                        r,
+		bucket:                      b,
+		patternProjectObjects:       patternProjectObjects,
+		patternProjectRevisionLimit: entity.PatternProjectDefaultRevisions,
+		mailer:                      m,
+		renderer:                    renderer,
+		campaignTestSem:             make(chan struct{}, maxConcurrentCampaignTestSends),
 		campaignTestRecipientAllowlist: parseCampaignTestRecipientAllowlist(
 			campaignTestRecipients,
 		),
@@ -294,6 +308,7 @@ func New(
 		embedAllowedHosts:    parseEmbedAllowedHosts(embedAllowedHosts),
 		noteFormatSem:        make(chan struct{}, maxConcurrentNoteFormats),
 		enhanceSem:           make(chan struct{}, maxConcurrentEnhance),
+		voiceSem:             make(chan struct{}, maxConcurrentVoice),
 		jpkTaxpayer:          jpkTaxpayer,
 		boardLabels:          designBoardLabeller{live: true},
 	}, nil
@@ -424,6 +439,7 @@ func (s *Server) StopRevalidation(ctx context.Context) {
 // on a limiter that was never built. A press that races the drain still meets a working window.
 func (s *Server) StopRateLimiter() {
 	s.enhanceRuns.stop()
+	s.voiceRuns.stop()
 	s.analysisRuns.stop()
 }
 

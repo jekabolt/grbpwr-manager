@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"strings"
 	"testing"
@@ -35,6 +36,8 @@ func TestTechCardPieceFoldsRoundTrip(t *testing.T) {
 	hem := entity.TechCardPieceFoldInput{
 		FoldKey: key1, PieceLineKey: rtPieceFront, Seq: 1,
 		Kind: entity.TechCardPieceFoldInward, Source: entity.TechCardPieceFoldSourceAcceptedHint,
+		AngleDeg:    sql.NullFloat64{Float64: 37.5, Valid: true},
+		Strength:    sql.NullFloat64{Float64: 8.25, Valid: true},
 		Line:        []entity.TechCardSeamSample{{U: 0, V: 0.1}, {U: 1, V: 0.1}},
 		FlipAt:      entity.TechCardSeamSample{U: 0.5, V: 0.05},
 		EdgeHint:    "FRONT#4",
@@ -44,6 +47,7 @@ func TestTechCardPieceFoldsRoundTrip(t *testing.T) {
 	second := hem
 	second.FoldKey, second.Seq, second.Kind, second.Source = key2, 2, entity.TechCardPieceFoldOutward, entity.TechCardPieceFoldSourceOwner
 	second.EdgeHint, second.EdgeSamples, second.OffsetMm = "", nil, 0 // a (u, v)-only line
+	second.AngleDeg, second.Strength = sql.NullFloat64{}, sql.NullFloat64{}
 
 	before, err := T.GetTechCardById(ctx, fx.cardID)
 	require.NoError(t, err)
@@ -64,6 +68,8 @@ func TestTechCardPieceFoldsRoundTrip(t *testing.T) {
 	require.Equal(t, 1, got.Seq)
 	require.Equal(t, entity.TechCardPieceFoldInward, got.Kind)
 	require.Equal(t, entity.TechCardPieceFoldSourceAcceptedHint, got.Source)
+	require.Equal(t, sql.NullFloat64{Float64: 37.5, Valid: true}, got.AngleDeg)
+	require.Equal(t, sql.NullFloat64{Float64: 8.25, Valid: true}, got.Strength)
 	foldRTSamePoints(t, hem.Line, got.Line)
 	foldRTSamePoints(t, hem.EdgeSamples, got.EdgeSamples)
 	require.InDelta(t, 0.5, got.FlipAt.U, 1e-9)
@@ -74,6 +80,8 @@ func TestTechCardPieceFoldsRoundTrip(t *testing.T) {
 	require.Equal(t, "ann", got.CreatedBy)
 	require.False(t, got.SizeId.Valid)
 	require.Empty(t, list[1].EdgeSamples, "no locator reads back as no samples")
+	require.False(t, list[1].AngleDeg.Valid, "an absent angle stays SQL NULL")
+	require.False(t, list[1].Strength.Valid, "an absent strength stays SQL NULL")
 	require.Zero(t, list[1].OffsetMm)
 
 	// ── the card read carries them; lock_version and digests did not move ──
@@ -85,7 +93,12 @@ func TestTechCardPieceFoldsRoundTrip(t *testing.T) {
 		dto.ConvertEntityTechCardToPb(before, dto.CostingFx{}).GetSectionDigests(),
 		dto.ConvertEntityTechCardToPb(after, dto.CostingFx{}).GetSectionDigests(),
 		"folds enter no section digest")
-	require.Len(t, dto.ConvertEntityTechCardToPb(after, dto.CostingFx{}).GetPieceFolds(), 2)
+	pbFolds := dto.ConvertEntityTechCardToPb(after, dto.CostingFx{}).GetPieceFolds()
+	require.Len(t, pbFolds, 2)
+	require.NotNil(t, pbFolds[0].AngleDeg)
+	require.NotNil(t, pbFolds[0].Strength)
+	require.Nil(t, pbFolds[1].AngleDeg)
+	require.Nil(t, pbFolds[1].Strength)
 
 	// ── a reorder that swaps two seqs in one call passes (the rule is judged after the write) ──
 	swapA, swapB := hem, second

@@ -38,6 +38,10 @@ var (
 	ErrTaskBoardMoveTarget = errors.New("invalid board to move tasks to")
 	// ErrTaskBoardSetMismatch — a reorder did not name every current board exactly once.
 	ErrTaskBoardSetMismatch = errors.New("board ids must contain every existing board exactly once")
+	// ErrTaskBoardTickerTaken — the ticker asked for a new board is already another board's.
+	ErrTaskBoardTickerTaken = errors.New("another board already uses this ticker")
+	// ErrTaskBoardTickerInvalid — a board ticker must be a letter then up to 7 letters/digits.
+	ErrTaskBoardTickerInvalid = errors.New("ticker must be 1-8 latin letters or digits, starting with a letter")
 )
 
 // TaskBoard is the LEGACY department-lane enum string (task.board). Since migration 0420 boards are
@@ -83,7 +87,9 @@ type TaskBoardEntry struct {
 	Id   int    `db:"id"`
 	Name string `db:"name"`
 	// Slug is the former enum string for the six seeded boards; invalid/NULL = a custom board.
-	Slug      sql.NullString `db:"slug"`
+	Slug sql.NullString `db:"slug"`
+	// Ticker is the task key prefix (LEK in LEK-67), 0502. NULL only until the store derives it.
+	Ticker    sql.NullString `db:"ticker"`
 	Position  int            `db:"position"`
 	CreatedBy string         `db:"created_by"`
 	CreatedAt time.Time      `db:"created_at"`
@@ -210,12 +216,16 @@ type Task struct {
 	TaskInsert
 	// Board is the legacy enum string (see TaskBoard); BoardId is the placement. On AddTask the
 	// store resolves the board from BoardRef and fills both.
-	Board    TaskBoard    `db:"board"`
-	BoardId  int          `db:"board_id"`
-	BoardRef TaskBoardRef `db:"-"`
-	Status   TaskStatus   `db:"status"`
-	Position int          `db:"position"`
-	Media    []MediaFull  `db:"-"`
+	Board   TaskBoard `db:"board"`
+	BoardId int       `db:"board_id"`
+	// BoardNumber is the task's number within its board (67 in LEK-67), 0502; NULL = not numbered
+	// yet (inserted by an older binary). Ticker is "<board ticker>-<number>", resolved on read.
+	BoardNumber sql.NullInt32 `db:"board_number"`
+	Ticker      string        `db:"-"`
+	BoardRef    TaskBoardRef  `db:"-"`
+	Status      TaskStatus    `db:"status"`
+	Position    int           `db:"position"`
+	Media       []MediaFull   `db:"-"`
 	// Files are the resolved library attachments. Resolved by the handler rather
 	// than the task store, so the task store never has to know the files store.
 	Files     []LibraryFile `db:"-"`
@@ -234,6 +244,9 @@ type Task struct {
 	ParentTaskId sql.NullInt32 `db:"parent_task_id"`
 	// Links — все связи карточки, обе стороны blocks плюс relates, со ВТОРЫМ КОНЦОМ уже разрешённым.
 	Links []TaskLink `db:"-"`
+	// FolderIds — library folders attached to the card (0503), in display order. Written ONLY by
+	// SetTaskFolders, never inside TaskInsert (UpdateTask replaces content wholesale).
+	FolderIds []int `db:"-"`
 	// SubtaskTotal/SubtaskDone — свёртка АКТИВНЫХ (незаархивированных) детей для карточки на доске.
 	SubtaskTotal int `db:"-"`
 	SubtaskDone  int `db:"-"`
@@ -247,7 +260,7 @@ type Task struct {
 }
 
 // TaskMatch identifies the first field that matched a ListTasks query. Field is one of
-// title|description|id|comment|checklist. Title/id carry an empty snippet.
+// title|description|id|ticker|comment|checklist. Title/id carry an empty snippet.
 type TaskMatch struct {
 	TaskId  int
 	Field   string
@@ -399,6 +412,23 @@ type TaskCommentInsert struct {
 	TaskId int    `db:"task_id"`
 	Body   string `db:"body"`
 }
+
+// TaskDescriptionVersion is one edit session of a task description (0504): autosaves of the same
+// author within TaskDescriptionSessionWindow of the previous save update the same row. The author
+// pair is the one TaskComment carries.
+type TaskDescriptionVersion struct {
+	Id          int           `db:"id"`
+	TaskId      int           `db:"task_id"`
+	Author      string        `db:"author"`    // username as of writing; "" = unknown (backfill)
+	AuthorId    sql.NullInt32 `db:"author_id"` // live link to the account; NULL = gone or unknown
+	Description string        `db:"description"`
+	CreatedAt   time.Time     `db:"created_at"`
+	UpdatedAt   time.Time     `db:"updated_at"`
+}
+
+// TaskDescriptionSessionWindow is how long after the latest save of the same author a description
+// write still belongs to that edit session (updates the latest version instead of adding one).
+const TaskDescriptionSessionWindow = 10 * time.Minute
 
 // TaskComment is a stored comment on a task.
 type TaskComment struct {

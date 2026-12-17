@@ -5,6 +5,8 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -1128,7 +1130,24 @@ func newAdminServeMux() *runtime.ServeMux {
 			}
 		}),
 		runtime.WithMarshalerOption(runtime.MIMEWildcard, newAdminJSONMarshaler()),
+		runtime.WithErrorHandler(redactVoiceDecodeError),
 	)
+}
+
+// voiceGatewayPath is TranscribeVoice's REST path (admin.proto). Its body is a whole recording.
+const voiceGatewayPath = "/api/admin/ai/voice"
+
+// redactVoiceDecodeError keeps a recording out of the error body: protojson quotes the offending
+// token when a `bytes` field is not valid base64, and for TranscribeVoice that token is the audio.
+// Only the gateway's own decode failure (its text starts "proto:") on that one path is replaced;
+// every other error goes to the default handler unchanged.
+func redactVoiceDecodeError(ctx context.Context, mux *runtime.ServeMux, m runtime.Marshaler, w http.ResponseWriter, r *http.Request, err error) {
+	if r != nil && r.URL != nil && r.URL.Path == voiceGatewayPath {
+		if st, ok := status.FromError(err); ok && st.Code() == codes.InvalidArgument && strings.HasPrefix(st.Message(), "proto:") {
+			err = status.Error(codes.InvalidArgument, "recording could not be read")
+		}
+	}
+	runtime.DefaultHTTPErrorHandler(ctx, mux, m, w, r, err)
 }
 
 // forwardRequestID hands the HTTP request id to the gRPC call as metadata, so a panic or error

@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 
 	"github.com/jekabolt/grbpwr-manager/internal/dto"
@@ -96,6 +97,8 @@ func restoreFoldFull(key, piece string, seq int) entity.TechCardPieceFold {
 		TechCardPieceFoldInput: entity.TechCardPieceFoldInput{
 			FoldKey: key, PieceLineKey: piece, Seq: seq,
 			Kind: entity.TechCardPieceFoldPleatLeft, Source: entity.TechCardPieceFoldSourceDXF,
+			AngleDeg: sql.NullFloat64{Float64: 32.5, Valid: true},
+			Strength: sql.NullFloat64{Float64: 8.25, Valid: true},
 			Line:     []entity.TechCardSeamSample{{U: 0, V: 0.1}, {U: 1, V: 0.1}},
 			FlipAt:   entity.TechCardSeamSample{U: 0.5, V: 0.05},
 			EdgeHint: "hem",

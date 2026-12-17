@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"strings"
 
 	authsrv "github.com/jekabolt/grbpwr-manager/internal/apisrv/auth"
 	"github.com/jekabolt/grbpwr-manager/internal/dto"
@@ -16,6 +17,9 @@ import (
 
 // taskBoardNameTakenMsg — uniq_task_board_name is case-insensitive, so "Design" collides with "design".
 const taskBoardNameTakenMsg = "a board with this name already exists"
+
+// taskBoardTickerTakenMsg — uniq_task_board_ticker.
+const taskBoardTickerTakenMsg = "another board already uses this ticker"
 
 // ListTaskBoards returns every board in rail order with its task counts.
 func (s *Server) ListTaskBoards(ctx context.Context, _ *pb_admin.ListTaskBoardsRequest) (*pb_admin.ListTaskBoardsResponse, error) {
@@ -51,9 +55,18 @@ func (s *Server) AddTaskBoard(ctx context.Context, req *pb_admin.AddTaskBoardReq
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "%v", err)
 	}
+	var ticker string
+	if strings.TrimSpace(req.Ticker) != "" {
+		if ticker, err = dto.NormalizeTaskBoardTicker(req.Ticker); err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+	}
 	tasks := s.repo.Tasks()
-	id, err := tasks.AddTaskBoard(ctx, name, authsrv.GetAdminUsername(ctx))
+	id, err := tasks.AddTaskBoard(ctx, name, ticker, authsrv.GetAdminUsername(ctx))
 	if err != nil {
+		if errors.Is(err, entity.ErrTaskBoardTickerTaken) {
+			return nil, status.Error(codes.AlreadyExists, taskBoardTickerTakenMsg)
+		}
 		if s.repo.IsErrUniqueViolation(err) {
 			return nil, status.Error(codes.AlreadyExists, taskBoardNameTakenMsg)
 		}
@@ -77,7 +90,26 @@ func (s *Server) UpdateTaskBoard(ctx context.Context, req *pb_admin.UpdateTaskBo
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "%v", err)
 	}
+	var ticker string
+	if strings.TrimSpace(req.Ticker) != "" {
+		if ticker, err = dto.NormalizeTaskBoardTicker(req.Ticker); err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+	}
 	tasks := s.repo.Tasks()
+	// Ticker first: a taken ticker is the likelier refusal, and it must not leave the name changed.
+	if ticker != "" {
+		if err := tasks.SetTaskBoardTicker(ctx, int(req.Id), ticker); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, status.Error(codes.NotFound, "task board not found")
+			}
+			if s.repo.IsErrUniqueViolation(err) {
+				return nil, status.Error(codes.AlreadyExists, taskBoardTickerTakenMsg)
+			}
+			slog.Default().ErrorContext(ctx, "can't set task board ticker", slog.String("err", err.Error()))
+			return nil, status.Errorf(codes.Internal, "can't set task board ticker")
+		}
+	}
 	if err := tasks.RenameTaskBoard(ctx, int(req.Id), name); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, status.Error(codes.NotFound, "task board not found")

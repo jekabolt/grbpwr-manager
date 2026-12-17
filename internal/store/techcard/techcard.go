@@ -1312,6 +1312,12 @@ func (s *Store) GetTechCardById(ctx context.Context, id int) (*entity.TechCard, 
 		return nil, err
 	}
 	cards[0].PieceFolds = folds
+	// Per-piece cloth solver overrides (0499), like folds: read model only and independently written.
+	pieceCloth, err := s.GetTechCardPieceCloth(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	cards[0].PieceCloth = pieceCloth
 	// ЦЕХОВОЙ ЭТАЛОН ПРИПУСКА (0277) — вторая половина каскада, без которой первая ничего не решает.
 	// Режим дублирования «по припуску» (0304) берёт ширину полосы из этого эталона: переопределение
 	// карточки, иначе цеховой дефолт. Прочитать здесь — значит прочитать один раз для всех, кто
@@ -1841,6 +1847,11 @@ func insertTechCardChildren(ctx context.Context, db dependency.DB, id int, tc *e
 	// A restore brings back the folds of the pieces that hold none now — after the drop above, before
 	// the fold links below settle against the table. Every other save has RestorePieceFolds nil.
 	if err := insertRestoredPieceFolds(ctx, db, id, tc, droppedFolds); err != nil {
+		return err
+	}
+	// A new snapshot explicitly full-replaces its per-piece cloth overrides. Older snapshots leave
+	// them alone; restoreTechCardPieceClothTx distinguishes nil from an explicit empty list.
+	if err := restoreTechCardPieceClothTx(ctx, db, id, tc); err != nil {
 		return err
 	}
 	// DXF block aliases (§2.2) resolve piece_line_key against THIS save's pieces, so they run after

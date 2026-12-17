@@ -327,6 +327,9 @@ func (s *Store) ImportTechCardArchive(ctx context.Context, in entity.TechCardArc
 		if err := insertImportedFolds(ctx, db, newID, in.Folds, in.FoldsStale, opFoldKeys, opIDs, in.Actor, losses); err != nil {
 			return err
 		}
+		if err := insertImportedPieceCloth(ctx, db, newID, in.PieceCloth, in.Actor); err != nil {
+			return err
+		}
 		if err := insertImportedAssembly(ctx, db, newID, in.Assembly, in.Actor, rng, losses); err != nil {
 			return err
 		}

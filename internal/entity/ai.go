@@ -112,7 +112,10 @@ const (
 	AIPurposeTechCardEnhance  = "chat.techcard_enhance"
 	AIPurposeTechCardAnalysis = "chat.techcard_analysis"
 	AIPurposeNoteMarkdown     = "chat.note_markdown"
-	AIPurposeEmailTranslate   = "chat.email_translate"
+	// AIPurposeVoiceMarkdown — voice input (the mic in a task description or a note, 0506): one
+	// audio+JSON call returning the raw transcript and the same words as markdown.
+	AIPurposeVoiceMarkdown  = "chat.voice_markdown"
+	AIPurposeEmailTranslate = "chat.email_translate"
 	// AIPurposeTechPackTranslate — the tech pack's translation for the factory (TranslateFields with
 	// TRANSLATE_CONTEXT_TECHPACK; teams-guard lane 3, migration 0496 seeds its route from the email
 	// translation's): its spend is booked as tech-pack translation, never as email translation.
@@ -162,7 +165,7 @@ const (
 func AIPurposes() []string {
 	return []string{
 		AIPurposeTechCardEnhance, AIPurposeTechCardAnalysis,
-		AIPurposeNoteMarkdown, AIPurposeEmailTranslate, AIPurposeTechPackTranslate, AIPurposeDesignDraftIdea, AIPurposeDesignQuiz, AIPurposeDesignParts, AIPurposeCalloutSuggest, AIPurposeDesignJoins, AIPurposePatternPieces, AIPurposePatternPages, AIPurposeAssemblySkeleton, AIPurposeTechCardSeams,
+		AIPurposeNoteMarkdown, AIPurposeVoiceMarkdown, AIPurposeEmailTranslate, AIPurposeTechPackTranslate, AIPurposeDesignDraftIdea, AIPurposeDesignQuiz, AIPurposeDesignParts, AIPurposeCalloutSuggest, AIPurposeDesignJoins, AIPurposePatternPieces, AIPurposePatternPages, AIPurposeAssemblySkeleton, AIPurposeTechCardSeams,
 		AIPurposeBoardLabel, AIPurposeBoardRead,
 		AIPurposePlaygroundIdeas, AIPurposeImageGenerate, AIPurposeImageCutout, AIPurposeImageExtend, AIPurposeImageInpaint,
 		AIPurposeThreed, AIPurposeVideoGenerate,
@@ -178,7 +181,7 @@ func IsAIPurpose(v string) bool {
 func AIPurposeCapability(p string) string {
 	switch p {
 	case AIPurposeTechCardEnhance, AIPurposeTechCardAnalysis,
-		AIPurposeNoteMarkdown, AIPurposeEmailTranslate, AIPurposeTechPackTranslate, AIPurposeDesignDraftIdea, AIPurposeDesignQuiz, AIPurposeDesignParts, AIPurposeCalloutSuggest, AIPurposeDesignJoins, AIPurposePatternPieces, AIPurposePatternPages, AIPurposeAssemblySkeleton, AIPurposeTechCardSeams,
+		AIPurposeNoteMarkdown, AIPurposeVoiceMarkdown, AIPurposeEmailTranslate, AIPurposeTechPackTranslate, AIPurposeDesignDraftIdea, AIPurposeDesignQuiz, AIPurposeDesignParts, AIPurposeCalloutSuggest, AIPurposeDesignJoins, AIPurposePatternPieces, AIPurposePatternPages, AIPurposeAssemblySkeleton, AIPurposeTechCardSeams,
 		AIPurposeBoardLabel, AIPurposeBoardRead,
 		AIPurposePlaygroundIdeas:
 		return AICapabilityChat

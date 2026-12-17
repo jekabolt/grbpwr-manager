@@ -62,6 +62,22 @@ func TestDeleteTechCardPatternRevisionUsesTechCardWriteAccess(t *testing.T) {
 	}
 }
 
+func TestPatternProjectsUseTechCardWriteAccess(t *testing.T) {
+	methods := []string{
+		"GetPatternProject", "ListPatternProjects", "ListPatternProjectRevisions",
+		"SavePatternProject", "AttachPatternProject", "DetachPatternProject", "DeletePatternProject",
+	}
+	for _, method := range methods {
+		req, allowlisted, known := Lookup(MethodPrefix + method)
+		if allowlisted || !known {
+			t.Fatalf("%s must be section-gated (allowlisted=%v, known=%v)", method, allowlisted, known)
+		}
+		if req.Section != SectionTechCards || req.Access != entity.AccessWrite {
+			t.Errorf("%s = %s:%s, want %s:write", method, req.Section, req.Access, SectionTechCards)
+		}
+	}
+}
+
 // TestCostingIsGrantableFieldShapingSection guards the task-19 costing section: it is a
 // valid, catalogued, round-trippable grant even though NO method maps to it (it redacts
 // response fields rather than gating whole RPCs). A regression that drops it from the
@@ -278,6 +294,7 @@ func TestAllowlistClasses(t *testing.T) {
 		"ListAdmins":                 entity.AccessRead,
 		"SetAccountSpecialties":      entity.AccessWrite,
 		"TranslateFields":            entity.AccessWrite,
+		"TranscribeVoice":            entity.AccessWrite,
 		"ListTeamMembers":            entity.AccessRead,
 		"GetTeamStorage":             entity.AccessRead,
 		"GetShop":                    entity.AccessRead,

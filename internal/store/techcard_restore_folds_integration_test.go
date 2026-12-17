@@ -61,10 +61,18 @@ func TestTechCardRestoreBringsBackFoldsOfARestoredPiece(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = T.DeleteTechCard(context.Background(), cardID) })
 	rig := opFoldRig{t: t, ctx: ctx, T: T, cardID: cardID}
+	_, err = T.SetTechCardPieceCloth(ctx, entity.TechCardPieceClothWrite{TechCardId: cardID, By: "ann",
+		Pieces: []entity.TechCardPieceClothInput{
+			{PieceLineKey: pieceKeep, Interlining: entity.TechCardPieceInterliningNone},
+			{PieceLineKey: pieceGone, Layer: sql.NullInt32{Int32: 0, Valid: true}, Interlining: entity.TechCardPieceInterliningSoft},
+		}})
+	require.NoError(t, err)
 
 	gone1 := opFoldInput(foldGone1, pieceGone, 1)
 	gone1.EdgeHint, gone1.Note, gone1.AnchoredSize = "hem", "turn twice", "M"
 	gone1.Kind, gone1.OffsetMm, gone1.ContourSig = entity.TechCardPieceFoldOutward, 35, "sig-1"
+	gone1.AngleDeg = sql.NullFloat64{Float64: 30.5, Valid: true}
+	gone1.Strength = sql.NullFloat64{Float64: 9.25, Valid: true}
 	gone1.EdgeSamples = []entity.TechCardSeamSample{{U: 0, V: 0}, {U: 0.25, V: 0}, {U: 0.5, V: 0}, {U: 0.75, V: 0}, {U: 1, V: 0}}
 	_, _, err = T.UpsertTechCardPieceFolds(ctx, entity.TechCardPieceFoldsWrite{TechCardId: cardID, By: "ann",
 		Folds: []entity.TechCardPieceFoldInput{
@@ -78,6 +86,7 @@ func TestTechCardRestoreBringsBackFoldsOfARestoredPiece(t *testing.T) {
 	before, links := rig.read()
 	require.Equal(t, []string{foldKeep}, links["a"])
 	require.Equal(t, []string{foldGone1, foldGone2}, links["b"])
+	require.Len(t, before.PieceCloth, 2)
 	foldsBefore := map[string]entity.TechCardPieceFold{}
 	for _, f := range before.PieceFolds {
 		foldsBefore[f.FoldKey] = f
@@ -106,6 +115,7 @@ func TestTechCardRestoreBringsBackFoldsOfARestoredPiece(t *testing.T) {
 	dropped, links := rig.read()
 	require.Len(t, dropped.Pieces, 1)
 	require.Len(t, dropped.PieceFolds, 1, "the save took the gone piece's folds")
+	require.Len(t, dropped.PieceCloth, 1, "the save took the gone piece's cloth override")
 	require.Equal(t, foldKeep, dropped.PieceFolds[0].FoldKey)
 	require.Equal(t, []string{foldKeep}, links["a"])
 	require.Empty(t, links["b"], "the links to the deleted folds were skipped")
@@ -127,6 +137,15 @@ func TestTechCardRestoreBringsBackFoldsOfARestoredPiece(t *testing.T) {
 	restored, links := rig.read()
 	require.Equal(t, dropped.LockVersion+1, restored.LockVersion, "one restore moves the version once")
 	require.Len(t, restored.Pieces, 2, "the piece is back")
+	require.Len(t, restored.PieceCloth, 2, "the snapshot's full piece-cloth list is back")
+	var restoredGoneCloth entity.TechCardPieceCloth
+	for _, row := range restored.PieceCloth {
+		if row.PieceLineKey == pieceGone {
+			restoredGoneCloth = row
+		}
+	}
+	require.Equal(t, sql.NullInt32{Int32: 0, Valid: true}, restoredGoneCloth.Layer)
+	require.Equal(t, entity.TechCardPieceInterliningSoft, restoredGoneCloth.Interlining)
 	require.Equal(t, []string{foldKeep}, links["a"])
 	require.Equal(t, []string{foldGone1, foldGone2}, links["b"], "the step closes the re-created folds again")
 
@@ -147,6 +166,7 @@ func TestTechCardRestoreBringsBackFoldsOfARestoredPiece(t *testing.T) {
 
 	// The response the client renders carries the same rows.
 	require.Len(t, resp.GetTechCard().GetPieceFolds(), 3)
+	require.Len(t, resp.GetTechCard().GetPieceCloth(), 2)
 	var wireLinks []string
 	for _, op := range resp.GetTechCard().GetTechCard().GetOperations() {
 		if op.GetNote() == "b" {

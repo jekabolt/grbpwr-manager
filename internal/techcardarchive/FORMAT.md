@@ -179,6 +179,9 @@ fold steps reads byte for byte the same, so a bump would say nothing a reader co
 The cut strips (`TechCard.cut_strips`, 04.11, §5.3d) are in `1.3` without a bump for the same reasons:
 one repeated field inside `card.json`, omitted when empty, and no file and no `contents.*` claim.
 
+Piece cloth (`TechCard.piece_cloth`, 11.12, §5.3c) is likewise in `1.3` without a bump: one repeated
+field in `card.json`, stable piece keys, no sidecar and no `contents.*` claim.
+
 Measured topstitch lines (`TechCardOperation.topstitch_lines`, 09.11) are likewise in `1.3` without
 a bump: they are nested in the existing operation rows in `card.json`, own no sidecar and introduce
 no `contents.*` claim. Their size ids are remapped by name with the rest of the card.
@@ -292,6 +295,7 @@ Four verdicts, and they are not synonyms:
 | 35 | `cut_strips` | travels and is **written** — see §5.3d. Nothing in a strip is a foreign id except the size rows' `size_id`, which is remapped by name. `cut_mm` and `sewn_mm` on a size row are output-only and **ignored**. |
 | 36 | `cut_strip_norms` | **cleared in card.json.** Derived strip/topstitch norms are recomputed from their inputs on every read, so a copy would be a second truth. |
 | 37 | `release_size_chart` | **cleared in card.json.** OUTPUT-ONLY and set only inside a release snapshot (the chart frozen at release); a live card read never carries it. The chart itself travels in its own sidecar. |
+| 38 | `piece_cloth` | travels and is **written** — see §5.3c. The piece is named by stable `piece_line_key`; source audit fields are ignored and the importer stamps the new row. |
 
 **Style facts (15/16/17/20/21/29) are WRITTEN, and that is not obvious.** `fit`, `composition`,
 `care_instructions`, the two `model_wears_*` and `age_group` are catalogue columns of `tech_card`
@@ -651,6 +655,12 @@ the FUSING reconciliation leaves: a link that breaks it, or whose key no row of 
 dropped (`fold_step_conflict`), the fold imports. A link follows its OWN step's row, as a seam's does: a link whose step did not survive is
 dropped with `fold_step_missing`, never attached to another step. The import never fails for a fold.
 
+Piece cloth rides the same `card.json` read model as the folds. Each `pieceCloth` row is validated by
+the live `SetTechCardPieceCloth` rules and must name a `piece_line_key` on the imported card. Duplicate,
+empty, invalid or foreign-piece rows are dropped as `archive_row_invalid` on `piece_cloth`; every other
+row imports. `layer` presence is preserved, including explicit zero, and only the preset key — not any
+solver calibration number — travels for `interlining`.
+
 ### 5.3d Cut-to-length strips in `card.json`
 
 No sidecar: `cutStrips` (§4.1, field 35) rides the outer message of `card.json`, and a step's use of a
@@ -958,7 +968,7 @@ which is the only question a reason code exists to answer:
 
 `entity` on a hole is the human word for what it happened to — `media`, `material`, `bom_line`,
 `pattern`, `piece_area`, `marker`, `size`, `measurement`, `operation`, `assembly`, `colorway`,
-`seam`, `fold`, `cut_strip`, `card`, `archive` — and `ref` is whatever names the row inside its own file (`bom_line_key=…`,
+`seam`, `fold`, `piece_cloth`, `cut_strip`, `card`, `archive` — and `ref` is whatever names the row inside its own file (`bom_line_key=…`,
 `media_id=…`, `size_name=…`). `measurement` is the size chart's SECOND named axis and is
 deliberately not `size`: a measurement problem reported as a size problem sends the operator to the
 wrong dictionary. `piece_area` is the measured contour of one cut piece and is deliberately not

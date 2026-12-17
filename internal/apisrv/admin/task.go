@@ -159,10 +159,25 @@ func (s *Server) GetTask(ctx context.Context, req *pb_admin.GetTaskRequest) (*pb
 			files = s.libraryFilesToPb(ctx, resolved)
 		}
 	}
+	// Folders resolve the same way and under the same gate as files: part of the card's content.
+	// A folder that cannot be read is left out rather than failing the card.
+	folders := make([]*pb_admin.LibraryFolder, 0, len(t.FolderIds))
+	for _, id := range t.FolderIds {
+		f, err := s.repo.Library().GetFolder(ctx, id)
+		if err != nil {
+			if !errors.Is(err, entity.ErrFolderNotFound) {
+				slog.Default().ErrorContext(ctx, "can't resolve task folder",
+					slog.Int("task_id", t.Id), slog.Int("folder_id", id), slog.String("err", err.Error()))
+			}
+			continue
+		}
+		folders = append(folders, libraryFolderToPb(*f))
+	}
 	return &pb_admin.GetTaskResponse{
 		Task:          dto.ConvertEntityTaskToPb(t),
 		Files:         files,
 		StatusHistory: dto.ConvertEntityTaskStatusHistoryToPb(t.StatusHistory),
+		Folders:       folders,
 	}, nil
 }
 
@@ -379,7 +394,10 @@ func (s *Server) UpdateTask(ctx context.Context, req *pb_admin.UpdateTaskRequest
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "%v", err)
 	}
-	if err := s.repo.Tasks().UpdateTask(ctx, int(req.Id), ti); err != nil {
+	// The description before the save: only people newly @-mentioned get a mention (0505), so the
+	// autosave rewriting the same text every second mentions nobody twice. Unreadable = no mentions.
+	oldDesc, oldDescErr := s.repo.Tasks().TaskDescription(ctx, int(req.Id))
+	if err := s.repo.Tasks().UpdateTask(ctx, int(req.Id), ti, authsrv.GetAdminUsername(ctx)); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, status.Errorf(codes.NotFound, "task not found")
 		}
@@ -395,6 +413,9 @@ func (s *Server) UpdateTask(ctx context.Context, req *pb_admin.UpdateTaskRequest
 		return nil, status.Errorf(codes.Internal, "can't update task")
 	}
 	s.fileTechCards(ctx, entity.TechCardFilingRef{TaskId: int(req.Id)})
+	if oldDescErr == nil && ti.Description.String != oldDesc {
+		s.recordMentions(ctx, int(req.Id), 0, authsrv.GetAdminUsername(ctx), ti.Description.String, oldDesc)
+	}
 	return &pb_admin.UpdateTaskResponse{}, nil
 }
 
@@ -462,6 +483,7 @@ func (s *Server) AddTaskComment(ctx context.Context, req *pb_admin.AddTaskCommen
 		slog.Default().ErrorContext(ctx, "can't add task comment", slog.String("err", err.Error()))
 		return nil, status.Errorf(codes.Internal, "can't add task comment")
 	}
+	s.recordMentions(ctx, ci.TaskId, id, author, ci.Body, "")
 	return &pb_admin.AddTaskCommentResponse{Id: int32(id)}, nil
 }
 
@@ -480,6 +502,42 @@ func (s *Server) ListTaskComments(ctx context.Context, req *pb_admin.ListTaskCom
 		pbComments = append(pbComments, dto.ConvertEntityTaskCommentToPb(&comments[i]))
 	}
 	return &pb_admin.ListTaskCommentsResponse{Comments: pbComments}, nil
+}
+
+// ListTaskDescriptionVersions returns a task's description history, newest first (0504).
+func (s *Server) ListTaskDescriptionVersions(ctx context.Context, req *pb_admin.ListTaskDescriptionVersionsRequest) (*pb_admin.ListTaskDescriptionVersionsResponse, error) {
+	if req.TaskId <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "task_id is required")
+	}
+	versions, err := s.repo.Tasks().ListTaskDescriptionVersions(ctx, int(req.TaskId))
+	if err != nil {
+		slog.Default().ErrorContext(ctx, "can't list task description versions", slog.String("err", err.Error()))
+		return nil, status.Error(codes.Internal, "can't list task description versions")
+	}
+	pbVersions := make([]*pb_admin.TaskDescriptionVersion, 0, len(versions))
+	for i := range versions {
+		pbVersions = append(pbVersions, dto.ConvertEntityTaskDescriptionVersionToPb(&versions[i]))
+	}
+	return &pb_admin.ListTaskDescriptionVersionsResponse{Versions: pbVersions}, nil
+}
+
+// GetTaskDescriptionVersion returns one description version; NotFound when it is not the task's.
+func (s *Server) GetTaskDescriptionVersion(ctx context.Context, req *pb_admin.GetTaskDescriptionVersionRequest) (*pb_admin.GetTaskDescriptionVersionResponse, error) {
+	if req.TaskId <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "task_id is required")
+	}
+	if req.VersionId <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "version_id is required")
+	}
+	v, err := s.repo.Tasks().GetTaskDescriptionVersion(ctx, int(req.TaskId), int(req.VersionId))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, status.Error(codes.NotFound, "description version not found")
+		}
+		slog.Default().ErrorContext(ctx, "can't get task description version", slog.String("err", err.Error()))
+		return nil, status.Error(codes.Internal, "can't get task description version")
+	}
+	return &pb_admin.GetTaskDescriptionVersionResponse{Version: dto.ConvertEntityTaskDescriptionVersionToPb(v)}, nil
 }
 
 // ListTasks lists tasks with optional placement and linked-entity filters.
@@ -606,7 +664,73 @@ func (s *Server) ListTasks(ctx context.Context, req *pb_admin.ListTasksRequest) 
 	}
 	return &pb_admin.ListTasksResponse{
 		Tasks: pbTasks, Total: int32(total), Closed: closed, Timing: timing, Matches: matches,
+		CoverFiles: s.taskCoverFiles(ctx, tasks),
 	}, nil
+}
+
+// coverContentTypes are the library pictures a browser draws inline; svg is left out on purpose
+// (no inline url, see LibraryFile.url) and so is anything merely labelled image/ like dxf.
+var coverContentTypes = map[string]bool{
+	"image/png": true, "image/jpeg": true, "image/webp": true, "image/gif": true, "image/avif": true,
+}
+
+// taskCoverFiles picks, for every task on the page that has no media, its first attached library
+// picture — the board card's cover. A picture pasted into the attach window lands in the private
+// library, not in media, and the card used to read media only. One lookup for the whole page; a
+// failed lookup costs the covers, never the list.
+func (s *Server) taskCoverFiles(ctx context.Context, tasks []entity.Task) map[int32]*pb_admin.LibraryFile {
+	var ids []int
+	seen := map[int]bool{}
+	for i := range tasks {
+		if len(tasks[i].Media) > 0 {
+			continue
+		}
+		for _, id := range tasks[i].FileIds {
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	files, err := s.repo.Files().ListFilesByIds(ctx, ids)
+	if err != nil {
+		slog.Default().ErrorContext(ctx, "can't resolve task cover files", slog.String("err", err.Error()))
+		return nil
+	}
+	byID := make(map[int]entity.LibraryFile, len(files))
+	for _, f := range files {
+		if coverContentTypes[strings.ToLower(f.ContentType)] {
+			byID[f.Id] = f
+		}
+	}
+	var picked []entity.LibraryFile
+	owner := make([]int32, 0)
+	for i := range tasks {
+		if len(tasks[i].Media) > 0 {
+			continue
+		}
+		for _, id := range tasks[i].FileIds {
+			if f, ok := byID[id]; ok {
+				picked = append(picked, f)
+				owner = append(owner, int32(tasks[i].Id))
+				break
+			}
+		}
+	}
+	if len(picked) == 0 {
+		return nil
+	}
+	out := make(map[int32]*pb_admin.LibraryFile, len(picked))
+	for i, pb := range s.libraryFilesToPb(ctx, picked) {
+		if pb.GetPreviewUrl() == "" && pb.GetUrl() == "" {
+			continue
+		}
+		out[owner[i]] = pb
+	}
+	return out
 }
 
 // ArchiveTask soft-archives a task (hidden from the board, restorable).
@@ -684,6 +808,31 @@ func (s *Server) DeleteTaskChecklistItem(ctx context.Context, req *pb_admin.Dele
 		return nil, status.Errorf(codes.Internal, "can't delete task checklist item")
 	}
 	return &pb_admin.DeleteTaskChecklistItemResponse{}, nil
+}
+
+// SetTaskFolders replaces the library folders attached to a task.
+func (s *Server) SetTaskFolders(ctx context.Context, req *pb_admin.SetTaskFoldersRequest) (*pb_admin.SetTaskFoldersResponse, error) {
+	if req.Id <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "task id is required")
+	}
+	ids := make([]int, 0, len(req.FolderIds))
+	for _, id := range req.FolderIds {
+		if id <= 0 {
+			return nil, status.Error(codes.InvalidArgument, "folder_id must be positive")
+		}
+		ids = append(ids, int(id))
+	}
+	if err := s.repo.Tasks().SetTaskFolders(ctx, int(req.Id), ids); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, status.Error(codes.NotFound, "task not found")
+		}
+		if s.repo.IsErrForeignKeyViolation(err) {
+			return nil, status.Error(codes.InvalidArgument, "folder_id does not reference an existing folder")
+		}
+		slog.Default().ErrorContext(ctx, "can't set task folders", slog.String("err", err.Error()))
+		return nil, status.Error(codes.Internal, "can't set task folders")
+	}
+	return &pb_admin.SetTaskFoldersResponse{}, nil
 }
 
 // SetTaskParent делает задачу сабтаской другой; parent_task_id = 0 снимает родителя.

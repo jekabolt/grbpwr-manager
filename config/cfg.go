@@ -55,6 +55,11 @@ type RatesConfig struct {
 	BaseCurrency string `mapstructure:"base_currency"`
 }
 
+// PatternProjectConfig controls retention of opaque Lekalo project revisions.
+type PatternProjectConfig struct {
+	RevisionLimit int `mapstructure:"revision_limit"`
+}
+
 // JPKConfig holds the Polish taxpayer identity written into the JPK_V7M header (Naglowek + Podmiot1).
 // These are legal-registry values with no source in the application, so they are operator-supplied via
 // env (JPK_*) or a config file. An empty NIP disables the JPK_V7M export — it cannot emit a schema-valid
@@ -110,6 +115,7 @@ type Config struct {
 	FxSync             fxsync.Config             `mapstructure:"fx_sync"`
 	AIReconcile        reconcile.Config          `mapstructure:"ai_reconcile"`
 	Rates              RatesConfig               `mapstructure:"rates"`
+	PatternProjects    PatternProjectConfig      `mapstructure:"pattern_projects"`
 	Security           SecurityConfig            `mapstructure:"security"`
 	JPK                JPKConfig                 `mapstructure:"jpk"`
 	StripePayment      stripe.Config             `mapstructure:"stripe_payment"`
@@ -350,6 +356,7 @@ func loadConfig(cfgFile string, validate func(*Config) error) (*Config, error) {
 	viper.SetDefault("stripe_reconcile.enabled", true)
 	viper.SetDefault("stripe_payment.enabled", true)
 	viper.SetDefault("stripe_payment_test.enabled", true)
+	viper.SetDefault("pattern_projects.revision_limit", 50)
 	reconcileDefaults := reconcile.DefaultConfig()
 	viper.SetDefault("ai_reconcile.enabled", reconcileDefaults.Enabled)
 	viper.SetDefault("ai_reconcile.interval", reconcileDefaults.Interval)
@@ -704,6 +711,8 @@ func bindEnvVars() {
 	// Pattern token (private выкройки read path)
 	viper.BindEnv("pattern_token.pepper", "PATTERN_TOKEN_PEPPER")
 	viper.BindEnv("pattern_token.public_base_url", "PATTERN_TOKEN_PUBLIC_BASE_URL")
+	// Standalone Lekalo project revision retention.
+	viper.BindEnv("pattern_projects.revision_limit", "PATTERN_PROJECT_REVISION_LIMIT")
 	viper.BindEnv("mailer.localization_enabled", "MAILER_LOCALIZATION_ENABLED")
 	viper.BindEnv("mailer.resend_requests_per_second", "MAILER_RESEND_REQUESTS_PER_SECOND")
 	viper.BindEnv("mailer.resend_burst", "MAILER_RESEND_BURST")

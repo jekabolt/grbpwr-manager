@@ -389,8 +389,17 @@ var methodRequirements = map[string]Requirement{
 	"DeleteTechCard":                wr(SectionTechCards),
 	"ListTechCards":                 rd(SectionTechCards),
 	"ListMyRecentTechCards":         rd(SectionTechCards),
-	"GetStylePipeline":              rd(SectionTechCards),
-	"GetTechCardReadiness":          rd(SectionTechCards),
+	// Standalone editor projects are authoring artifacts: opening their editable payload and every
+	// mutation use the same tech_cards:write grant as editing a card.
+	"GetPatternProject":           wr(SectionTechCards),
+	"ListPatternProjects":         wr(SectionTechCards),
+	"ListPatternProjectRevisions": wr(SectionTechCards),
+	"SavePatternProject":          wr(SectionTechCards),
+	"AttachPatternProject":        wr(SectionTechCards),
+	"DetachPatternProject":        wr(SectionTechCards),
+	"DeletePatternProject":        wr(SectionTechCards),
+	"GetStylePipeline":            rd(SectionTechCards),
+	"GetTechCardReadiness":        rd(SectionTechCards),
 	// CONSTRUCTION-аудит (машинный слой): rd, не wr, и это НЕ описка рядом с AI-методами этой
 	// секции, которые стоят на записи. Те тратят деньги ключа — это авторинг. Этот только
 	// пересчитывает уже сохранённую карточку и ничего не выводит, чего внимательный читатель той же
@@ -487,6 +496,11 @@ var methodRequirements = map[string]Requirement{
 	"UpsertTechCardPieceFolds":  wr(SectionTechCards),
 	"DeleteTechCardPieceFolds":  wr(SectionTechCards),
 	"ReplaceTechCardPieceFolds": wr(SectionTechCards),
+	"SetTechCardPieceCloth":     wr(SectionTechCards),
+	// 3D-форма вещи (tech_card_cloth_form): кэш, посчитанный в браузере по выкройкам карточки.
+	// Читать — право чтения карточки; сохранять — то же право, что у швов.
+	"GetTechCardClothForm":  rd(SectionTechCards),
+	"SaveTechCardClothForm": wr(SectionTechCards),
 	// Журнал решений по догадкам швов (tech_card_seam_decision): пишется тем же жестом, что и шов,
 	// поэтому то же право. Только дописывание; читать — через db.sh.
 	"AddTechCardSeamDecisions": wr(SectionTechCards),
@@ -753,7 +767,13 @@ var methodRequirements = map[string]Requirement{
 	"DeleteTask":          wr(SectionTasks),
 	"AddTaskComment":      wr(SectionTasks),
 	"ListTaskComments":    rd(SectionTasks),
-	"ListTasks":           rd(SectionTasks),
+	// Description history (0504): read under the same guard as the task's comments.
+	"ListTaskDescriptionVersions": rd(SectionTasks),
+	"GetTaskDescriptionVersion":   rd(SectionTasks),
+	// @-mentions (0505): the caller's own list and own read state, so reading is enough for both.
+	"ListMyMentions": rd(SectionTasks),
+	"ReadMyMentions": rd(SectionTasks),
+	"ListTasks":      rd(SectionTasks),
 	// Custom boards (0420): the rail is read with the board, edited under the same write right.
 	"ListTaskBoards":    rd(SectionTasks),
 	"AddTaskBoard":      wr(SectionTasks),
@@ -859,6 +879,7 @@ var methodRequirements = map[string]Requirement{
 	// поверх этого стоит ВТОРОЙ гейт в хендлере («свою реплику — автор, супер — любую»), потому что
 	// карта прав знает секцию, но не знает, чья это реплика.
 	"SetTaskParent":     wr(SectionTasks),
+	"SetTaskFolders":    wr(SectionTasks),
 	"AddTaskLink":       wr(SectionTasks),
 	"DeleteTaskLink":    wr(SectionTasks),
 	"DeleteTaskComment": wr(SectionTasks),
@@ -1094,6 +1115,11 @@ var allowlist = map[string]entity.AccessLevel{
 	// nothing; what it can do is spend the AI key, so it is WRITE class (a suspended team cannot) and
 	// the feature gate asks for `ai`. The per-admin hourly window in the handler bounds the spend.
 	"TranslateFields": entity.AccessWrite,
+	// TranscribeVoice (lekalo L) — the mic of the task description and of library notes: two
+	// sections (tasks, files), one section per method, so like TranslateFields it is allowlisted as
+	// WRITE class. It stores nothing; what it spends is the AI key — feature gate `ai`, a per-admin
+	// hourly window and a concurrency cap in the handler.
+	"TranscribeVoice": entity.AccessWrite,
 	// ListTeamMembers (teams W) — the workspace screen's people block: every member of a team opens
 	// it and sees the team's people, their roles and section rights (W spec Q3, default (a): members
 	// see each other's sections). Moved here from rd(SectionAccounts), which a team member is never

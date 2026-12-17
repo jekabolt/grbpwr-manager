@@ -1676,6 +1676,7 @@ func ConvertEntityTechCardToPb(tc *entity.TechCard, fx CostingFx) *pb_common.Tec
 		// never on TechCardInsert, so outside every section digest.
 		Seams:      TechCardSeamsToPb(tc.Seams),
 		PieceFolds: TechCardPieceFoldsToPb(tc.PieceFolds),
+		PieceCloth: TechCardPieceClothToPb(tc.PieceCloth),
 		// Strips and their norms. The norm sits here too, because the recipe rows that carry it exist
 		// only under a colourway, and a card with no colourways still shows it on the BOM line.
 		CutStrips: TechCardCutStripsToPb(tc.CutStrips, tc.SizeIds),

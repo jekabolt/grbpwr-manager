@@ -744,6 +744,14 @@ func upsertTechCardPieces(ctx context.Context, db dependency.DB, tcID int, piece
 				droppedFolds[entity.NormalizeTechCardSeamKey(r.FoldKey)] = true
 			}
 		}
+		// Piece-cloth rows use the same line_key identity and no piece FK as folds. A deleted piece
+		// cannot keep an override that would attach to a later piece reusing its key.
+		if err := storeutil.ExecNamed(ctx, db, `
+			DELETE FROM tech_card_piece_cloth
+			WHERE tech_card_id = :card AND piece_line_key IN (:keys)`,
+			map[string]any{"card": tcID, "keys": doomedKeys}); err != nil {
+			return fmt.Errorf("drop cloth overrides of deleted cut-pieces: %w", err)
+		}
 	}
 
 	// Delete pieces that vanished from the payload.
