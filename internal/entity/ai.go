@@ -111,7 +111,6 @@ func AIProviderServes(key, capability string) bool {
 const (
 	AIPurposeTechCardEnhance  = "chat.techcard_enhance"
 	AIPurposeTechCardAnalysis = "chat.techcard_analysis"
-	AIPurposeNoteMarkdown     = "chat.note_markdown"
 	// AIPurposeVoiceMarkdown — voice input (the mic in a task description or a note, 0506): one
 	// audio+JSON call returning the raw transcript and the same words as markdown.
 	AIPurposeVoiceMarkdown  = "chat.voice_markdown"
@@ -120,7 +119,15 @@ const (
 	// TRANSLATE_CONTEXT_TECHPACK; teams-guard lane 3, migration 0496 seeds its route from the email
 	// translation's): its spend is booked as tech-pack translation, never as email translation.
 	AIPurposeTechPackTranslate = "chat.techpack_translate"
-	AIPurposeDesignDraftIdea   = "chat.design_draft_idea"
+	// AIPurposeShopTranslate — the auto-translate of shop copy (TranslateFields without a context:
+	// product, collection, page fields; lekalo M, 0507 seeds its route from the email translation's).
+	// Before it, shop copy borrowed chat.email_translate and its route.
+	AIPurposeShopTranslate = "chat.shop_translate"
+	// AIPurposeFittingEdits — a fitting note turned into change-request drafts (DraftFittingEdits;
+	// lekalo M, 0507 seeds its route from the tech card ✦'s). Before it, it borrowed
+	// chat.techcard_enhance and its route.
+	AIPurposeFittingEdits    = "chat.fitting_edits"
+	AIPurposeDesignDraftIdea = "chat.design_draft_idea"
 	// AIPurposeDesignQuiz — the moodboard quiz (0389): one vision+JSON call asking the designer about
 	// what is still unclear on the garment.
 	AIPurposeDesignQuiz = "chat.design_quiz"
@@ -165,7 +172,7 @@ const (
 func AIPurposes() []string {
 	return []string{
 		AIPurposeTechCardEnhance, AIPurposeTechCardAnalysis,
-		AIPurposeNoteMarkdown, AIPurposeVoiceMarkdown, AIPurposeEmailTranslate, AIPurposeTechPackTranslate, AIPurposeDesignDraftIdea, AIPurposeDesignQuiz, AIPurposeDesignParts, AIPurposeCalloutSuggest, AIPurposeDesignJoins, AIPurposePatternPieces, AIPurposePatternPages, AIPurposeAssemblySkeleton, AIPurposeTechCardSeams,
+		AIPurposeVoiceMarkdown, AIPurposeEmailTranslate, AIPurposeShopTranslate, AIPurposeTechPackTranslate, AIPurposeFittingEdits, AIPurposeDesignDraftIdea, AIPurposeDesignQuiz, AIPurposeDesignParts, AIPurposeCalloutSuggest, AIPurposeDesignJoins, AIPurposePatternPieces, AIPurposePatternPages, AIPurposeAssemblySkeleton, AIPurposeTechCardSeams,
 		AIPurposeBoardLabel, AIPurposeBoardRead,
 		AIPurposePlaygroundIdeas, AIPurposeImageGenerate, AIPurposeImageCutout, AIPurposeImageExtend, AIPurposeImageInpaint,
 		AIPurposeThreed, AIPurposeVideoGenerate,
@@ -181,7 +188,7 @@ func IsAIPurpose(v string) bool {
 func AIPurposeCapability(p string) string {
 	switch p {
 	case AIPurposeTechCardEnhance, AIPurposeTechCardAnalysis,
-		AIPurposeNoteMarkdown, AIPurposeVoiceMarkdown, AIPurposeEmailTranslate, AIPurposeTechPackTranslate, AIPurposeDesignDraftIdea, AIPurposeDesignQuiz, AIPurposeDesignParts, AIPurposeCalloutSuggest, AIPurposeDesignJoins, AIPurposePatternPieces, AIPurposePatternPages, AIPurposeAssemblySkeleton, AIPurposeTechCardSeams,
+		AIPurposeVoiceMarkdown, AIPurposeEmailTranslate, AIPurposeShopTranslate, AIPurposeTechPackTranslate, AIPurposeFittingEdits, AIPurposeDesignDraftIdea, AIPurposeDesignQuiz, AIPurposeDesignParts, AIPurposeCalloutSuggest, AIPurposeDesignJoins, AIPurposePatternPieces, AIPurposePatternPages, AIPurposeAssemblySkeleton, AIPurposeTechCardSeams,
 		AIPurposeBoardLabel, AIPurposeBoardRead,
 		AIPurposePlaygroundIdeas:
 		return AICapabilityChat

@@ -23,7 +23,7 @@ func LaneOf(fullMethod string) Lane {
 		"EnhanceText", "GenerateDesignJoins", "GenerateDesignQuiz", "SuggestAssemblySkeleton",
 		"SuggestCallouts", "SuggestDesignParts", "SuggestDesignPartsCard", "SuggestPatternPieces",
 		"SuggestPrompts", "SuggestTechCardSeamHints", "TranslateFields", "AutoTranslateEmailCampaign",
-		"FormatLibraryNoteMarkdown", "TranscribeVoice":
+		"TranscribeVoice":
 		return AI
 	}
 	return Light

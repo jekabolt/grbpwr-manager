@@ -210,6 +210,34 @@ func (s *Server) SaveLibraryNoteContent(ctx context.Context, req *pb_admin.SaveL
 	return dto.ConvertEntityLibraryNoteSaveResultToPb(res, ""), nil
 }
 
+// ListNoteContentSaves returns who saved the note's text and when (0509), newest first. The note page
+// asks with since = the start of its unsaved draft and names everyone in the answer; no since lists
+// all. The row is read first through noteRow, so a file that is gone, invisible or not a note answers
+// exactly as the note's other reads do.
+func (s *Server) ListNoteContentSaves(ctx context.Context, req *pb_admin.ListNoteContentSavesRequest) (*pb_admin.ListNoteContentSavesResponse, error) {
+	if req.GetFileId() <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "file id is required")
+	}
+	var since time.Time
+	if req.GetSince() != nil {
+		if err := req.GetSince().CheckValid(); err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "since: %v", err)
+		}
+		since = req.GetSince().AsTime()
+	}
+	note, err := s.noteRow(ctx, int(req.GetFileId()))
+	if err != nil {
+		return nil, err
+	}
+	saves, err := s.repo.Files().ListNoteContentSaves(ctx, note.FileId, since)
+	if err != nil {
+		slog.Default().ErrorContext(ctx, "can't list note content saves",
+			slog.Int("id", note.FileId), slog.String("err", err.Error()))
+		return nil, status.Error(codes.Internal, "can't list the note saves")
+	}
+	return &pb_admin.ListNoteContentSavesResponse{Saves: dto.ConvertEntityNoteContentSavesToPb(saves)}, nil
+}
+
 // noteRow reads the note's row and refuses anything that is not a note. Общий для чтения и записи,
 // потому что «файла нет / файл не виден / файл не заметка» обязаны отвечать одинаково с обеих
 // сторон: разные ответы на одном и том же файле — это и есть способ выяснить, что он существует.

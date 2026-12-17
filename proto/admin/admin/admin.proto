@@ -1908,31 +1908,17 @@ service AdminService {
     };
   }
 
-  // FormatLibraryNoteMarkdown turns the plain text the editor is holding into
-  // tidy markdown. It is a SUGGESTION and persists NOTHING: the answer replaces
-  // the editor's buffer only if the person accepts it, and the write still goes
-  // through SaveLibraryNoteContent with its CAS — so the assistant cannot
-  // overwrite a colleague's text even by racing it.
-  //
-  // The request carries the TEXT and NO file_id, and that is load-bearing: with
-  // no file id there is nothing for the visibility predicate to check, which is
-  // precisely why this RPC is legitimately absent from the list of points where
-  // the predicate stands. Adding file_id «for the logs» would create an RPC that
-  // takes a file id past the predicate.
-  //
-  // Classified as a WRITE (files:write) although it stores nothing — the rule
-  // EnhanceText and AnalyzeTechCardConstruction follow too: AI-assisted
-  // authoring is authoring.
-  rpc FormatLibraryNoteMarkdown(FormatLibraryNoteMarkdownRequest) returns (FormatLibraryNoteMarkdownResponse) {
-    option (google.api.http) = {
-      post: "/api/admin/files/note/format"
-      body: "*"
-    };
+  // ListNoteContentSaves returns who saved a note's text and when, newest first: one entry per
+  // successful save (creating a note with text included, a conflict never). The note page names
+  // everyone who saved after an unsaved browser draft was started, so it asks with `since` = the
+  // draft's start; no `since` lists all. At most 200 entries. rd(files).
+  rpc ListNoteContentSaves(ListNoteContentSavesRequest) returns (ListNoteContentSavesResponse) {
+    option (google.api.http) = {get: "/api/admin/files/{file_id}/note/saves"};
   }
 
   // TranscribeVoice turns one dictated recording (the mic in a task description or
   // a note) into text: the raw transcript plus the same words as tidy markdown.
-  // Like FormatLibraryNoteMarkdown it is a SUGGESTION and persists NOTHING — the
+  // It is a SUGGESTION and persists NOTHING — the
   // audio lives in this request's memory only (never stored, never logged), the
   // client inserts the markdown at the cursor and the write is the editor's own.
   // Capped: WAV only, ≤ 5 minutes, ≤ 10 MB. No key → FailedPrecondition.
@@ -1946,7 +1932,7 @@ service AdminService {
   // EnhanceText rewrites ONE free-text field of a tech card — improve (fix errors,
   // clearer), expand (more detail), shorten, or prompt (the text as an
   // image-generation prompt, O-50) — for the small `ai ✦` button in the corner
-  // of the field (T15). Like FormatLibraryNoteMarkdown it is a SUGGESTION
+  // of the field (T15). It is a SUGGESTION
   // and persists NOTHING: the answer goes back as a string, the client puts it in
   // the field with a short-lived undo, and the save is the field's ordinary write.
   //
@@ -2346,7 +2332,7 @@ service AdminService {
   // AN AI FAILURE IS NOT AN RPC FAILURE. Every way this can go wrong — no key, a retired model
   // slug, a timeout, output that is not usable — arrives as `ai_status` with HTTP 200 and an empty
   // findings list. That is the deliberate INVERSE of the AI RPCs that are nothing but the model
-  // (EnhanceText, FormatLibraryNoteMarkdown), which answer FailedPrecondition without a key because
+  // (EnhanceText), which answer FailedPrecondition without a key because
   // without the model they have nothing at all to return. Here the deterministic half of the review
   // is already rendered, so a status the panel can name beats an error that blanks the tab.
   //
@@ -8518,19 +8504,22 @@ message SaveLibraryNoteContentResponse {
   google.protobuf.Timestamp last_edited_at = 5;
 }
 
-message FormatLibraryNoteMarkdownRequest {
-  // content is EXACTLY what goes to the model: the whole buffer or the selection,
-  // decided by the client. Nothing else — not the file name, not the topics, not
-  // the owners, not the discussion — so the leak perimeter is readable from one
-  // function. Capped at 12 000 runes; longer gets InvalidArgument and the client
-  // offers to send a selection instead.
-  string content = 1;
+message ListNoteContentSavesRequest {
+  int32 file_id = 1; // file id (path param)
+  // since: only saves strictly after it; unset lists all.
+  google.protobuf.Timestamp since = 2;
 }
 
-message FormatLibraryNoteMarkdownResponse {
-  // The suggestion. It is not stored anywhere: accepting it replaces the editor's
-  // BUFFER, and the write is a normal SaveLibraryNoteContent with its CAS.
-  string content = 1;
+message ListNoteContentSavesResponse {
+  repeated NoteContentSave saves = 1; // newest first
+}
+
+// NoteContentSave is one successful save of a note's text.
+message NoteContentSave {
+  int64 id = 1;
+  string author = 2; // AdminAccount.username as of saving; "" when unknown
+  string sha256 = 3; // sha256 of the text this save wrote
+  google.protobuf.Timestamp saved_at = 4;
 }
 
 message TranscribeVoiceRequest {
@@ -16396,10 +16385,10 @@ message AiProviderInfo {
 
 // AiPurposeInfo is one purpose — what a call is FOR — with its route.
 message AiPurposeInfo {
-  string key = 1; // ai_route.purpose: chat.note_markdown, image.generate, threed, …
+  string key = 1; // ai_route.purpose: chat.voice_markdown, image.generate, threed, …
   string label = 2;
   string hint = 3; // one short line under the label: where in the admin this purpose runs
-  string group = 4; // chat | images | 3d — the panel's heading
+  string group = 4; // tasks | shop | fitting | techcard | design | images | 3d — the panel's heading
   string capability = 5; // what its candidates must serve (see AiModelInfo.kind)
   AiRouteCandidate primary = 6;
   AiRouteCandidate fallback = 7; // absent = no fallback

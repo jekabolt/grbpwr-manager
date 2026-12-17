@@ -19,13 +19,13 @@ func teamTwo() context.Context {
 }
 
 // TestTechPackTranslationSpendsUnderItsOwnPurpose — item 4: a tech pack's press books its row as
-// chat.techpack_translate (tech-pack translation), a shop press as chat.email_translate.
+// chat.techpack_translate (tech-pack translation), a shop press as chat.shop_translate.
 // MUTATION (measured): translateFieldsPurposeOf always answering the email purpose → red.
 func TestTechPackTranslationSpendsUnderItsOwnPurpose(t *testing.T) {
 	answer := `{"translations":{"fr":{"name":"x","description":"y"},"de":{"name":"x","description":"y"}}}`
 	for want, c := range map[string]pb_admin.TranslateContext{
 		entity.AIPurposeTechPackTranslate: pb_admin.TranslateContext_TRANSLATE_CONTEXT_TECHPACK,
-		entity.AIPurposeEmailTranslate:    pb_admin.TranslateContext_TRANSLATE_CONTEXT_UNKNOWN,
+		entity.AIPurposeShopTranslate:      pb_admin.TranslateContext_TRANSLATE_CONTEXT_UNKNOWN,
 	} {
 		client, calls := newTranslateOpenRouter(t, answer)
 		ai, store := newLedgeredRouter(t, client)

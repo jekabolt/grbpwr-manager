@@ -33,7 +33,7 @@ const (
 	// higher rate must stay inside the same byte budget (the client downsamples to 16 kHz).
 	maxVoiceBytes = 10 << 20
 	// maxConcurrentVoice: every call parks a goroutine (and up to 10 MB of audio) on a paid third
-	// party for up to a minute; refused at once past this, like noteFormatSem.
+	// party for up to a minute; refused at once past this, like enhanceSem.
 	maxConcurrentVoice = 4
 	// voiceMaxTokens: 5 minutes of speech is ~1 000 words, said twice (raw + markdown).
 	voiceMaxTokens = 8000
@@ -60,7 +60,7 @@ If nothing intelligible was said, return {"raw": "", "markdown": ""}.`
 // not logged (lengths and duration only), not booked in the usage ledger beyond tokens and cost, and
 // not part of any error the caller or the log sees.
 //
-// Degradation mirrors FormatLibraryNoteMarkdown: no key → FailedPrecondition (the client shows
+// Degradation mirrors EnhanceText: no key → FailedPrecondition (the client shows
 // «voice not connected»); a bad, empty, too short or too long recording → InvalidArgument before
 // any call; too many in flight or over the per-admin hourly window → ResourceExhausted; a retired
 // slug → FailedPrecondition; transport failure → Unavailable; an unreadable answer → Internal.
@@ -232,4 +232,39 @@ func parseVoiceWAV(b []byte) (voiceWAVInfo, error) {
 		return voiceWAVInfo{}, fmt.Errorf("recording is longer than %d minutes", maxVoiceSeconds/60)
 	}
 	return voiceWAVInfo{duration: d}, nil
+}
+
+// stripWrappingCodeFence undoes the one model habit that would visibly break the result: wrapping
+// the WHOLE answer in a fence, which turns the whole formatted text into one code block. It only
+// unwraps when the fence really is the wrapper — an explicit ```markdown / ```md fence, or a bare
+// fence that is the only pair in the answer and sits on the first and last lines. Anything else
+// (an answer that merely starts with a code block, a fence with another language tag) is returned
+// untouched, because a wrongly-stripped fence would corrupt real content.
+func stripWrappingCodeFence(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if !strings.HasPrefix(trimmed, "```") {
+		return s
+	}
+	lines := strings.Split(trimmed, "\n")
+	if len(lines) < 2 || strings.TrimSpace(lines[len(lines)-1]) != "```" {
+		return s
+	}
+	switch strings.ToLower(strings.TrimSpace(strings.TrimPrefix(lines[0], "```"))) {
+	case "markdown", "md":
+		// An unambiguous wrapper: nobody asks for a markdown document that IS a markdown code
+		// block, so inner fences are fine and only the outer pair goes.
+	case "":
+		fences := 0
+		for _, l := range lines {
+			if strings.HasPrefix(strings.TrimSpace(l), "```") {
+				fences++
+			}
+		}
+		if fences != 2 {
+			return s
+		}
+	default:
+		return s
+	}
+	return strings.Join(lines[1:len(lines)-1], "\n")
 }

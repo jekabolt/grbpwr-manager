@@ -144,7 +144,7 @@ func TestG9AIMoneyStaysInTheSpendingTeam(t *testing.T) {
 	utc := func() string { return "UTC" }
 	led := aiprov.NewLedger(st.AI(), utc)
 	h := led.Begin(ctx2, entity.AICallStart{ProviderKey: entity.AIProviderOpenRouter, Model: "m",
-		Purpose: entity.AIPurposeNoteMarkdown, Actor: entity.AIActorSystem})
+		Purpose: entity.AIPurposeDesignQuiz, Actor: entity.AIActorSystem})
 	require.NotNil(t, h)
 	require.NotZero(t, h.ID, "the row was opened")
 	led.Finish(ctx2, h, entity.AICallEnd{Status: entity.AICallOK, CostSource: entity.AICostProvider,
@@ -236,18 +236,18 @@ func TestG9AIMoneyStaysInTheSpendingTeam(t *testing.T) {
 	led.SetSpendCap(aicap.New(cp, decimal.NewFromInt(20), true).For)
 	rows2 := count(t, h2, `SELECT COUNT(*) FROM ai_usage_event`)
 	_, err = led.Open(ctx2, entity.AICallStart{ProviderKey: entity.AIProviderOpenRouter, Model: "m",
-		Purpose: entity.AIPurposeNoteMarkdown, Actor: entity.AIActorSystem})
+		Purpose: entity.AIPurposeDesignQuiz, Actor: entity.AIActorSystem})
 	require.ErrorIs(t, err, aiprov.ErrSpendCapReached)
 	require.Equal(t, rows2, count(t, h2, `SELECT COUNT(*) FROM ai_usage_event`), "a refused call opens no row")
 	h1c, err := led.Open(ctx1, entity.AICallStart{ProviderKey: entity.AIProviderOpenRouter, Model: "m",
-		Purpose: entity.AIPurposeNoteMarkdown, Actor: entity.AIActorSystem})
+		Purpose: entity.AIPurposeDesignQuiz, Actor: entity.AIActorSystem})
 	require.NoError(t, err, "team #1 (cap 0 in 0021) is not capped")
 	require.NotNil(t, h1c)
 
 	require.NoError(t, cp.SetAICap(ctx, 2, decimal.RequireFromString("5")))
 	led.SetSpendCap(aicap.New(cp, decimal.NewFromInt(20), true).For)
 	h2c, err := led.Open(ctx2, entity.AICallStart{ProviderKey: entity.AIProviderOpenRouter, Model: "m",
-		Purpose: entity.AIPurposeNoteMarkdown, Actor: entity.AIActorSystem})
+		Purpose: entity.AIPurposeDesignQuiz, Actor: entity.AIActorSystem})
 	require.NoError(t, err, "under a raised cap the call goes")
 	require.NotZero(t, h2c.ID)
 	require.Equal(t, rows2+1, count(t, h2, `SELECT COUNT(*) FROM ai_usage_event`))

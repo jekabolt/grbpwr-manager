@@ -22,7 +22,7 @@ func TestLaneNamesExist(t *testing.T) {
 		}
 	}
 	// The counts of the two lists in lanes.go: all found in the service.
-	if heavy != 17 || ai != 18 {
-		t.Fatalf("lanes.go names a method the AdminService does not have: heavy %d of 17, ai %d of 18", heavy, ai)
+	if heavy != 17 || ai != 17 {
+		t.Fatalf("lanes.go names a method the AdminService does not have: heavy %d of 17, ai %d of 17", heavy, ai)
 	}
 }

@@ -235,7 +235,7 @@ type analysisRunState struct {
 //
 // IT IS A VALUE FIELD OF Server WITH A LAZY MAP, ON PURPOSE. Tests all over this package build a
 // Server as a bare struct literal, and a fence that only exists when New() built it would be absent
-// exactly where nobody is looking. noteFormatSem makes the opposite choice for the opposite reason:
+// exactly where nobody is looking. enhanceSem makes the opposite choice for the opposite reason:
 // a missing semaphore must be loud because it bounds concurrency, while a missing fence must be
 // impossible because it bounds spend.
 type analysisRunGuard struct {

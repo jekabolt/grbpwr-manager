@@ -862,13 +862,13 @@ var methodRequirements = map[string]Requirement{
 	"CreateLibraryNote":      wr(SectionFiles),
 	"GetLibraryNoteContent":  rd(SectionFiles),
 	"SaveLibraryNoteContent": wr(SectionFiles),
+	"ListNoteContentSaves":   rd(SectionFiles),
 	// AI-ФОРМАТИРОВАНИЕ ТЕКСТА ЗАМЕТКИ — files:WRITE, хотя сервер не сохраняет ни байта: то же
 	// правило, что у EnhanceText и AnalyzeTechCardConstruction, где AI-авторинг классифицирован как
 	// запись. Довод не формальный: метод существует, чтобы породить содержимое, которое человек примет
 	// в буфер и сохранит, и читатель библиотеки не должен уметь запустить авторинг. Заодно это
 	// единственный тормоз расхода на модель — платный вызов не должен быть доступен всякому, у кого
 	// есть files:read.
-	"FormatLibraryNoteMarkdown": wr(SectionFiles),
 	// task archive + checklist
 	"ArchiveTask":              wr(SectionTasks),
 	"UnarchiveTask":            wr(SectionTasks),

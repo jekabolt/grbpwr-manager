@@ -19,8 +19,8 @@ import (
 
 // ─── THE CHAT DOOR (B-18) ─────────────────────────────────────────────────────────────────────────
 //
-// Six features call the model through s.ai (router.Router): EnhanceText, AnalyzeTechCardConstruction,
-// FormatLibraryNoteMarkdown, AutoTranslateEmailCampaign, DraftDesignIdea and SuggestPrompts. Each names
+// The chat features call the model through s.ai (router.Router): EnhanceText, AnalyzeTechCardConstruction,
+// AutoTranslateEmailCampaign, DraftDesignIdea, SuggestPrompts, TranscribeVoice and the rest. Each names
 // its PURPOSE (entity.AIPurpose*) and the router picks the provider and the slug from the route the
 // owner set in admin → AI providers, falls back where no money moved, and books a ledger row per call.
 //

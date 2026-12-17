@@ -104,7 +104,6 @@ func TestAIRouterDefaultsKeepSeededOpenRouterEnvSlugs(t *testing.T) {
 
 	ai := newSeededRouter(t, client)
 	for purpose, want := range map[string]string{
-		entity.AIPurposeNoteMarkdown:     "env/chat",
 		entity.AIPurposeEmailTranslate:   "env/chat",
 		entity.AIPurposeDesignDraftIdea:  "env/chat",
 		entity.AIPurposeTechCardEnhance:  "env/analysis",
@@ -134,28 +133,21 @@ func TestEveryChatDoorSaysPausedWhenTheBreakerHoldsTheProvider(t *testing.T) {
 	client := openrouter.New(openrouter.Config{APIKey: "test-key", BaseURL: srv.URL})
 	ai := newSeededRouter(t, client)
 
-	require.True(t, ai.Enabled(entity.AIPurposeNoteMarkdown), "precondition: the seeded route is callable")
+	require.True(t, ai.Enabled(entity.AIPurposeEmailTranslate), "precondition: the seeded route is callable")
 	for range 3 {
-		_, err := ai.Chat(context.Background(), entity.AIPurposeNoteMarkdown, aiprov.ChatRequest{User: "x"})
+		_, err := ai.Chat(context.Background(), entity.AIPurposeEmailTranslate, aiprov.ChatRequest{User: "x"})
 		require.ErrorIs(t, err, aiprov.ErrAllCandidatesFailed)
 	}
-	require.True(t, ai.Paused(entity.AIPurposeNoteMarkdown), "precondition: the breaker holds openrouter")
+	require.True(t, ai.Paused(entity.AIPurposeEmailTranslate), "precondition: the breaker holds openrouter")
 	before := calls.Load()
 
 	enhance := newEnhanceServer(t, client)
 	enhance.ai = ai
-	note := newNoteFormatServer(client)
-	note.ai = ai
 	suggest := newSuggestServer(t, client)
 	suggest.ai = ai
 	doors := map[string]func() error{
 		"EnhanceText": func() error {
 			_, err := enhance.EnhanceText(adminCtx("alice"), noteImprove("a note"))
-			return err
-		},
-		"FormatLibraryNoteMarkdown": func() error {
-			_, err := note.FormatLibraryNoteMarkdown(adminCtx("alice"),
-				&pb_admin.FormatLibraryNoteMarkdownRequest{Content: "a note"})
 			return err
 		},
 		"SuggestPrompts": func() error {
@@ -341,14 +333,6 @@ func TestTheFailureLogsNameTheBaseURL(t *testing.T) {
 		client, _ := newEnhanceFakeOR(t, bad)
 		sink := tcaCaptureLog(t)
 		_, err := newEnhanceServer(t, client).EnhanceText(adminCtx("alice"), noteImprove("a note"))
-		require.Error(t, err)
-		hasBaseURL(t, sink, client.BaseURL())
-	})
-	t.Run("FormatLibraryNoteMarkdown", func(t *testing.T) {
-		client, _ := newFakeOpenRouter(t, bad)
-		sink := tcaCaptureLog(t)
-		_, err := newNoteFormatServer(client).FormatLibraryNoteMarkdown(adminCtx("alice"),
-			&pb_admin.FormatLibraryNoteMarkdownRequest{Content: "a note"})
 		require.Error(t, err)
 		hasBaseURL(t, sink, client.BaseURL())
 	})

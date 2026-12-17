@@ -1471,7 +1471,7 @@ func TestRouteHeadAt_IsTheConfiguredHeadBeforeKeyAndBreaker(t *testing.T) {
 		entity.AIRouteCandidate{Position: 2, ProviderKey: entity.AIProviderOpenAI, Model: "gpt"},   // disabled in the seed
 		entity.AIRouteCandidate{Position: 3, ProviderKey: "", Model: ""},                           // the default: openrouter
 	)
-	setRoute(&cfg, entity.AIPurposeNoteMarkdown, entity.AIRouteCandidate{Position: 1, ProviderKey: "", Model: "x/y"})
+	setRoute(&cfg, entity.AIPurposeDesignQuiz, entity.AIRouteCandidate{Position: 1, ProviderKey: "", Model: "x/y"})
 	r, _, _ := newLoaded(t, testRing(t), cfg, WithClock(clk.now))
 
 	require.Equal(t, []Candidate{{ProviderKey: entity.AIProviderOpenRouter, Position: 3}},
@@ -1482,7 +1482,7 @@ func TestRouteHeadAt_IsTheConfiguredHeadBeforeKeyAndBreaker(t *testing.T) {
 		"the configured head, keyless or not")
 	require.Equal(t, r.Version(), version)
 
-	head, _, ok = r.RouteHeadAt(entity.AIPurposeNoteMarkdown)
+	head, _, ok = r.RouteHeadAt(entity.AIPurposeDesignQuiz)
 	require.True(t, ok)
 	require.Equal(t, Candidate{ProviderKey: entity.AIProviderOpenRouter, Model: "x/y", Position: 1}, head, `"" is the default provider`)
 
@@ -1490,13 +1490,13 @@ func TestRouteHeadAt_IsTheConfiguredHeadBeforeKeyAndBreaker(t *testing.T) {
 	for range 3 {
 		call(t, r, entity.AIProviderOpenRouter, entity.AICapabilityChat, transient)
 	}
-	require.Empty(t, r.Candidates(entity.AIPurposeNoteMarkdown), "precondition: the breaker holds it")
-	head, _, ok = r.RouteHeadAt(entity.AIPurposeNoteMarkdown)
+	require.Empty(t, r.Candidates(entity.AIPurposeDesignQuiz), "precondition: the breaker holds it")
+	head, _, ok = r.RouteHeadAt(entity.AIPurposeDesignQuiz)
 	require.True(t, ok)
 	require.Equal(t, entity.AIProviderOpenRouter, head.ProviderKey, "a held provider is still the head")
 
 	_, _, ok = r.RouteHeadAt("chat.nothing")
 	require.False(t, ok, "an unknown purpose has no head")
-	_, _, ok = New(&fakeStore{}, testRing(t), testEnv).RouteHeadAt(entity.AIPurposeNoteMarkdown)
+	_, _, ok = New(&fakeStore{}, testRing(t), testEnv).RouteHeadAt(entity.AIPurposeDesignQuiz)
 	require.False(t, ok, "no head before the first Reload")
 }

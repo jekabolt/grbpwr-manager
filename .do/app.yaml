@@ -241,7 +241,7 @@ envs:
   type: SECRET
   value: ""
 # AI provider keys (OpenRouter for the admin AI text features — AutoTranslateEmailCampaign,
-# FormatLibraryNoteMarkdown, DraftDesignIdea, EnhanceText, SuggestPrompts, AnalyzeTechCardConstruction;
+# DraftDesignIdea, EnhanceText, SuggestPrompts, AnalyzeTechCardConstruction;
 # fal and runblob for the design band) LIVE IN THE PANEL: admin -> AI providers, sealed under
 # AI_KEYS_MASTER_KEY below. No env variable is a key source any more (B-33). The old variables
 # (OPENROUTER_API_KEY, OPENROUTER_IMAGES_API_KEY, FAL_KEY) are read ONCE at boot, for the import into

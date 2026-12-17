@@ -135,11 +135,12 @@ type Defaults struct {
 	ByProvider            map[string]string
 }
 
-// slug is the default for purpose: Analysis for the two tech-card analysis purposes, Ideas for the
+// slug is the default for purpose: Analysis for the two tech-card analysis purposes and for fitting
+// edits (which ran as chat.techcard_enhance until lekalo M and keeps its default), Ideas for the
 // playground door, Chat for every other chat purpose, "" for anything that is not a chat purpose.
 func (d Defaults) slug(purpose string) string {
 	switch purpose {
-	case entity.AIPurposeTechCardEnhance, entity.AIPurposeTechCardAnalysis:
+	case entity.AIPurposeTechCardEnhance, entity.AIPurposeTechCardAnalysis, entity.AIPurposeFittingEdits:
 		return strings.TrimSpace(d.Analysis)
 	case entity.AIPurposePlaygroundIdeas:
 		return strings.TrimSpace(d.Ideas)

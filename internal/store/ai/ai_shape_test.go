@@ -902,7 +902,7 @@ func TestAIStoreShapeRouteAndItsModelsCommitTogether(t *testing.T) {
 	// chat: "" = the transaction's default chat provider (apibost, not openrouter); the explicit slug is
 	// recorded as named; a model-less candidate and a repeat record nothing.
 	tx := &recDB{onGet: settingsGet}
-	txs, err := run(tx, entity.AIPurposeNoteMarkdown, []entity.AIRouteCandidate{
+	txs, err := run(tx, entity.AIPurposeDesignQuiz, []entity.AIRouteCandidate{
 		{ProviderKey: "", Model: " custom/chat-1 "},
 		{ProviderKey: "openrouter", Model: "x-ai/grok-9"},
 		{ProviderKey: "openrouter"},
@@ -947,7 +947,7 @@ func TestAIStoreShapeRouteAndItsModelsCommitTogether(t *testing.T) {
 		onExec: func(string, []any) (sql.Result, error) { return recResult{rows: 0}, nil },
 		onGet:  func(dest any, _ string, _ []any) error { *(dest.(*int)) = 1; return nil },
 	}
-	if _, err := run(tx, entity.AIPurposeNoteMarkdown, []entity.AIRouteCandidate{{ProviderKey: "openrouter", Model: "x/y"}}); !errors.Is(err, entity.ErrAIVersionConflict) {
+	if _, err := run(tx, entity.AIPurposeDesignQuiz, []entity.AIRouteCandidate{{ProviderKey: "openrouter", Model: "x/y"}}); !errors.Is(err, entity.ErrAIVersionConflict) {
 		t.Fatalf("a stale page returned %v, want ErrAIVersionConflict", err)
 	}
 	if got, want := sequence(t, tx), []string{"bumpConfigVersionChecked", "countAISettings"}; !slices.Equal(got, want) {
@@ -1563,7 +1563,7 @@ func TestAIStoreShapeGetConfigReadsTheVersionFirst(t *testing.T) {
 				*d = []routeRow{
 					{"threed", entity.AIRouteCandidate{Position: 2, ProviderKey: "fal"}},
 					{"threed", entity.AIRouteCandidate{Position: 1}},
-					{"chat.note_markdown", entity.AIRouteCandidate{Position: 1, ProviderKey: "openrouter"}},
+					{"chat.design_quiz", entity.AIRouteCandidate{Position: 1, ProviderKey: "openrouter"}},
 				}
 			}
 			return nil
@@ -1589,7 +1589,7 @@ func TestAIStoreShapeGetConfigReadsTheVersionFirst(t *testing.T) {
 	if want := []string{"openai", "fal", "runblob", "zeta"}; !slices.Equal(keys, want) {
 		t.Fatalf("providers %v, want the vocabulary order %v with unknown keys last", keys, want)
 	}
-	if len(cfg.Routes) != 2 || cfg.Routes[0].Purpose != "chat.note_markdown" || cfg.Routes[1].Purpose != "threed" {
+	if len(cfg.Routes) != 2 || cfg.Routes[0].Purpose != "chat.design_quiz" || cfg.Routes[1].Purpose != "threed" {
 		t.Fatalf("routes %+v, want one per purpose in vocabulary order", cfg.Routes)
 	}
 	if v := cfg.Routes[1].Candidates; len(v) != 2 || v[0].Position != 1 || v[0].ProviderKey != "" || v[1].ProviderKey != "fal" {

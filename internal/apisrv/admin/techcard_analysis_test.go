@@ -718,8 +718,8 @@ func TestAnalyzeTechCardConstructionHappyPath(t *testing.T) {
 // TestAnalyzeTechCardConstructionModelHalfFailures walks every way the model half can fail and pins
 // BOTH halves of the §4 inversion: a 200, and a status that names the fault.
 //
-// The inversion is the point. The AI RPCs that are nothing but the model (EnhanceText,
-// FormatLibraryNoteMarkdown) answer FailedPrecondition without a key because they have nothing at
+// The inversion is the point. The AI RPCs that are nothing but the model (EnhanceText)
+// answer FailedPrecondition without a key because they have nothing at
 // all to return; here the machine section is already drawn, and turning the whole tab red over a
 // retired slug would hide a working report behind a broken one.
 func TestAnalyzeTechCardConstructionModelHalfFailures(t *testing.T) {
