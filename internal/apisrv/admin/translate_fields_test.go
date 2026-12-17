@@ -191,7 +191,7 @@ func TestTranslateFieldsCallsRouterOnTheCallersTeam(t *testing.T) {
 
 	rows := store.Rows()
 	require.Len(t, rows, 1)
-	require.Equal(t, entity.AIPurposeEmailTranslate, rows[0].Start.Purpose)
+	require.Equal(t, entity.AIPurposeShopTranslate, rows[0].Start.Purpose)
 	require.Equal(t, []int64{2}, store.teams, "the ledger row is written on the caller's team ctx")
 }
 

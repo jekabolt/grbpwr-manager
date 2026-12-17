@@ -97,6 +97,8 @@ func TestAIShapePurposesAreThePlansTwelve(t *testing.T) {
 		"chat.assembly_skeleton":  AICapabilityChat, // assembly skeleton second opinion (lane E, 0409)
 		"chat.techcard_seams":     AICapabilityChat, // seam hints (unit-seams line F, 0441)
 		"chat.voice_markdown":     AICapabilityChat, // voice input (lekalo L, 0506)
+		"chat.shop_translate":     AICapabilityChat, // shop copy auto-translate (lekalo M, 0507)
+		"chat.fitting_edits":      AICapabilityChat, // fitting note → change-request drafts (lekalo M, 0507)
 		"chat.board_label":        AICapabilityChat, // moodboard view labels (101)
 		"chat.board_read":         AICapabilityChat, // unclear views + detail reads (101)
 		"chat.playground_ideas":   AICapabilityChat,

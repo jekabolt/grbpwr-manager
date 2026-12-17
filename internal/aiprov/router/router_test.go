@@ -1205,7 +1205,13 @@ func TestAStaticRouterReadsTheDefaults(t *testing.T) {
 	require.NoError(t, err)
 	_, err = r.Chat(context.Background(), entity.AIPurposeNoteMarkdown, chatReq)
 	require.NoError(t, err)
-	require.Equal(t, []string{slugAnalysis, slugChat}, c.models())
+	// lekalo M: fitting edits left chat.techcard_enhance but keep its default slug; shop copy left
+	// chat.email_translate and keeps the chat default.
+	_, err = r.Chat(context.Background(), entity.AIPurposeFittingEdits, chatReq)
+	require.NoError(t, err)
+	_, err = r.Chat(context.Background(), entity.AIPurposeShopTranslate, chatReq)
+	require.NoError(t, err)
+	require.Equal(t, []string{slugAnalysis, slugChat, slugAnalysis, slugChat}, c.models())
 	require.Equal(t, slugIdeas, r.PrimaryModel(entity.AIPurposePlaygroundIdeas))
 
 	off := testDefaults

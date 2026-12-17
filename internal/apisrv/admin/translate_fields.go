@@ -25,12 +25,12 @@ import (
 // TRANSLATE FIELDS (teams lane V2) — the backend twin of the admin client's Vercel /api/translate
 // (api/_openrouter.js): same body, same prompt, same model settings, but through the AI router, so the
 // key is the panel's, the call is a ledger row (ai_usage_event) of the CALLER'S team and the team's
-// AI spend shows it. Purpose chat.email_translate for shop copy (the translation route of every team
-// schema, 0373); a tech pack (TRANSLATE_CONTEXT_TECHPACK) spends under chat.techpack_translate, its own
+// AI spend shows it. Purpose chat.shop_translate for shop copy (lekalo M, 0507: its own route, seeded
+// from the email translation's it borrowed until then); a tech pack (TRANSLATE_CONTEXT_TECHPACK) spends under chat.techpack_translate, its own
 // purpose (teams-guard lane 3, route seeded by 0496 from the email translation's), so its spend is
 // labelled as tech-pack translation and never as email translation.
 const (
-	translateFieldsPurpose         = entity.AIPurposeEmailTranslate
+	translateFieldsPurpose         = entity.AIPurposeShopTranslate
 	translateFieldsTechPackPurpose = entity.AIPurposeTechPackTranslate
 
 	// Bounds of one press. The product/hero/archive editors send a handful of short fields into the

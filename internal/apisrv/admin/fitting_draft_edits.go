@@ -73,7 +73,7 @@ func (s *Server) DraftFittingEdits(ctx context.Context, req *pb_admin.DraftFitti
 		return &pb_admin.DraftFittingEditsResponse{}, nil
 	}
 
-	const purpose = entity.AIPurposeTechCardEnhance
+	const purpose = entity.AIPurposeFittingEdits
 	if !s.ai.Enabled(purpose) {
 		return nil, s.aiOffRefusal(purpose, draftFittingEditsNotConfiguredMsg)
 	}
