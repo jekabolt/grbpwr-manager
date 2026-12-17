@@ -118,7 +118,7 @@ func (s *Store) AddTask(ctx context.Context, t *entity.Task) (int, error) {
 			return err
 		}
 		// The first description version, written by the creator; an empty description writes none.
-		return recordTaskDescriptionVersion(ctx, rep.DB(), id, t.Description, t.CreatedBy)
+		return recordTaskDescriptionVersion(ctx, rep.DB(), id, t.Description, t.CreatedBy, false)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("can't add task: %w", err)
@@ -163,7 +163,7 @@ func (s *Store) UpdateTask(ctx context.Context, id int, t *entity.TaskInsert, ed
 			WHERE id = :id`, params); err != nil {
 			return fmt.Errorf("failed to update task: %w", err)
 		}
-		if err := recordTaskDescriptionVersion(ctx, rep.DB(), id, t.Description, editor); err != nil {
+		if err := recordTaskDescriptionVersion(ctx, rep.DB(), id, t.Description, editor, t.DescriptionRestore); err != nil {
 			return err
 		}
 		if err := storeutil.ExecNamed(ctx, rep.DB(),

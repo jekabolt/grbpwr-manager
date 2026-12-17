@@ -8678,6 +8678,9 @@ message CalloutSuggestion {
 message UpdateTaskRequest {
   int32 id = 1;
   common.TaskInsert task = 2; // content only; board/status/position change via MoveTask, not here
+  // The description is put back from an older version (history → restore): recorded as a version
+  // of its own, marked restored, never merged with the saves around it.
+  bool description_restore = 3;
 }
 
 message UpdateTaskResponse {}
@@ -8823,6 +8826,7 @@ message TaskDescriptionVersion {
   int32 author_id = 5; // live link to the author's account; 0 = the account is gone or unknown
   google.protobuf.Timestamp created_at = 6; // start of the edit session
   google.protobuf.Timestamp updated_at = 7; // last save of the edit session
+  bool restored = 8; // a restore of an older version (UpdateTaskRequest.description_restore)
 }
 
 message ListTaskDescriptionVersionsRequest {

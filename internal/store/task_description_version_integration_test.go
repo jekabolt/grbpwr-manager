@@ -16,7 +16,8 @@ import (
 
 // TestTaskDescriptionVersions — description history (0504): one version per edit session of one
 // author, a new one for another author or after the 10-minute window, none for an unchanged
-// (trimmed) text, an empty text after a non-empty one is a version, and versions go with the task.
+// (trimmed) text, an empty text after a non-empty one is a version, and versions go with the task;
+// a restore is a version of its own that later saves never fold into (0511).
 func TestTaskDescriptionVersions(t *testing.T) {
 	taskRelationsGuard(t)
 
@@ -168,6 +169,40 @@ func TestTaskDescriptionVersions(t *testing.T) {
 			`SELECT COUNT(*) FROM task_description_version WHERE task_id = ?`, id).Scan(&n))
 		require.Zero(t, n)
 		require.Len(t, list(other), 1)
+	})
+
+	t.Run("restore is its own version and takes no later saves", func(t *testing.T) {
+		id := addTask("first", alice)
+		require.NoError(t, s.Tasks().UpdateTask(ctx, id, content("first edited"), alice))
+		require.Len(t, list(id), 1) // same session
+		restore := content("first")
+		restore.DescriptionRestore = true
+		// Inside alice's session a restore is still a new row, marked restored.
+		require.NoError(t, s.Tasks().UpdateTask(ctx, id, restore, alice))
+		vs := list(id)
+		require.Len(t, vs, 2)
+		require.Equal(t, "first", vs[0].Description)
+		require.True(t, vs[0].Restored)
+		require.False(t, vs[1].Restored)
+		require.Equal(t, "first edited", vs[1].Description)
+		// The next save in the same minute does not fold into the restore.
+		require.NoError(t, s.Tasks().UpdateTask(ctx, id, content("first again"), alice))
+		vs = list(id)
+		require.Len(t, vs, 3)
+		require.Equal(t, "first again", vs[0].Description)
+		require.False(t, vs[0].Restored)
+		require.Equal(t, "first", vs[1].Description)
+		// ...but saves after it coalesce as usual.
+		require.NoError(t, s.Tasks().UpdateTask(ctx, id, content("first again, more"), alice))
+		require.Len(t, list(id), 3)
+		// Restoring the text that is already current writes nothing.
+		same := content("first again, more")
+		same.DescriptionRestore = true
+		require.NoError(t, s.Tasks().UpdateTask(ctx, id, same, alice))
+		require.Len(t, list(id), 3)
+		got, err := s.Tasks().GetTaskDescriptionVersion(ctx, id, vs[1].Id)
+		require.NoError(t, err)
+		require.True(t, got.Restored)
 	})
 
 	t.Run("backfill adds one version per described task, a re-run adds nothing", func(t *testing.T) {
