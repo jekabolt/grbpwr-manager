@@ -1908,6 +1908,14 @@ service AdminService {
     };
   }
 
+  // ListNoteContentSaves returns who saved a note's text and when, newest first: one entry per
+  // successful save (creating a note with text included, a conflict never). The note page names
+  // everyone who saved after an unsaved browser draft was started, so it asks with `since` = the
+  // draft's start; no `since` lists all. At most 200 entries. rd(files).
+  rpc ListNoteContentSaves(ListNoteContentSavesRequest) returns (ListNoteContentSavesResponse) {
+    option (google.api.http) = {get: "/api/admin/files/{file_id}/note/saves"};
+  }
+
   // TranscribeVoice turns one dictated recording (the mic in a task description or
   // a note) into text: the raw transcript plus the same words as tidy markdown.
   // It is a SUGGESTION and persists NOTHING — the
@@ -8494,6 +8502,24 @@ message SaveLibraryNoteContentResponse {
   string current_content = 3;
   string last_edited_by = 4;
   google.protobuf.Timestamp last_edited_at = 5;
+}
+
+message ListNoteContentSavesRequest {
+  int32 file_id = 1; // file id (path param)
+  // since: only saves strictly after it; unset lists all.
+  google.protobuf.Timestamp since = 2;
+}
+
+message ListNoteContentSavesResponse {
+  repeated NoteContentSave saves = 1; // newest first
+}
+
+// NoteContentSave is one successful save of a note's text.
+message NoteContentSave {
+  int64 id = 1;
+  string author = 2; // AdminAccount.username as of saving; "" when unknown
+  string sha256 = 3; // sha256 of the text this save wrote
+  google.protobuf.Timestamp saved_at = 4;
 }
 
 message TranscribeVoiceRequest {

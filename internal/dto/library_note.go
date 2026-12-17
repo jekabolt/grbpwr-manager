@@ -7,6 +7,7 @@ import (
 
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	pb_admin "github.com/jekabolt/grbpwr-manager/proto/gen/admin"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // MARKDOWN-ЗАМЕТКА НА ТРАНСПОРТЕ (Ф8).
@@ -215,6 +216,21 @@ func ConvertEntityLibraryNoteSaveResultToPb(res *entity.LibraryNoteSaveResult, c
 	}
 	if res.Conflict {
 		out.CurrentContent = currentContent
+	}
+	return out
+}
+
+// ConvertEntityNoteContentSavesToPb converts the note save log (0509), keeping its order (newest
+// first). An empty log is an empty list, never nil entries.
+func ConvertEntityNoteContentSavesToPb(saves []entity.NoteContentSave) []*pb_admin.NoteContentSave {
+	out := make([]*pb_admin.NoteContentSave, 0, len(saves))
+	for i := range saves {
+		out = append(out, &pb_admin.NoteContentSave{
+			Id:      saves[i].Id,
+			Author:  saves[i].Author,
+			Sha256:  saves[i].Sha256,
+			SavedAt: timestamppb.New(saves[i].SavedAt),
+		})
 	}
 	return out
 }

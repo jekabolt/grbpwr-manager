@@ -1008,6 +1008,10 @@ type (
 		// (PreviousObjectKey) — порядок «строка раньше байтов» тот же, что в DeleteFile: упавшая
 		// заливка не трогает строку вообще, а осиротевший объект стоит дешевле потерянного текста.
 		SaveNoteContent(ctx context.Context, in entity.LibraryNoteSave) (*entity.LibraryNoteSaveResult, error)
+		// ListNoteContentSaves returns who saved a note's text and when (0509), newest first; a zero
+		// since lists all, otherwise saved_at > since; capped at 200. No visibility check here — the
+		// caller reads the note row (GetNote) first.
+		ListNoteContentSaves(ctx context.Context, fileID int, since time.Time) ([]entity.NoteContentSave, error)
 		// SaveFileContent is the same compare-and-set write for a file that is not a note (a sheet
 		// edited inside a task): no excerpt, and the preview is cleared because it would show the old
 		// bytes. The caller uploads first and removes PreviousObjectKey and PreviousPreviewKey after a

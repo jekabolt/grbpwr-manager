@@ -83,6 +83,13 @@ func (s *Store) CreateNote(ctx context.Context, n *entity.LibraryNoteInsert, top
 		if err != nil {
 			return fmt.Errorf("failed to insert library note: %w", err)
 		}
+		// Создать заметку С ТЕКСТОМ — это сохранение (тот же флаг, что ставит content_updated_*),
+		// и журнал сохранений (0509) получает первую строку. Пустая заметка не сохранялась никем.
+		if n.ContentUpdatedAt.Valid {
+			if err := recordNoteContentSave(ctx, rep.DB(), id, n.ContentUpdatedBy, n.Sha256); err != nil {
+				return err
+			}
+		}
 		return linkTopics(ctx, rep.DB(), id, topicIDs, newTopics)
 	})
 	if err != nil {
@@ -184,6 +191,12 @@ func (s *Store) SaveNoteContent(ctx context.Context, in entity.LibraryNoteSave) 
 		// здесь взяться неоткуда. Причина в другом — проверять нечего: строка прочитана этой же
 		// транзакцией под FOR UPDATE и держится монопольно до коммита, поэтому «строки нет»
 		// невозможно по построению, а не маловероятно. Ошибку записи вернул бы ExecNamed.
+
+		// Журнал сохранений (0509) пишется В ЭТОЙ ЖЕ транзакции и только здесь: конфликт выше
+		// вернулся, ничего не записав, и строки журнала у него нет.
+		if err := recordNoteContentSave(ctx, rep.DB(), in.FileId, in.EditedBy, in.Sha256); err != nil {
+			return err
+		}
 
 		// Штампы перечитываются, а не вычисляются в Go: наружу обязано уехать ровно то, что легло в
 		// строку, иначе клиент нарисует в шапке время, которого в базе нет.

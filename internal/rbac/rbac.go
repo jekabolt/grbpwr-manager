@@ -862,6 +862,7 @@ var methodRequirements = map[string]Requirement{
 	"CreateLibraryNote":      wr(SectionFiles),
 	"GetLibraryNoteContent":  rd(SectionFiles),
 	"SaveLibraryNoteContent": wr(SectionFiles),
+	"ListNoteContentSaves":   rd(SectionFiles),
 	// AI-ФОРМАТИРОВАНИЕ ТЕКСТА ЗАМЕТКИ — files:WRITE, хотя сервер не сохраняет ни байта: то же
 	// правило, что у EnhanceText и AnalyzeTechCardConstruction, где AI-авторинг классифицирован как
 	// запись. Довод не формальный: метод существует, чтобы породить содержимое, которое человек примет

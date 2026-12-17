@@ -111,6 +111,16 @@ type LibraryNoteSaveResult struct {
 	UpdatedAt time.Time
 }
 
+// NoteContentSave is one successful save of a note's text (0509): who wrote which version, when.
+// The note page names everyone who saved after an unsaved browser draft was started; the row's
+// content_updated_by keeps only the last of them.
+type NoteContentSave struct {
+	Id      int64     `db:"id"`
+	Author  string    `db:"author"` // username as of saving; "" = unknown
+	Sha256  string    `db:"sha256"` // fingerprint of the text this save wrote
+	SavedAt time.Time `db:"saved_at"`
+}
+
 // LibraryFileContentSave is the compare-and-set write of a file's bytes outside the note editor. The
 // fields mean what they mean on LibraryNoteSave. There is no excerpt: it is derived from a note's
 // text, and this write leaves that column alone.

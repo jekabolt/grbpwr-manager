@@ -11,7 +11,7 @@ import (
 
 var _ = context.Background
 
-// ---- admin (520 rpc) ----
+// ---- admin (521 rpc) ----
 
 func (c *Client) AccrueCorporationTax(ctx context.Context, in *admin.AccrueCorporationTaxRequest) (*admin.AccrueCorporationTaxResponse, error) {
 	out := new(admin.AccrueCorporationTaxResponse)
@@ -2320,6 +2320,14 @@ func (c *Client) ListMyMentions(ctx context.Context, in *admin.ListMyMentionsReq
 func (c *Client) ListMyRecentTechCards(ctx context.Context, in *admin.ListMyRecentTechCardsRequest) (*admin.ListMyRecentTechCardsResponse, error) {
 	out := new(admin.ListMyRecentTechCardsResponse)
 	if err := c.call(ctx, "GET", "/api/admin/me/recent-tech-cards", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) ListNoteContentSaves(ctx context.Context, in *admin.ListNoteContentSavesRequest) (*admin.ListNoteContentSavesResponse, error) {
+	out := new(admin.ListNoteContentSavesResponse)
+	if err := c.call(ctx, "GET", "/api/admin/files/{file_id}/note/saves", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil
