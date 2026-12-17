@@ -1245,6 +1245,11 @@ service AdminService {
     option (google.api.http) = {get: "/api/admin/task/{id}"};
   }
 
+  // GetTaskIdByTicker resolves a task link (/tasks/LEK-67) to the task's id. Unknown = NOT_FOUND.
+  rpc GetTaskIdByTicker(GetTaskIdByTickerRequest) returns (GetTaskIdByTickerResponse) {
+    option (google.api.http) = {get: "/api/admin/task-by-ticker/{ticker}"};
+  }
+
   // GetTaskFileContent returns the BYTES of a file attached to a task, so the task
   // can show it in place. They travel over the RPC because JS cannot read a
   // presigned url: the bucket has no CORS for the panel. Gated on tasks:read, like
@@ -7443,9 +7448,15 @@ message AddTaskResponse {
 
 message GetTaskRequest {
   int32 id = 1;
-  // Ticker ("LEK-67", any case), used when id is 0: the board's current key or a key the board had
-  // before a rename. The response's task.ticker is the current one. Unknown = NOT_FOUND.
-  string ticker = 2;
+}
+
+message GetTaskIdByTickerRequest {
+  // "LEK-67", any case: the board's current key or a key the board had before a rename.
+  string ticker = 1;
+}
+
+message GetTaskIdByTickerResponse {
+  int32 id = 1;
 }
 
 message GetTaskFileContentRequest {
