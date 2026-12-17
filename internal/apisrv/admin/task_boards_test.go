@@ -349,3 +349,28 @@ func TestAddTaskBoardTicker(t *testing.T) {
 		t.Errorf("bad ticker: want InvalidArgument, got %v", err)
 	}
 }
+
+func TestGetTaskIdByTicker(t *testing.T) {
+	repo := mocks.NewMockRepository(t)
+	tasks := mocks.NewMockTasks(t)
+	repo.EXPECT().Tasks().Return(tasks)
+	tasks.EXPECT().GetTaskIdByTicker(mock.Anything, "lek-67").Return(173, nil)
+	resp, err := (&Server{repo: repo}).GetTaskIdByTicker(context.Background(), &pb_admin.GetTaskIdByTickerRequest{Ticker: "lek-67"})
+	if err != nil || resp.Id != 173 {
+		t.Fatalf("want 173, got %v %v", resp, err)
+	}
+
+	repo = mocks.NewMockRepository(t)
+	tasks = mocks.NewMockTasks(t)
+	repo.EXPECT().Tasks().Return(tasks)
+	tasks.EXPECT().GetTaskIdByTicker(mock.Anything, "NOPE-1").Return(0, sql.ErrNoRows)
+	_, err = (&Server{repo: repo}).GetTaskIdByTicker(context.Background(), &pb_admin.GetTaskIdByTickerRequest{Ticker: "NOPE-1"})
+	if status.Code(err) != codes.NotFound {
+		t.Errorf("unknown ticker: want NotFound, got %v", err)
+	}
+
+	_, err = (&Server{repo: mocks.NewMockRepository(t)}).GetTaskIdByTicker(context.Background(), &pb_admin.GetTaskIdByTickerRequest{Ticker: " "})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Errorf("empty ticker: want InvalidArgument, got %v", err)
+	}
+}

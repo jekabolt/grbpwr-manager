@@ -128,6 +128,22 @@ func (s *Server) AddTask(ctx context.Context, req *pb_admin.AddTaskRequest) (*pb
 }
 
 // GetTask returns a task by id.
+// GetTaskIdByTicker resolves a task link (/tasks/LEK-67), old board keys from before a rename too.
+func (s *Server) GetTaskIdByTicker(ctx context.Context, req *pb_admin.GetTaskIdByTickerRequest) (*pb_admin.GetTaskIdByTickerResponse, error) {
+	if strings.TrimSpace(req.Ticker) == "" {
+		return nil, status.Error(codes.InvalidArgument, "ticker is required")
+	}
+	id, err := s.repo.Tasks().GetTaskIdByTicker(ctx, req.Ticker)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, status.Errorf(codes.NotFound, "task not found")
+		}
+		slog.Default().ErrorContext(ctx, "can't get task by ticker", slog.String("err", err.Error()))
+		return nil, status.Errorf(codes.Internal, "can't get task")
+	}
+	return &pb_admin.GetTaskIdByTickerResponse{Id: int32(id)}, nil
+}
+
 func (s *Server) GetTask(ctx context.Context, req *pb_admin.GetTaskRequest) (*pb_admin.GetTaskResponse, error) {
 	if req.Id <= 0 {
 		return nil, status.Error(codes.InvalidArgument, "task id is required")

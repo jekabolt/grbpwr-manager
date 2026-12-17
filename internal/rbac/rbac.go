@@ -760,6 +760,7 @@ var methodRequirements = map[string]Requirement{
 	// tasks (internal team kanban)
 	"AddTask":             wr(SectionTasks),
 	"GetTask":             rd(SectionTasks),
+	"GetTaskIdByTicker":   rd(SectionTasks),
 	"GetTaskFileContent":  rd(SectionTasks),
 	"SaveTaskFileContent": wr(SectionTasks),
 	"UpdateTask":          wr(SectionTasks),
