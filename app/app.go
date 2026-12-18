@@ -74,6 +74,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/storefrontcleanup"
 	"github.com/jekabolt/grbpwr-manager/internal/stripereconcile"
 	"github.com/jekabolt/grbpwr-manager/internal/taskarchive"
+	"github.com/jekabolt/grbpwr-manager/internal/taskremind"
 	"github.com/jekabolt/grbpwr-manager/internal/teamfair"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	"github.com/jekabolt/grbpwr-manager/internal/tenantbind"
@@ -102,6 +103,8 @@ type App struct {
 	sc  *storefrontcleanup.Worker
 	acw *archivecleanup.Worker
 	taw *taskarchive.Worker
+	// trw mails task digests and due reminders (nil without the platform or when off).
+	trw *taskremind.Worker
 	tm  *tiermanagement.Worker
 	maw *marketingaggregate.Worker
 	om  *opexmaterialize.Worker
@@ -417,6 +420,17 @@ func (a *App) Start(ctx context.Context) error {
 				slog.String("err", err.Error()),
 			)
 			return err
+		}
+	}
+
+	if a.platform != nil && a.c.TaskRemind.Enabled {
+		trw, err := taskremind.New(a.c.TaskRemind, a.db.Tasks(), a.platform, a.c.Platform.BaseDomain)
+		if err != nil {
+			slog.Default().ErrorContext(ctx, "task reminders off", slog.String("err", err.Error()))
+		} else {
+			a.trw = trw
+			a.trw.SetTeamLoop(a.workerTeamLoop("taskremind", activeTeams))
+			a.trw.Start(context.WithoutCancel(ctx))
 		}
 	}
 
@@ -1508,6 +1522,9 @@ func (a *App) Stop(ctx context.Context) {
 	if a.taw != nil {
 		_ = a.taw.Stop()
 	}
+	if a.trw != nil {
+		a.trw.Stop()
+	}
 	if a.tm != nil {
 		_ = a.tm.Stop()
 	}
@@ -1673,6 +1690,9 @@ func (a *App) buildHealthRegistry(ga4Client *ga4.Client) *health.Registry {
 	}
 	if a.taw != nil {
 		addWorker(a.taw)
+	}
+	if a.trw != nil {
+		addWorker(a.trw)
 	}
 	if a.tm != nil {
 		addWorker(a.tm)

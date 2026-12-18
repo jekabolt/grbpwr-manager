@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/jmoiron/sqlx"
 )
 
 // Letter is one platform email (verify / invite / reset / restore / account_deleted). The mail
@@ -64,4 +66,53 @@ VALUES (?, ?, ?, 'pending', UTC_TIMESTAMP(3))`, to, l.Template, string(payload))
 		return fmt.Errorf("platformstore: enqueue letter: %w", err)
 	}
 	return nil
+}
+
+// taskLetterTemplate reports the outbox kinds EnqueueTaskLetter writes.
+func taskLetterTemplate(t string) bool { return t == "task_digest" || t == "task_due" }
+
+// EnqueueTaskLetter queues a task letter (digest or due reminder) of one team. payload is the
+// rendered-ready JSON the mail worker reads (platformmail.Payload).
+func (s *Store) EnqueueTaskLetter(ctx context.Context, teamID int64, to, template string, payload []byte) error {
+	to = strings.TrimSpace(to)
+	if to == "" || !strings.Contains(to, "@") || len(to) > 254 {
+		return fmt.Errorf("platformstore: task letter: bad recipient")
+	}
+	if !taskLetterTemplate(template) {
+		return fmt.Errorf("platformstore: task letter: unknown template %q", template)
+	}
+	if teamID <= 0 || !json.Valid(payload) {
+		return fmt.Errorf("platformstore: task letter: bad team or payload")
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO platform_email (to_email, template, payload, status, created_at, team_id)
+VALUES (?, ?, ?, 'pending', UTC_TIMESTAMP(3), ?)`, to, template, string(payload), teamID); err != nil {
+		return fmt.Errorf("platformstore: enqueue task letter: %w", err)
+	}
+	return nil
+}
+
+// MemberEmails maps the handles of a team's active members with a confirmed address to that
+// address. Handles that are not such members are left out.
+func (s *Store) MemberEmails(ctx context.Context, teamID int64, handles []string) (map[string]string, error) {
+	out := map[string]string{}
+	if len(handles) == 0 {
+		return out, nil
+	}
+	q, args, err := sqlx.In(`SELECT u.handle, u.email FROM team_member m JOIN platform_user u ON u.id = m.user_id
+WHERE m.team_id = ? AND m.status = 'active' AND u.status = 'active' AND u.email IS NOT NULL
+  AND u.email_verified_at IS NOT NULL AND u.handle IN (?)`, teamID, handles)
+	if err != nil {
+		return nil, fmt.Errorf("platformstore: member emails: %w", err)
+	}
+	var rows []struct {
+		Handle string `db:"handle"`
+		Email  string `db:"email"`
+	}
+	if err := s.db.SelectContext(ctx, &rows, s.db.Rebind(q), args...); err != nil {
+		return nil, fmt.Errorf("platformstore: member emails: %w", err)
+	}
+	for _, r := range rows {
+		out[r.Handle] = r.Email
+	}
+	return out, nil
 }

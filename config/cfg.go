@@ -44,6 +44,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/storefrontcleanup"
 	"github.com/jekabolt/grbpwr-manager/internal/stripereconcile"
 	"github.com/jekabolt/grbpwr-manager/internal/taskarchive"
+	"github.com/jekabolt/grbpwr-manager/internal/taskremind"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	"github.com/jekabolt/grbpwr-manager/internal/tiermanagement"
 	"github.com/jekabolt/grbpwr-manager/log"
@@ -93,20 +94,22 @@ const defaultTrustProxyHops = 1
 
 // Config represents the global configuration for the service.
 type Config struct {
-	DB                 store.Config              `mapstructure:"mysql"`
-	Logger             log.Config                `mapstructure:"logger"`
-	HTTP               httpapi.Config            `mapstructure:"http"`
-	Auth               auth.Config               `mapstructure:"auth"`
-	StorefrontAuth     storefront.Config         `mapstructure:"storefront_auth"`
-	Bucket             bucket.Config             `mapstructure:"bucket"`
-	Mailer             mail.Config               `mapstructure:"mailer"`
-	CampaignDispatch   campaigndispatch.Config   `mapstructure:"campaign_dispatch"`
-	OrderCleanup       ordercleanup.Config       `mapstructure:"order_cleanup"`
-	DeliverySync       deliverysync.Config       `mapstructure:"delivery_sync"`
-	AfterShip          aftership.Config          `mapstructure:"aftership"`
-	ShippingLabel      shippinglabel.Config      `mapstructure:"shipping_label"`
-	StorefrontCleanup  storefrontcleanup.Config  `mapstructure:"storefront_cleanup"`
-	TaskAutoArchive    taskarchive.Config        `mapstructure:"task_auto_archive"`
+	DB                store.Config             `mapstructure:"mysql"`
+	Logger            log.Config               `mapstructure:"logger"`
+	HTTP              httpapi.Config           `mapstructure:"http"`
+	Auth              auth.Config              `mapstructure:"auth"`
+	StorefrontAuth    storefront.Config        `mapstructure:"storefront_auth"`
+	Bucket            bucket.Config            `mapstructure:"bucket"`
+	Mailer            mail.Config              `mapstructure:"mailer"`
+	CampaignDispatch  campaigndispatch.Config  `mapstructure:"campaign_dispatch"`
+	OrderCleanup      ordercleanup.Config      `mapstructure:"order_cleanup"`
+	DeliverySync      deliverysync.Config      `mapstructure:"delivery_sync"`
+	AfterShip         aftership.Config         `mapstructure:"aftership"`
+	ShippingLabel     shippinglabel.Config     `mapstructure:"shipping_label"`
+	StorefrontCleanup storefrontcleanup.Config `mapstructure:"storefront_cleanup"`
+	TaskAutoArchive   taskarchive.Config       `mapstructure:"task_auto_archive"`
+	// TaskRemind: task digest and due-tomorrow letters through the platform outbox (off by default).
+	TaskRemind         taskremind.Config         `mapstructure:"task_remind"`
 	TierManagement     tiermanagement.Config     `mapstructure:"tier_management"`
 	MarketingAggregate marketingaggregate.Config `mapstructure:"marketing_aggregate"`
 	OpexMaterialize    opexmaterialize.Config    `mapstructure:"opex_materialize"`
@@ -353,6 +356,9 @@ func loadConfig(cfgFile string, validate func(*Config) error) (*Config, error) {
 	// These integrations predate explicit kill switches and therefore default on.
 	// Environment templates can disable them without changing existing/prod behavior.
 	viper.SetDefault("delivery_sync.enabled", true)
+	viper.SetDefault("task_remind.digest_hour", 8)
+	viper.SetDefault("task_remind.due_hour", 15)
+	viper.SetDefault("task_remind.timezone", "Europe/Warsaw")
 	viper.SetDefault("stripe_reconcile.enabled", true)
 	viper.SetDefault("stripe_payment.enabled", true)
 	viper.SetDefault("stripe_payment_test.enabled", true)
@@ -764,6 +770,10 @@ func bindEnvVars() {
 
 	// Task auto-archive (cards that have remained in DONE past the retention window)
 	viper.BindEnv("task_auto_archive.retention_period", "TASK_AUTO_ARCHIVE_RETENTION_PERIOD")
+	viper.BindEnv("task_remind.enabled", "TASK_REMIND_ENABLED")
+	viper.BindEnv("task_remind.digest_hour", "TASK_REMIND_DIGEST_HOUR")
+	viper.BindEnv("task_remind.due_hour", "TASK_REMIND_DUE_HOUR")
+	viper.BindEnv("task_remind.timezone", "TASK_REMIND_TIMEZONE")
 
 	// Marketing account aggregate (email segmentation behavioral fields)
 	viper.BindEnv("marketing_aggregate.worker_interval", "MARKETING_AGGREGATE_WORKER_INTERVAL")

@@ -197,6 +197,23 @@ type Payload struct {
 	// when it was deleted (only the restore letter a sign-up with the account's email asked for).
 	Until   *time.Time `json:"until"`
 	Deleted *time.Time `json:"deleted"`
+	// Groups are the task letters' blocks (task_digest, task_due): overdue / today / tomorrow / inbox.
+	Groups []TaskGroup `json:"groups,omitempty"`
+}
+
+// TaskGroup is one block of a task letter: a name, a count line and its rows, ready to print.
+type TaskGroup struct {
+	Name  string     `json:"name"`
+	Count string     `json:"count"`
+	Red   bool       `json:"red,omitempty"`
+	Rows  []TaskLine `json:"rows"`
+}
+
+// TaskLine is one row of a task letter: the task's ticker, its title and a short right-hand note.
+type TaskLine struct {
+	Ticker string `json:"ticker"`
+	Title  string `json:"title"`
+	Note   string `json:"note,omitempty"`
 }
 
 // Tick handles up to one batch of due pending rows (FOR UPDATE SKIP LOCKED plus the lease: two
@@ -409,6 +426,10 @@ const (
 	KindOperatorSetup = "operator_setup"
 	// KindOperatorAlert tells every operator an app was set up, reset, or a recovery code was used.
 	KindOperatorAlert = "operator_alert"
+	// KindTaskDigest is a member's morning list: overdue, due today and tomorrow, unread inbox lines.
+	KindTaskDigest = "task_digest"
+	// KindTaskDue reminds the assignees of one task that it is due tomorrow.
+	KindTaskDue = "task_due"
 )
 
 type buttonData struct{ Link, Label string }
@@ -419,6 +440,8 @@ type letterData struct {
 	Until, Deleted string
 	// Event is the operator_alert line ("app set up", "app reset", "recovery code used").
 	Event string
+	// Groups are the task letters' blocks.
+	Groups []TaskGroup
 }
 
 // day renders a date as the letters show it: "dec 19" (UTC).
@@ -432,7 +455,7 @@ func day(t *time.Time) string {
 func parseTemplates() (*templates, error) {
 	t := &templates{html: map[string]*htmltemplate.Template{}, text: map[string]*texttemplate.Template{}}
 	funcs := htmltemplate.FuncMap{"button": func(link, label string) buttonData { return buttonData{link, label} }}
-	for _, k := range []string{KindVerify, KindReset, KindInvite, KindJoinCode, KindJoinRequest, KindJoinApproved, KindTeamRequest, KindTeamApproved, KindRestore, KindAccountDeleted, KindOperatorSetup, KindOperatorAlert} {
+	for _, k := range []string{KindVerify, KindReset, KindInvite, KindJoinCode, KindJoinRequest, KindJoinApproved, KindTeamRequest, KindTeamApproved, KindRestore, KindAccountDeleted, KindOperatorSetup, KindOperatorAlert, KindTaskDigest, KindTaskDue} {
 		h, err := htmltemplate.New("layout").Funcs(funcs).ParseFS(templateFS, "templates/layout.html.gohtml", "templates/"+k+".html.gohtml")
 		if err != nil {
 			return nil, fmt.Errorf("platformmail: parse %s html: %w", k, err)
@@ -529,6 +552,16 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 			return Message{}, errors.New("platformmail: operator alert letter without an event or an email")
 		}
 		d.Subject = "console · " + d.Event
+	case KindTaskDigest, KindTaskDue:
+		if len(p.Groups) == 0 || p.Event == "" {
+			return Message{}, errors.New("platformmail: task letter without tasks or a subject")
+		}
+		d.Groups, d.Event = p.Groups, p.Event
+		if kind == KindTaskDigest {
+			d.Subject = p.TeamName + " · " + p.Event
+		} else {
+			d.Subject = "due tomorrow · " + p.Event
+		}
 	}
 	var hb, tb bytes.Buffer
 	if err := h.ExecuteTemplate(&hb, "layout", d); err != nil {
