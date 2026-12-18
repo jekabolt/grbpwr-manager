@@ -111,6 +111,16 @@ func (s *Store) AddTask(ctx context.Context, t *entity.Task) (int, error) {
 		if err := insertTaskAssignees(ctx, rep.DB(), id, t.Assignees); err != nil {
 			return err
 		}
+		createdOn, err := boardName(ctx, rep.DB(), board.Id)
+		if err != nil {
+			return err
+		}
+		if _, err := insertEvent(ctx, rep.DB(), eventIn{TaskId: id, Kind: entity.TaskEventCreated, Actor: t.CreatedBy, To: createdOn}); err != nil {
+			return err
+		}
+		if err := recordAssigneeChanges(ctx, rep.DB(), id, nil, t.Assignees, t.CreatedBy); err != nil {
+			return err
+		}
 		if err := insertTaskMedia(ctx, rep.DB(), id, t.MediaIds, t.MediaAnnotations); err != nil {
 			return err
 		}
@@ -132,15 +142,17 @@ func (s *Store) AddTask(ctx context.Context, t *entity.Task) (int, error) {
 // with the given id exists.
 func (s *Store) UpdateTask(ctx context.Context, id int, t *entity.TaskInsert, editor string) error {
 	err := s.txFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
-		exists, err := storeutil.QueryCountNamed(ctx, rep.DB(),
-			`SELECT COUNT(*) FROM task WHERE id = :id`, map[string]any{"id": id})
+		before, beforeAssignees, err := readTaskSnapshot(ctx, rep.DB(), id)
 		if err != nil {
-			return fmt.Errorf("failed to check task existence: %w", err)
-		}
-		if exists == 0 {
-			return sql.ErrNoRows
+			if errors.Is(err, sql.ErrNoRows) {
+				return sql.ErrNoRows
+			}
+			return fmt.Errorf("failed to read task before update: %w", err)
 		}
 		if err := ensureProjectTopic(ctx, rep.DB(), t.ProjectTopicId); err != nil {
+			return err
+		}
+		if err := recordContentChanges(ctx, rep.DB(), id, before, beforeAssignees, t, editor); err != nil {
 			return err
 		}
 		params := taskContentParams(t)
@@ -277,6 +289,29 @@ func (s *Store) MoveTask(ctx context.Context, id int, board entity.TaskBoardRef,
 				"taskId": id, "fromStatus": string(cur.Status), "toStatus": string(status), "changedBy": changedBy,
 			}); err != nil {
 				return fmt.Errorf("failed to insert task status history: %w", err)
+			}
+			if err := recordFieldChange(ctx, rep.DB(), eventIn{TaskId: id, Kind: entity.TaskEventStatus, Actor: changedBy,
+				From: string(cur.Status), To: string(status)}); err != nil {
+				return err
+			}
+			if status == entity.TaskStatusDone {
+				if err := recordBlockerDone(ctx, rep.DB(), id, changedBy); err != nil {
+					return err
+				}
+			}
+		}
+		if target.Id != cur.BoardId {
+			fromBoard, err := boardName(ctx, rep.DB(), cur.BoardId)
+			if err != nil {
+				return err
+			}
+			toBoard, err := boardName(ctx, rep.DB(), target.Id)
+			if err != nil {
+				return err
+			}
+			if err := recordFieldChange(ctx, rep.DB(), eventIn{TaskId: id, Kind: entity.TaskEventBoard, Actor: changedBy,
+				From: fromBoard, To: toBoard}); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -1132,7 +1167,9 @@ func (s *Store) AddTaskComment(ctx context.Context, c *entity.TaskCommentInsert,
 		if err != nil {
 			return fmt.Errorf("failed to insert task comment: %w", err)
 		}
-		return nil
+		// The commenter follows the task from now on (followers reads task_comment, written above).
+		return notifyFollowers(ctx, rep.DB(), eventIn{TaskId: c.TaskId, Kind: entity.TaskEventComment, Actor: author,
+			To: c.Body, CommentId: id})
 	})
 	if err != nil {
 		return 0, fmt.Errorf("can't add task comment: %w", err)

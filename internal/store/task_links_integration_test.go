@@ -164,15 +164,15 @@ func TestTaskParentCycleAndCascade(t *testing.T) {
 	taskC := addRelationsTask(ctx, t, s, "C "+suffix, nil)
 
 	// Цепочка A ← B ← C: B под A, C под B.
-	require.NoError(t, s.Tasks().SetTaskParent(ctx, taskB, taskA))
-	require.NoError(t, s.Tasks().SetTaskParent(ctx, taskC, taskB))
+	require.NoError(t, s.Tasks().SetTaskParent(ctx, taskB, taskA, "tester"))
+	require.NoError(t, s.Tasks().SetTaskParent(ctx, taskC, taskB, "tester"))
 
 	// Замкнуть кольцо через ДВА уровня: A под C. Одного «не себе самому» здесь мало — нужен подъём.
-	err = s.Tasks().SetTaskParent(ctx, taskA, taskC)
+	err = s.Tasks().SetTaskParent(ctx, taskA, taskC, "tester")
 	require.ErrorIs(t, err, entity.ErrTaskParentCycle, "предок не может стать потомком")
 
 	// Вырожденный случай — сам себе родитель.
-	err = s.Tasks().SetTaskParent(ctx, taskA, taskA)
+	err = s.Tasks().SetTaskParent(ctx, taskA, taskA, "tester")
 	require.ErrorIs(t, err, entity.ErrTaskParentCycle)
 
 	// Отказ ничего не записал: цепочка цела.
@@ -210,14 +210,14 @@ func TestTaskParentCycleAndCascade(t *testing.T) {
 	require.Equal(t, taskB, kids[0].Id)
 
 	// Снять родителя.
-	require.NoError(t, s.Tasks().SetTaskParent(ctx, taskC, 0))
+	require.NoError(t, s.Tasks().SetTaskParent(ctx, taskC, 0, "tester"))
 	got, err = s.Tasks().GetTaskById(ctx, taskC)
 	require.NoError(t, err)
 	require.False(t, got.ParentTaskId.Valid)
 
 	// УДАЛЕНИЕ РОДИТЕЛЯ НЕ УНОСИТ ДЕТЕЙ. ON DELETE SET NULL, а не CASCADE: удаление одной карточки,
 	// молча уносящее дерево чужой работы, — это история order_item ON DELETE CASCADE из 0001.
-	require.NoError(t, s.Tasks().SetTaskParent(ctx, taskC, taskB))
+	require.NoError(t, s.Tasks().SetTaskParent(ctx, taskC, taskB, "tester"))
 	require.NoError(t, s.Tasks().DeleteTask(ctx, taskB))
 	got, err = s.Tasks().GetTaskById(ctx, taskC)
 	require.NoError(t, err, "ребёнок обязан пережить удаление родителя")
@@ -284,10 +284,10 @@ func TestTaskLinksNormalizationAndCascade(t *testing.T) {
 	require.Equal(t, 0, countLinks(hi, lo, "relates"), "ненормализованная пара невыразима CHECK'ом")
 
 	// Снятие с ЛЮБОГО конца — по тому же нормализованному ключу.
-	require.NoError(t, s.Tasks().DeleteTaskLink(ctx, hi, lo, entity.TaskLinkKindRelates))
+	require.NoError(t, s.Tasks().DeleteTaskLink(ctx, hi, lo, entity.TaskLinkKindRelates, "tester"))
 	require.Equal(t, 0, countLinks(lo, hi, "relates"))
 	// Снять несуществующую — no-op, не ошибка.
-	require.NoError(t, s.Tasks().DeleteTaskLink(ctx, hi, lo, entity.TaskLinkKindRelates))
+	require.NoError(t, s.Tasks().DeleteTaskLink(ctx, hi, lo, entity.TaskLinkKindRelates, "tester"))
 
 	// --- каскад: удалили один конец — связи не осталось ---------------------------------------
 	require.NoError(t, s.Tasks().DeleteTask(ctx, taskB))

@@ -1341,6 +1341,29 @@ service AdminService {
     };
   }
 
+  // ListTaskEvents returns a task's change history newest first: creation, column, board, title,
+  // priority, dates, assignees, parent and links, with who did it. Quick edits of one field by one
+  // person within ten minutes are one line. Comments are not in it. rd(tasks).
+  rpc ListTaskEvents(ListTaskEventsRequest) returns (ListTaskEventsResponse) {
+    option (google.api.http) = {get: "/api/admin/task/{task_id}/events"};
+  }
+
+  // ListMyInbox returns what happened on the caller's tasks, newest first: being assigned,
+  // comments on tasks the caller follows (author, assignee or commenter), a blocker closing, and
+  // @mentions; plus how many are unread. The caller's own actions are not in it. rd(tasks).
+  rpc ListMyInbox(ListMyInboxRequest) returns (ListMyInboxResponse) {
+    option (google.api.http) = {get: "/api/admin/task/inbox/list"};
+  }
+
+  // ReadMyInbox marks inbox lines read: the listed ones, everything about one task, or all. Only
+  // the caller's own lines change. rd(tasks): it changes nothing but the reader's unread state.
+  rpc ReadMyInbox(ReadMyInboxRequest) returns (ReadMyInboxResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/task/inbox/read"
+      body: "*"
+    };
+  }
+
   // ListTasks lists tasks with optional board/status/assignee filters. Declared
   // last (see route-ordering note above) so GET /task/list is not shadowed by
   // GET /task/{id}.
@@ -1478,6 +1501,40 @@ service AdminService {
   // Литеральный сегмент comment отводит маршрут от DELETE /api/admin/task/{id}.
   rpc DeleteTaskComment(DeleteTaskCommentRequest) returns (DeleteTaskCommentResponse) {
     option (google.api.http) = {delete: "/api/admin/task/comment/{id}"};
+  }
+
+  // TASK TEMPLATES
+  // A template is a saved task tree (the task, its subtasks, checklists, assignees, priority, labels,
+  // description; dates as offsets from the day the source was created). It lives in its own table,
+  // never on a board, so lists, search, my work and reminders never meet it.
+
+  // ListTaskTemplates: all templates, by name.
+  rpc ListTaskTemplates(ListTaskTemplatesRequest) returns (ListTaskTemplatesResponse) {
+    option (google.api.http) = {get: "/api/admin/task-templates"};
+  }
+
+  // SaveTaskTemplate: saves the tree under task_id as a template. A name that already exists
+  // (case-insensitively) is replaced: that is how a template is edited.
+  rpc SaveTaskTemplate(SaveTaskTemplateRequest) returns (SaveTaskTemplateResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/task-templates"
+      body: "*"
+    };
+  }
+
+  // DeleteTaskTemplate: deletes a template; tasks made from it stay.
+  rpc DeleteTaskTemplate(DeleteTaskTemplateRequest) returns (DeleteTaskTemplateResponse) {
+    option (google.api.http) = {delete: "/api/admin/task-templates/{id}"};
+  }
+
+  // CreateTaskFromTemplate: copies the template's tree onto a board in one transaction. Every task of
+  // the tree lands in the same column; due and start dates move by whole days so that the template's
+  // day 0 becomes start_day (default: today, UTC). Checklist items start undone.
+  rpc CreateTaskFromTemplate(CreateTaskFromTemplateRequest) returns (CreateTaskFromTemplateResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/task-templates/{template_id}/create"
+      body: "*"
+    };
   }
 
   // FILES LIBRARY
@@ -8883,6 +8940,109 @@ message ReadMyMentionsResponse {
   int32 unread = 1;
 }
 
+enum TaskEventKind {
+  TASK_EVENT_KIND_UNKNOWN = 0;
+  TASK_EVENT_KIND_CREATED = 1;
+  TASK_EVENT_KIND_STATUS = 2;
+  TASK_EVENT_KIND_BOARD = 3;
+  TASK_EVENT_KIND_TITLE = 4;
+  TASK_EVENT_KIND_PRIORITY = 5;
+  TASK_EVENT_KIND_DUE = 6;
+  TASK_EVENT_KIND_START = 7;
+  TASK_EVENT_KIND_ASSIGNEE_ADDED = 8;
+  TASK_EVENT_KIND_ASSIGNEE_REMOVED = 9;
+  TASK_EVENT_KIND_PARENT = 10;
+  TASK_EVENT_KIND_LINK_ADDED = 11;
+  TASK_EVENT_KIND_LINK_REMOVED = 12;
+}
+
+// TaskEventRef is the other task a history or inbox line points at (a parent, a linked task, a
+// closed blocker). task_id = 0 when that task is gone; ticker is empty on a board without one.
+message TaskEventRef {
+  int32 task_id = 1;
+  string ticker = 2;
+  string title = 3;
+}
+
+// TaskEvent is one line of a task's history. from_value / to_value are as saved:
+//   created — to: board name; status — backlog|todo|in_progress|review|done;
+//   board / title — names; priority — low|medium|high|urgent or empty;
+//   due / start — YYYY-MM-DD (UTC) or empty; assignee_* — to: the username;
+//   parent — "TICKER · title" labels, empty = none;
+//   link_* — from: blocks|blocked_by|relates as seen from this task, to: the other task's label.
+message TaskEvent {
+  int32 id = 1;
+  TaskEventKind kind = 2;
+  string actor = 3;
+  string from_value = 4;
+  string to_value = 5;
+  TaskEventRef ref = 6;
+  google.protobuf.Timestamp created_at = 7;
+  // updated_at moves when later quick edits were folded into this line.
+  google.protobuf.Timestamp updated_at = 8;
+}
+
+message ListTaskEventsRequest {
+  int32 task_id = 1;
+}
+
+message ListTaskEventsResponse {
+  repeated TaskEvent events = 1;
+}
+
+enum TaskInboxKind {
+  TASK_INBOX_KIND_UNKNOWN = 0;
+  TASK_INBOX_KIND_MENTION = 1;
+  TASK_INBOX_KIND_ASSIGNED = 2;
+  TASK_INBOX_KIND_COMMENT = 3;
+  TASK_INBOX_KIND_BLOCKER_DONE = 4;
+}
+
+// TaskInboxItem is one line of the caller's inbox. id is unique within its kind group: a mention
+// line carries the mention's id, every other line its own; ReadMyInbox takes them apart.
+message TaskInboxItem {
+  int32 id = 1;
+  TaskInboxKind kind = 2;
+  int32 task_id = 3;
+  string task_ticker = 4;
+  string task_title = 5;
+  // actor is who did it: assigned, commented, mentioned, closed the blocker.
+  string actor = 6;
+  // excerpt: the comment or mention text, about 160 characters; empty for other kinds.
+  string excerpt = 7;
+  // comment_id: the comment of a comment or mention line; 0 = none / the description.
+  int32 comment_id = 8;
+  // ref: the closed blocker of a blocker_done line.
+  TaskEventRef ref = 9;
+  google.protobuf.Timestamp created_at = 10;
+  bool read = 11;
+}
+
+message ListMyInboxRequest {
+  // limit caps the list; 0 = 50, at most 200.
+  int32 limit = 1;
+}
+
+message ListMyInboxResponse {
+  repeated TaskInboxItem items = 1;
+  // unread counts every unread line of the caller, not only those in this page.
+  int32 unread = 2;
+}
+
+message ReadMyInboxRequest {
+  // event_ids: ids of non-mention lines; mention_ids: ids of mention lines.
+  repeated int32 event_ids = 1;
+  repeated int32 mention_ids = 2;
+  // task_id marks read every line about that task (opening the task does it).
+  int32 task_id = 3;
+  // all marks every line read; the other fields are then ignored.
+  bool all = 4;
+}
+
+message ReadMyInboxResponse {
+  int32 unread = 1;
+}
+
 message ArchiveTaskRequest {
   int32 id = 1;
 }
@@ -8952,6 +9112,56 @@ message DeleteTaskCommentRequest {
 }
 
 message DeleteTaskCommentResponse {}
+
+// TASK TEMPLATES
+
+message TaskTemplate {
+  int32 id = 1;
+  string name = 2; // unique case-insensitively, 1..64 chars
+  string title = 3; // the root task's title
+  int32 task_count = 4; // tasks in the tree, root included
+  int32 checklist_count = 5; // checklist items over the whole tree
+  repeated string assignees = 6; // everyone assigned anywhere in the tree, first-seen order
+  string created_by = 7; // AdminAccount.username of the last save
+  google.protobuf.Timestamp created_at = 8;
+  google.protobuf.Timestamp updated_at = 9;
+  int32 span_days = 10; // last due/start offset in days from day 0; 0 when the tree has no dates
+}
+
+message ListTaskTemplatesRequest {}
+
+message ListTaskTemplatesResponse {
+  repeated TaskTemplate templates = 1;
+}
+
+message SaveTaskTemplateRequest {
+  int32 task_id = 1; // root of the tree to save
+  string name = 2; // template name; an existing name is replaced
+}
+
+message SaveTaskTemplateResponse {
+  TaskTemplate template = 1;
+  bool replaced = 2; // true when a template of that name existed
+}
+
+message DeleteTaskTemplateRequest {
+  int32 id = 1;
+}
+
+message DeleteTaskTemplateResponse {}
+
+message CreateTaskFromTemplateRequest {
+  int32 template_id = 1;
+  int32 board_id = 2; // required
+  common.TaskStatus status = 3; // column for the whole tree; unset = todo
+  google.protobuf.Timestamp start_day = 4; // day 0 of the copy; unset = today (UTC)
+  string title = 5; // optional root title; empty keeps the template's
+}
+
+message CreateTaskFromTemplateResponse {
+  int32 id = 1; // the new root task
+  int32 task_count = 2; // tasks created, root included
+}
 
 // ORDER FULFILLMENT BOARD
 

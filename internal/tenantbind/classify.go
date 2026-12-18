@@ -76,7 +76,8 @@ func ClassifyPath(path string) Class {
 	case under(path, "/api/admin"), under(path, "/api/files"), under(path, "/api/techcard-archive"),
 		under(path, "/api/uploads"), under(path, "/api/content"), path == "/statusz":
 		return ClassClaim
-	case under(path, "/api/auth"):
+	case under(path, "/api/auth"), under(path, "/api/og"):
+		// /api/og (task link previews) names its team in the path and binds it in the handler.
 		return ClassXTeam
 	case under(path, "/api/platform"):
 		return ClassPlatform
