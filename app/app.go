@@ -74,6 +74,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/storefrontcleanup"
 	"github.com/jekabolt/grbpwr-manager/internal/stripereconcile"
 	"github.com/jekabolt/grbpwr-manager/internal/taskarchive"
+	"github.com/jekabolt/grbpwr-manager/internal/taskog"
 	"github.com/jekabolt/grbpwr-manager/internal/taskremind"
 	"github.com/jekabolt/grbpwr-manager/internal/teamfair"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
@@ -105,12 +106,14 @@ type App struct {
 	taw *taskarchive.Worker
 	// trw mails task digests and due reminders (nil without the platform or when off).
 	trw *taskremind.Worker
-	tm  *tiermanagement.Worker
-	maw *marketingaggregate.Worker
-	om  *opexmaterialize.Worker
-	ap  *acctposting.Worker
-	sr  *stripereconcile.Worker
-	fxw *fxsync.Worker
+	// taskOG answers task link previews (nil without a base domain).
+	taskOG *taskog.Service
+	tm     *tiermanagement.Worker
+	maw    *marketingaggregate.Worker
+	om     *opexmaterialize.Worker
+	ap     *acctposting.Worker
+	sr     *stripereconcile.Worker
+	fxw    *fxsync.Worker
 	// sdw re-checks team shops' pending custom domains (X18-L5); nil without the Vercel provider.
 	sdw *shopdomains.Worker
 	// problems are boot faults that left a feature off without stopping the server; GET /statusz
@@ -1304,6 +1307,12 @@ func (a *App) Start(ctx context.Context) error {
 	}
 	a.fileLinkSvc = fileLinkSvc
 	a.hs.SetFileLinkHandler(fileLinkSvc.Handler())
+	// Task link previews (/api/og/*): only where teams live under a base domain (lekalo); the og
+	// tags name the team's page and this API's card picture, both derived from it.
+	if bd := strings.TrimSpace(a.c.Platform.BaseDomain); bd != "" {
+		a.taskOG = taskog.New(taskog.Config{BaseDomain: bd, APIBase: "https://api." + bd}, a.taskPreviewLookup)
+		a.hs.SetTaskOGHandler(a.taskOG.Handler())
+	}
 	// The folder link (/api/fd/{token}, 0495) rides the same service: same minter, limiters and
 	// stats loop; photos stream from the bucket through the route.
 	fileLinkSvc.SetFolders(a.db.Library(), a.b)
@@ -1518,6 +1527,9 @@ func (a *App) Stop(ctx context.Context) {
 	// import-expiry UPDATE, and Stop does not return until that goroutine is gone.
 	if a.acw != nil {
 		_ = a.acw.Stop()
+	}
+	if a.taskOG != nil {
+		a.taskOG.Stop()
 	}
 	if a.taw != nil {
 		_ = a.taw.Stop()

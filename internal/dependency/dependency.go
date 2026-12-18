@@ -665,6 +665,9 @@ type (
 		// GetTaskIdByTicker: the task a ticker ("LEK-67") names, by the board's current key or a key it had
 		// before a rename. sql.ErrNoRows when malformed or missing.
 		GetTaskIdByTicker(ctx context.Context, ref string) (int, error)
+		// GetTaskPreview: the few fields a shared link shows (ticker, title, board, status, due) for a
+		// ticker ("LEK-67") or a record id ("123"). sql.ErrNoRows when it names no task.
+		GetTaskPreview(ctx context.Context, ref string) (entity.TaskPreview, error)
 		// UpdateTask: editor (the caller's username) authors the description version the write
 		// records (0504).
 		UpdateTask(ctx context.Context, id int, t *entity.TaskInsert, editor string) error

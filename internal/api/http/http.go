@@ -198,6 +198,7 @@ type Server struct {
 	folderLinkHandler       http.Handler
 	libraryFolderZipHandler http.Handler
 	teamLogoHandler         http.Handler
+	taskOGHandler           http.Handler
 	avatarHandler           http.Handler
 	oauthHandler            http.Handler
 	signupChallengeHandler  http.Handler // X6, platform_mail.go
@@ -412,6 +413,13 @@ func (s *Server) SetFolderLinkHandler(h http.Handler) {
 // The token is the credential; the handler streams directly to the response.
 func (s *Server) SetLibraryFolderZipHandler(h http.Handler) {
 	s.libraryFolderZipHandler = h
+}
+
+// SetTaskOGHandler registers the public task link previews (GET / HEAD /api/og/*, internal/taskog):
+// the og tags the web app's /tasks function puts into index.html and the card picture messengers
+// fetch. No auth: a shared link has to unfurl for anyone holding it.
+func (s *Server) SetTaskOGHandler(h http.Handler) {
+	s.taskOGHandler = h
 }
 
 // SetTeamLogoHandler registers the public team logo route (GET / HEAD /api/auth/team-logo/{slug},
@@ -903,6 +911,11 @@ func (s *Server) setupHTTPAPI(ctx context.Context, auth *auth.Server) (http.Hand
 		if s.teamLogoHandler != nil {
 			r.Method(http.MethodGet, "/auth/team-logo/{slug}", s.teamLogoHandler)
 			r.Method(http.MethodHead, "/auth/team-logo/{slug}", s.teamLogoHandler)
+		}
+		// Task link previews: og tags and the card picture.
+		if s.taskOGHandler != nil {
+			r.Method(http.MethodGet, "/og/*", s.taskOGHandler)
+			r.Method(http.MethodHead, "/og/*", s.taskOGHandler)
 		}
 		// The public avatar (teams mode), content-addressed by its sha256.
 		if s.avatarHandler != nil {
