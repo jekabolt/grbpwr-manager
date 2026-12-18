@@ -750,6 +750,12 @@ type (
 		// идемпотентность: хендлеру нужен NotFound, иначе «удалено» про несуществующее оставляет
 		// реплику на экране. Право проверяет ХЕНДЛЕР, стор не знает зовущего.
 		DeleteTaskComment(ctx context.Context, id int) error
+		// Task templates (0512): saved task trees, see internal/store/task/templates.go.
+		TaskTemplateTree(ctx context.Context, rootID int) (*entity.TaskTemplateNode, error)
+		SaveTaskTemplate(ctx context.Context, rootID int, name, savedBy string) (*entity.TaskTemplateSummary, bool, error)
+		ListTaskTemplates(ctx context.Context) ([]entity.TaskTemplateSummary, error)
+		DeleteTaskTemplate(ctx context.Context, id int) error
+		CreateTaskFromTemplate(ctx context.Context, c entity.TaskTemplateCopy) ([]int, error)
 
 		// --- Файл ↔ задача, со стороны ФАЙЛА (Ф4) ---
 		//

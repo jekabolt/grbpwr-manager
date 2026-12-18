@@ -884,6 +884,11 @@ var methodRequirements = map[string]Requirement{
 	"AddTaskLink":       wr(SectionTasks),
 	"DeleteTaskLink":    wr(SectionTasks),
 	"DeleteTaskComment": wr(SectionTasks),
+	// Шаблоны задач (0512): список — чтение, сохранение/удаление/создание из шаблона — запись.
+	"ListTaskTemplates":      rd(SectionTasks),
+	"SaveTaskTemplate":       wr(SectionTasks),
+	"DeleteTaskTemplate":     wr(SectionTasks),
+	"CreateTaskFromTemplate": wr(SectionTasks),
 	// ЗАДАЧИ ФАЙЛА — секция TASKS, а не files, хотя все три RPC живут по адресу /api/admin/files/… и
 	// зовутся с карточки файла. Секция следует за тем, ЧТО В ОТВЕТЕ, а не за тем, где кнопка (прецедент
 	// GetMaterialCuttingCoefficientSuggestion выше в production): в ответе едут заголовки, колонки,

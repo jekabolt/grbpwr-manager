@@ -1480,6 +1480,40 @@ service AdminService {
     option (google.api.http) = {delete: "/api/admin/task/comment/{id}"};
   }
 
+  // TASK TEMPLATES
+  // A template is a saved task tree (the task, its subtasks, checklists, assignees, priority, labels,
+  // description; dates as offsets from the day the source was created). It lives in its own table,
+  // never on a board, so lists, search, my work and reminders never meet it.
+
+  // ListTaskTemplates: all templates, by name.
+  rpc ListTaskTemplates(ListTaskTemplatesRequest) returns (ListTaskTemplatesResponse) {
+    option (google.api.http) = {get: "/api/admin/task-templates"};
+  }
+
+  // SaveTaskTemplate: saves the tree under task_id as a template. A name that already exists
+  // (case-insensitively) is replaced: that is how a template is edited.
+  rpc SaveTaskTemplate(SaveTaskTemplateRequest) returns (SaveTaskTemplateResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/task-templates"
+      body: "*"
+    };
+  }
+
+  // DeleteTaskTemplate: deletes a template; tasks made from it stay.
+  rpc DeleteTaskTemplate(DeleteTaskTemplateRequest) returns (DeleteTaskTemplateResponse) {
+    option (google.api.http) = {delete: "/api/admin/task-templates/{id}"};
+  }
+
+  // CreateTaskFromTemplate: copies the template's tree onto a board in one transaction. Every task of
+  // the tree lands in the same column; due and start dates move by whole days so that the template's
+  // day 0 becomes start_day (default: today, UTC). Checklist items start undone.
+  rpc CreateTaskFromTemplate(CreateTaskFromTemplateRequest) returns (CreateTaskFromTemplateResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/task-templates/{template_id}/create"
+      body: "*"
+    };
+  }
+
   // FILES LIBRARY
   // Shared internal documents: mockups, design guidelines, icons, 3D parts,
   // spreadsheets. The bytes live PRIVATELY in object storage (unlike the media
@@ -8952,6 +8986,56 @@ message DeleteTaskCommentRequest {
 }
 
 message DeleteTaskCommentResponse {}
+
+// TASK TEMPLATES
+
+message TaskTemplate {
+  int32 id = 1;
+  string name = 2; // unique case-insensitively, 1..64 chars
+  string title = 3; // the root task's title
+  int32 task_count = 4; // tasks in the tree, root included
+  int32 checklist_count = 5; // checklist items over the whole tree
+  repeated string assignees = 6; // everyone assigned anywhere in the tree, first-seen order
+  string created_by = 7; // AdminAccount.username of the last save
+  google.protobuf.Timestamp created_at = 8;
+  google.protobuf.Timestamp updated_at = 9;
+  int32 span_days = 10; // last due/start offset in days from day 0; 0 when the tree has no dates
+}
+
+message ListTaskTemplatesRequest {}
+
+message ListTaskTemplatesResponse {
+  repeated TaskTemplate templates = 1;
+}
+
+message SaveTaskTemplateRequest {
+  int32 task_id = 1; // root of the tree to save
+  string name = 2; // template name; an existing name is replaced
+}
+
+message SaveTaskTemplateResponse {
+  TaskTemplate template = 1;
+  bool replaced = 2; // true when a template of that name existed
+}
+
+message DeleteTaskTemplateRequest {
+  int32 id = 1;
+}
+
+message DeleteTaskTemplateResponse {}
+
+message CreateTaskFromTemplateRequest {
+  int32 template_id = 1;
+  int32 board_id = 2; // required
+  common.TaskStatus status = 3; // column for the whole tree; unset = todo
+  google.protobuf.Timestamp start_day = 4; // day 0 of the copy; unset = today (UTC)
+  string title = 5; // optional root title; empty keeps the template's
+}
+
+message CreateTaskFromTemplateResponse {
+  int32 id = 1; // the new root task
+  int32 task_count = 2; // tasks created, root included
+}
 
 // ORDER FULFILLMENT BOARD
 
