@@ -450,13 +450,3 @@ type TaskComment struct {
 	Body      string        `db:"body"`
 	CreatedAt time.Time     `db:"created_at"`
 }
-
-// TaskPreview is what a shared task link shows to a messenger (og tags and the card picture): the
-// ticker, title, board name, column and deadline. Nothing else of the task leaves the team.
-type TaskPreview struct {
-	Ticker    string
-	Title     string
-	BoardName string
-	Status    TaskStatus
-	DueDate   sql.NullTime
-}

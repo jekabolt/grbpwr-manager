@@ -90,7 +90,6 @@ func TestEveryChiRouteHasABindingClass(t *testing.T) {
 	s.SetLibraryFolderZipHandler(nop)
 	s.SetTeamLogoHandler(nop)
 	s.SetAvatarHandler(nop)
-	s.SetTaskOGHandler(nop)
 	oauthH := oauthflow.New(oauthflow.Deps{})
 	defer oauthH.Close()
 	s.SetOAuthHandler(oauthH)
@@ -164,7 +163,6 @@ func TestEveryChiRouteHasABindingClass(t *testing.T) {
 		"/api/auth/*":                           tenantbind.ClassXTeam,
 		"/api/auth/team-logo/{slug}":            tenantbind.ClassXTeam,
 		"/api/auth/avatar/{sha}":                tenantbind.ClassXTeam,
-		"/api/og/*":                             tenantbind.ClassXTeam,
 		"/api/auth/oauth/{provider}/start":      tenantbind.ClassXTeam,
 		"/api/auth/oauth/google/callback":       tenantbind.ClassXTeam,
 		"/api/auth/oauth/apple/callback":        tenantbind.ClassXTeam,
