@@ -694,6 +694,22 @@ type (
 		ListTaskMentions(ctx context.Context, mentioned string, limit int) ([]entity.TaskMention, int, error)
 		// ReadTaskMentions marks the person's mentions read (ids, or all) and returns the unread left.
 		ReadTaskMentions(ctx context.Context, mentioned string, ids []int, all bool) (int, error)
+		// ListTaskEvents: a task's change history newest first, comment lines left out (0513).
+		ListTaskEvents(ctx context.Context, taskID int) ([]entity.TaskEvent, error)
+		// ListTaskInbox: the person's inbox (event lines and mentions) newest first, and the unread count.
+		ListTaskInbox(ctx context.Context, me string, limit int) ([]entity.TaskInboxItem, int, error)
+		// ReadTaskInbox marks event lines / mentions read (or all) and returns the unread left.
+		ReadTaskInbox(ctx context.Context, me string, eventIDs, mentionIDs []int, all bool) (int, error)
+		// ReadTaskInboxForTask marks read everything in the person's inbox about one task.
+		ReadTaskInboxForTask(ctx context.Context, me string, taskID int) (int, error)
+		// ListTaskReminderPeople: live accounts with an open task due before until or an unread inbox line.
+		ListTaskReminderPeople(ctx context.Context, until time.Time) ([]entity.TaskReminderPerson, error)
+		// ListTasksDueBefore: the person's open tasks due before until, soonest first (at most 50).
+		ListTasksDueBefore(ctx context.Context, username string, until time.Time) ([]entity.TaskDigestTask, error)
+		// MarkTaskNoticeSent records a reminder letter; false when it was recorded already.
+		MarkTaskNoticeSent(ctx context.Context, recipientID int, kind, key string) (bool, error)
+		// UnmarkTaskNoticeSent forgets a notice whose letter could not be queued.
+		UnmarkTaskNoticeSent(ctx context.Context, recipientID int, kind, key string) error
 		ArchiveTask(ctx context.Context, id int) error
 		UnarchiveTask(ctx context.Context, id int) error
 
@@ -728,7 +744,7 @@ type (
 		// если самой задачи нет; entity.ErrTaskParentCycle, если предлагаемый родитель — потомок этой
 		// задачи или она сама. Несуществующий РОДИТЕЛЬ доезжает нарушением внешнего ключа, как и
 		// восемь глубоких ссылок карточки.
-		SetTaskParent(ctx context.Context, taskID, parentID int) error
+		SetTaskParent(ctx context.Context, taskID, parentID int, actor string) error
 		// SetTaskFolders replaces the library folders attached to a task (0503). sql.ErrNoRows when
 		// the task does not exist; a missing folder arrives as a foreign-key violation.
 		SetTaskFolders(ctx context.Context, taskID int, folderIDs []int) error
@@ -739,7 +755,7 @@ type (
 		AddTaskLink(ctx context.Context, fromTaskID, toTaskID int, kind entity.TaskLinkKind, createdBy string) error
 		// DeleteTaskLink снимает связь; снять несуществующую — no-op по тому же доводу, что у
 		// DetachFileFromTask: кнопка описывает ЖЕЛАЕМОЕ состояние.
-		DeleteTaskLink(ctx context.Context, fromTaskID, toTaskID int, kind entity.TaskLinkKind) error
+		DeleteTaskLink(ctx context.Context, fromTaskID, toTaskID int, kind entity.TaskLinkKind, actor string) error
 
 		// --- Удаление реплики (0339) ---
 

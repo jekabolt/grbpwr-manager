@@ -40,7 +40,7 @@ const maxParentChainWalk = 100
 // НЕСУЩЕСТВУЮЩИЙ РОДИТЕЛЬ доезжает внешним ключом (1452) — так же, как восемь глубоких ссылок
 // карточки, и хендлер переводит его в тот же InvalidArgument. Возвращать отсюда sql.ErrNoRows было
 // бы нельзя: он уже занят смыслом «задачи, которую двигаем, нет».
-func (s *Store) SetTaskParent(ctx context.Context, taskID, parentID int) error {
+func (s *Store) SetTaskParent(ctx context.Context, taskID, parentID int, actor string) error {
 	err := s.txFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
 		exists, err := storeutil.QueryCountNamed(ctx, rep.DB(),
 			`SELECT COUNT(*) FROM task WHERE id = :id`, map[string]any{"id": taskID})
@@ -62,12 +62,31 @@ func (s *Store) SetTaskParent(ctx context.Context, taskID, parentID int) error {
 		if parentID > 0 {
 			parent = parentID
 		}
+		prev, err := storeutil.QueryNamedOne[struct {
+			Parent sql.NullInt32 `db:"parent_task_id"`
+		}](ctx, rep.DB(), `SELECT parent_task_id FROM task WHERE id = :id`, map[string]any{"id": taskID})
+		if err != nil {
+			return fmt.Errorf("failed to read task parent: %w", err)
+		}
 		if err := storeutil.ExecNamed(ctx, rep.DB(),
 			`UPDATE task SET parent_task_id = :parent WHERE id = :id`,
 			map[string]any{"parent": parent, "id": taskID}); err != nil {
 			return fmt.Errorf("failed to set task parent: %w", err)
 		}
-		return nil
+		if int(prev.Parent.Int32) == parentID {
+			return nil
+		}
+		fromLabel, err := taskLabel(ctx, rep.DB(), int(prev.Parent.Int32))
+		if err != nil {
+			return err
+		}
+		toLabel, err := taskLabel(ctx, rep.DB(), parentID)
+		if err != nil {
+			return err
+		}
+		_, err = insertEvent(ctx, rep.DB(), eventIn{TaskId: taskID, Kind: entity.TaskEventParent, Actor: actor,
+			From: fromLabel, To: toLabel, RefTaskId: parentID})
+		return err
 	})
 	if err != nil {
 		return fmt.Errorf("can't set task parent: %w", err)
@@ -142,14 +161,18 @@ func (s *Store) AddTaskLink(ctx context.Context, fromTaskID, toTaskID int, kind 
 		// ничего не записав. ON DUPLICATE даёт ту же идемпотентность по uniq_task_link, но оставляет
 		// ключ работать. Автора первой записи повтор НЕ переписывает: факт «кто связал» принадлежит
 		// первому нажатию.
-		if err := storeutil.ExecNamed(ctx, rep.DB(), `
+		n, err := storeutil.ExecNamedRows(ctx, rep.DB(), `
 			INSERT INTO task_link (from_task_id, to_task_id, kind, created_by)
 			VALUES (:from, :to, :kind, :createdBy)
 			ON DUPLICATE KEY UPDATE created_by = created_by`,
-			map[string]any{"from": from, "to": to, "kind": string(kind), "createdBy": createdBy}); err != nil {
+			map[string]any{"from": from, "to": to, "kind": string(kind), "createdBy": createdBy})
+		if err != nil {
 			return fmt.Errorf("failed to insert task link: %w", err)
 		}
-		return nil
+		if n == 0 { // the link was there already: nothing changed
+			return nil
+		}
+		return recordLinkChange(ctx, rep.DB(), from, to, kind, createdBy, true)
 	})
 	if err != nil {
 		return fmt.Errorf("can't add task link: %w", err)
@@ -160,7 +183,7 @@ func (s *Store) AddTaskLink(ctx context.Context, fromTaskID, toTaskID int, kind 
 // DeleteTaskLink снимает связь. ИДЕМПОТЕНТНО и молча: обе кнопки описывают ЖЕЛАЕМОЕ состояние («пусть
 // эти две задачи не связаны»), и двое, снимающие одну и ту же связь, оба обязаны услышать «её больше
 // нет», а не один из них — «её никогда и не было». Тот же довод, что у DetachFileFromTask.
-func (s *Store) DeleteTaskLink(ctx context.Context, fromTaskID, toTaskID int, kind entity.TaskLinkKind) error {
+func (s *Store) DeleteTaskLink(ctx context.Context, fromTaskID, toTaskID int, kind entity.TaskLinkKind, actor string) error {
 	if !entity.ValidTaskLinkKinds[kind] {
 		return fmt.Errorf("can't delete task link: unknown link kind %q", kind)
 	}
@@ -168,10 +191,20 @@ func (s *Store) DeleteTaskLink(ctx context.Context, fromTaskID, toTaskID int, ki
 	if kind == entity.TaskLinkKindRelates && from > to {
 		from, to = to, from
 	}
-	if err := storeutil.ExecNamed(ctx, s.DB, `
-		DELETE FROM task_link
-		WHERE from_task_id = :from AND to_task_id = :to AND kind = :kind`,
-		map[string]any{"from": from, "to": to, "kind": string(kind)}); err != nil {
+	err := s.txFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
+		n, err := storeutil.ExecNamedRows(ctx, rep.DB(), `
+			DELETE FROM task_link
+			WHERE from_task_id = :from AND to_task_id = :to AND kind = :kind`,
+			map[string]any{"from": from, "to": to, "kind": string(kind)})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return nil
+		}
+		return recordLinkChange(ctx, rep.DB(), from, to, kind, actor, false)
+	})
+	if err != nil {
 		return fmt.Errorf("can't delete task link: %w", err)
 	}
 	return nil

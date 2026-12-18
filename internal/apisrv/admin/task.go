@@ -860,7 +860,7 @@ func (s *Server) SetTaskParent(ctx context.Context, req *pb_admin.SetTaskParentR
 	if req.ParentTaskId < 0 {
 		return nil, status.Error(codes.InvalidArgument, "parent_task_id must not be negative")
 	}
-	if err := s.repo.Tasks().SetTaskParent(ctx, int(req.Id), int(req.ParentTaskId)); err != nil {
+	if err := s.repo.Tasks().SetTaskParent(ctx, int(req.Id), int(req.ParentTaskId), authsrv.GetAdminUsername(ctx)); err != nil {
 		// ПОРЯДОК НЕСУЩИЙ, как в UpdateTask: «задачи нет» и «так связывать нельзя» — разные ответы на
 		// разные ошибки человека, а внешний ключ проверяется последним, потому что он отвечает за
 		// третий случай — несуществующего РОДИТЕЛЯ.
@@ -904,7 +904,7 @@ func (s *Server) DeleteTaskLink(ctx context.Context, req *pb_admin.DeleteTaskLin
 	if err != nil {
 		return nil, err
 	}
-	if err := s.repo.Tasks().DeleteTaskLink(ctx, from, to, kind); err != nil {
+	if err := s.repo.Tasks().DeleteTaskLink(ctx, from, to, kind, authsrv.GetAdminUsername(ctx)); err != nil {
 		slog.Default().ErrorContext(ctx, "can't delete task link", slog.String("err", err.Error()))
 		return nil, status.Error(codes.Internal, "can't delete task link")
 	}
