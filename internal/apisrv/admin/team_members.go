@@ -176,12 +176,19 @@ func (s *Server) inviterName(ctx context.Context, p peopleCtx) string {
 	return p.handle
 }
 
-// creatorGuard: other owners never change the team's creator (role, rights or membership); the
-// creator themself and an entered operator may. The store re-checks role and removal in its
-// transaction; rights are refused here, before anything is staged.
+// creatorGuard: other owners never change a guarded member (role, rights or membership) — the
+// team's creator, and while the team has no recorded creator every owner (fail closed: team #1
+// until an operator records one). The member themself and an entered operator may. The store
+// re-checks role and removal in its transaction; rights are refused here, before anything is staged.
 func creatorGuard(p peopleCtx, m platformstore.ConsoleMember) error {
-	if m.Creator && m.UserID != p.userID && !p.w.Operator {
+	if m.UserID == p.userID || p.w.Operator {
+		return nil
+	}
+	if m.Creator {
 		return status.Error(codes.PermissionDenied, "creator")
+	}
+	if m.Guarded() {
+		return status.Error(codes.PermissionDenied, "no_creator")
 	}
 	return nil
 }
@@ -192,6 +199,8 @@ func peopleErr(ctx context.Context, op string, err error) error {
 		return status.Error(codes.FailedPrecondition, "last_owner")
 	case errors.Is(err, platformstore.ErrCreatorTarget):
 		return status.Error(codes.PermissionDenied, "creator")
+	case errors.Is(err, platformstore.ErrNoCreator):
+		return status.Error(codes.PermissionDenied, "no_creator")
 	case errors.Is(err, platformstore.ErrNotOwner):
 		return status.Error(codes.PermissionDenied, "owner_only")
 	case errors.Is(err, platformstore.ErrNotMember), errors.Is(err, platformstore.ErrUserNotFound):
@@ -350,6 +359,7 @@ func (s *Server) ListTeamMembers(ctx context.Context, _ *pb_admin.ListTeamMember
 			PublicUsername: m.Username(),
 			AvatarUrl:      s.avatarURL(m.AvatarSHA.String),
 			Creator:        m.Creator,
+			Guarded:        m.Guarded(),
 		}
 		if m.Role != roleOwner {
 			tm.Permissions = grantsPB(sections, grants[strings.ToLower(m.Handle)])
@@ -777,13 +787,22 @@ func (s *Server) RemoveTeamMember(ctx context.Context, req *pb_admin.RemoveTeamM
 	if err := creatorGuard(p, m); err != nil {
 		return nil, err
 	}
+	if err := s.removeMember(ctx, p, m); err != nil {
+		return nil, err
+	}
+	return &pb_admin.RemoveTeamMemberResponse{}, nil
+}
+
+// removeMember removes member m (p is a changer, creatorGuard passed): membership removed and team
+// sessions revoked in one transaction, the admins row disabled, the edge cache dropped, audited.
+func (s *Server) removeMember(ctx context.Context, p peopleCtx, m platformstore.ConsoleMember) error {
 	params, err := s.change(ctx, p, m)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	ch, err := s.platform.store.RemoveMember(ctx, params)
 	if err != nil {
-		return nil, peopleErr(ctx, "remove member", err)
+		return peopleErr(ctx, "remove member", err)
 	}
 	s.dropSessions(ch.RevokedSessions)
 	// Membership and sessions are already gone (the edge refuses them); the admins row is the
@@ -791,8 +810,9 @@ func (s *Server) RemoveTeamMember(ctx context.Context, req *pb_admin.RemoveTeamM
 	if err := teamsync.DisableAdmin(ctx, s.repo.Admin(), ch.Handle); err != nil {
 		slog.Default().ErrorContext(ctx, "team members: disable admin", slog.String("err", err.Error()))
 	}
+	s.invalidateAccountAuth(ch.Handle)
 	s.peopleAudit(ctx, p, "member_remove", map[string]string{"handle": ch.Handle})
-	return &pb_admin.RemoveTeamMemberResponse{}, nil
+	return nil
 }
 
 // SetTeamMemberRole changes a member's role (owner only). Never leaves the team without a working
@@ -818,13 +838,22 @@ func (s *Server) SetTeamMemberRole(ctx context.Context, req *pb_admin.SetTeamMem
 	if err := creatorGuard(p, m); err != nil {
 		return nil, err
 	}
+	if err := s.setRole(ctx, p, m, role); err != nil {
+		return nil, err
+	}
+	return &pb_admin.SetTeamMemberRoleResponse{}, nil
+}
+
+// setRole sets member m's role (p is a changer, creatorGuard passed): the control plane (never the
+// last working owner; sessions revoked), then the admins row, audited when the role changed.
+func (s *Server) setRole(ctx context.Context, p peopleCtx, m platformstore.ConsoleMember, role string) error {
 	params, err := s.change(ctx, p, m)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	ch, err := s.platform.store.SetMemberRole(ctx, params, role)
 	if err != nil {
-		return nil, peopleErr(ctx, "set role", err)
+		return peopleErr(ctx, "set role", err)
 	}
 	s.dropSessions(ch.RevokedSessions)
 	// The admins row keeps its rights through the role change: an owner made a member again works with
@@ -835,12 +864,14 @@ func (s *Server) SetTeamMemberRole(ctx context.Context, req *pb_admin.SetTeamMem
 	if role == roleMember {
 		fallback = DefaultInvitePermissions(p.w.Features)
 	}
-	if err := teamsync.EnsureAdmin(ctx, s.repo.Admin(), ch.Handle, role == roleOwner, fallback); err != nil {
+	err = teamsync.EnsureAdmin(ctx, s.repo.Admin(), ch.Handle, role == roleOwner, fallback)
+	s.invalidateAccountAuth(ch.Handle)
+	if err != nil {
 		slog.Default().ErrorContext(ctx, "team members: ensure admin", slog.String("err", err.Error()))
-		return nil, status.Error(codes.Internal, "internal error")
+		return status.Error(codes.Internal, "internal error")
 	}
 	if m.Role != role {
 		s.peopleAudit(ctx, p, "member_role", map[string]string{"handle": ch.Handle, "role": role})
 	}
-	return &pb_admin.SetTeamMemberRoleResponse{}, nil
+	return nil
 }

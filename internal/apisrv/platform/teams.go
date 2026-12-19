@@ -202,19 +202,25 @@ func (s *Server) GetTeam(ctx context.Context, req *pb_admin.GetTeamRequest) (*pb
 	if err != nil {
 		return nil, storeErr(ctx, "team members", err)
 	}
-	out := &pb_admin.GetTeamResponse{Team: teamPB(t, spend), Members: make([]*pb_admin.PlatformMember, 0, len(members))}
+	out := &pb_admin.GetTeamResponse{Team: teamPB(t, spend), Members: membersPB(members)}
 	if err := s.withStorage(ctx, []int64{t.ID}, out.Team); err != nil {
 		return nil, err
 	}
+	return out, nil
+}
+
+// membersPB is a team's members as the console shows them.
+func membersPB(members []platformstore.ConsoleMember) []*pb_admin.PlatformMember {
+	out := make([]*pb_admin.PlatformMember, 0, len(members))
 	for _, m := range members {
 		pm := &pb_admin.PlatformMember{Handle: m.Handle, Email: m.Email.String, Role: m.Role,
-			Name: platformstore.DisplayName(m.FirstName, m.LastName)}
+			Name: platformstore.DisplayName(m.FirstName, m.LastName), Creator: m.Creator}
 		if m.LastSeenAt.Valid {
 			pm.LastSeenAt = timestamppb.New(m.LastSeenAt.Time)
 		}
-		out.Members = append(out.Members, pm)
+		out = append(out, pm)
 	}
-	return out, nil
+	return out
 }
 
 // refreshed re-reads a team after a change and builds its console row (a deleted team included).

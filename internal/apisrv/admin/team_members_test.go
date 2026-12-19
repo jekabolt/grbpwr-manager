@@ -239,17 +239,18 @@ func TestTeamMembersFlow(t *testing.T) {
 	for _, m := range list.Members {
 		require.Equal(t, m.Username == "ann", m.You)
 		require.False(t, m.Creator, "a team with no recorded creator marks nobody")
+		require.Equal(t, m.Role == "owner", m.Guarded, "no recorded creator: every owner guarded (%s)", m.Username)
 	}
-	// The creator is marked in the list, for every viewer.
+	// The creator is marked in the list, for every viewer; only the creator is guarded now. The rest
+	// of the flow runs with ann as the recorded creator.
 	_, err = st.DB().Exec(`UPDATE team SET created_by = 101 WHERE id = 2`)
 	require.NoError(t, err)
 	list, err = s.ListTeamMembers(ann, &pb_admin.ListTeamMembersRequest{})
 	require.NoError(t, err)
 	for _, m := range list.Members {
 		require.Equal(t, m.Username == "ann", m.Creator, m.Username)
+		require.Equal(t, m.Username == "ann", m.Guarded, m.Username)
 	}
-	_, err = st.DB().Exec(`UPDATE team SET created_by = NULL WHERE id = 2`)
-	require.NoError(t, err)
 
 	var before, after string
 	require.NoError(t, st.DB().Get(&before, `SELECT token_hash FROM team_invite WHERE email = 'new@x.io'`))

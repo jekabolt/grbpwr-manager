@@ -13,6 +13,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/dto"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/platformauth/teamlogo"
+	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
 	"github.com/jekabolt/grbpwr-manager/internal/rbac"
 	pb_admin "github.com/jekabolt/grbpwr-manager/proto/gen/admin"
 	"google.golang.org/grpc/codes"
@@ -178,6 +179,13 @@ func (s *Server) CreateAccount(ctx context.Context, req *pb_admin.CreateAccountR
 	if az, _ := authsrv.GetAdminAuthz(ctx); req.IsSuper && !az.FullAccess() {
 		return nil, status.Error(codes.PermissionDenied, "only a super admin may grant super access")
 	}
+	// Teams mode: an owner's (or an entered operator's) only, as an invite is. Team #1's account is
+	// then created or linked straight into the team (LinkTeamOneAccount), without an invite.
+	if s.teamsOn() {
+		if _, _, err := s.teamAccount(ctx, ""); err != nil {
+			return nil, err
+		}
+	}
 	username := normalizeUsername(req.Username)
 	if username == "" {
 		return nil, status.Error(codes.InvalidArgument, "username is required")
@@ -244,6 +252,15 @@ func (s *Server) UpdateAccountPermissions(ctx context.Context, req *pb_admin.Upd
 	if username == "" {
 		return nil, status.Error(codes.InvalidArgument, "username is required")
 	}
+	// Teams mode: the team screen's rules and, for a member, its write path (accounts_team.go).
+	var tp peopleCtx
+	var member *platformstore.ConsoleMember
+	if s.teamsOn() {
+		var err error
+		if tp, member, err = s.teamAccount(ctx, username); err != nil {
+			return nil, err
+		}
+	}
 	current, err := s.repo.Admin().GetAccountWithPermissions(ctx, username)
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "account %q not found", username)
@@ -258,6 +275,12 @@ func (s *Server) UpdateAccountPermissions(ctx context.Context, req *pb_admin.Upd
 	perms, err := toEntityPermissions(req.IsSuper, req.Permissions)
 	if err != nil {
 		return nil, err
+	}
+	if member != nil {
+		if err := s.updateMemberAccount(ctx, tp, *member, req.IsSuper, perms); err != nil {
+			return nil, err
+		}
+		return s.accountReply(ctx, username)
 	}
 	// Demoting the last remaining super-admin would leave nobody able to manage
 	// accounts; block it.
@@ -283,6 +306,13 @@ func (s *Server) SetAccountDisabled(ctx context.Context, req *pb_admin.SetAccoun
 	username := normalizeUsername(req.Username)
 	if username == "" {
 		return nil, status.Error(codes.InvalidArgument, "username is required")
+	}
+	// Teams mode: the team screen's rules before the write (accounts_team.go). A disabled row is
+	// refused at the edge on every call, so its sessions are dead without a revoke.
+	if s.teamsOn() {
+		if _, _, err := s.teamAccount(ctx, username); err != nil {
+			return nil, err
+		}
 	}
 	current, err := s.repo.Admin().GetAccountWithPermissions(ctx, username)
 	if err != nil {
@@ -353,6 +383,16 @@ func (s *Server) DeleteAccount(ctx context.Context, req *pb_admin.DeleteAccountR
 	if username == "" {
 		return nil, status.Error(codes.InvalidArgument, "username is required")
 	}
+	// Teams mode: the team screen's rules; a member is removed from the team first (membership and
+	// sessions in one transaction, never the last working owner), then the admins row goes.
+	var tp peopleCtx
+	var member *platformstore.ConsoleMember
+	if s.teamsOn() {
+		var err error
+		if tp, member, err = s.teamAccount(ctx, username); err != nil {
+			return nil, err
+		}
+	}
 	current, err := s.repo.Admin().GetAccountWithPermissions(ctx, username)
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "account %q not found", username)
@@ -366,7 +406,11 @@ func (s *Server) DeleteAccount(ctx context.Context, req *pb_admin.DeleteAccountR
 	if caller := authsrv.GetAdminUsername(ctx); caller != "" && caller == username {
 		return nil, status.Error(codes.FailedPrecondition, "cannot delete your own account")
 	}
-	if current.IsSuper {
+	if member != nil {
+		if err := s.removeMember(ctx, tp, *member); err != nil {
+			return nil, err
+		}
+	} else if current.IsSuper {
 		if err := s.ensureNotLastSuper(ctx); err != nil {
 			return nil, err
 		}

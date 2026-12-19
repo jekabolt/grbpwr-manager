@@ -16767,6 +16767,10 @@ message TeamMember {
   // creator is true for the person who created the team: other owners cannot change or remove them;
   // they themselves and a platform operator can.
   bool creator = 10;
+  // guarded is true when other owners cannot change this person's role or rights or remove them:
+  // the team's creator, and every owner while the team has no recorded creator (refused as
+  // no_creator until a platform operator records one). They themselves and an operator can.
+  bool guarded = 11;
 }
 
 // TeamInvite is one invite of the calling team.

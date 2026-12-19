@@ -313,7 +313,29 @@ func (s *Server) SetTeamMemberAccess(ctx context.Context, req *pb_admin.SetTeamM
 		return nil, peopleErr(ctx, "read grants", err)
 	}
 	perms := append(append([]entity.AdminPermission{}, grants...), keptGrants(p.w.Features, prior)...)
-	ch, err := s.applyAccess(ctx, m.Handle, perms, accessPlane{
+	ch, err := s.applyAccess(ctx, m.Handle, perms, s.memberPlane(ctx, p, m))
+	if err != nil {
+		return nil, err
+	}
+	s.peopleAudit(ctx, p, "member_access", map[string]string{"handle": ch.Handle, "grants": grantsDetail(grants)})
+	tm := &pb_admin.TeamMember{
+		Username:    m.Handle,
+		Email:       m.Email.String,
+		Role:        roleMember,
+		You:         m.Handle == authsrv.GetAdminUsername(ctx) && !p.w.Operator,
+		Permissions: grantsPB(sections, grants),
+		Creator:     m.Creator,
+		Guarded:     m.Guarded(),
+	}
+	if m.LastSeenAt.Valid {
+		tm.LastSeenAt = timestamppb.New(m.LastSeenAt.Time)
+	}
+	return &pb_admin.SetTeamMemberAccessResponse{Member: tm}, nil
+}
+
+// memberPlane is the control plane of an access write to member m of p's team.
+func (s *Server) memberPlane(ctx context.Context, p peopleCtx, m platformstore.ConsoleMember) accessPlane {
+	return accessPlane{
 		revoke: func() (platformstore.MemberChange, error) {
 			return s.platform.store.RevokeMemberSessions(ctx, platformstore.MemberChangeParams{
 				TeamID: p.w.Team.ID, UserID: m.UserID, Actor: p.actor(), Now: time.Now().UTC(),
@@ -331,23 +353,7 @@ func (s *Server) SetTeamMemberAccess(ctx context.Context, req *pb_admin.SetTeamM
 			}
 			return "", false, nil
 		},
-	})
-	if err != nil {
-		return nil, err
 	}
-	s.peopleAudit(ctx, p, "member_access", map[string]string{"handle": ch.Handle, "grants": grantsDetail(grants)})
-	tm := &pb_admin.TeamMember{
-		Username:    m.Handle,
-		Email:       m.Email.String,
-		Role:        roleMember,
-		You:         m.Handle == authsrv.GetAdminUsername(ctx) && !p.w.Operator,
-		Permissions: grantsPB(sections, grants),
-		Creator:     m.Creator,
-	}
-	if m.LastSeenAt.Valid {
-		tm.LastSeenAt = timestamppb.New(m.LastSeenAt.Time)
-	}
-	return &pb_admin.SetTeamMemberAccessResponse{Member: tm}, nil
 }
 
 // accessPlane is the control-plane half of an access write, cut out so the staging order is tested

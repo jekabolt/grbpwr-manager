@@ -28,22 +28,32 @@ var (
 	// ErrCreatorTarget: another owner tried to change the team's creator (role or removal). Only the
 	// creator changes their own membership; an entered operator still may.
 	ErrCreatorTarget = errors.New("platformstore: target is the team's creator")
+	// ErrNoCreator: the team has no recorded creator (team #1 predates the record) and another
+	// owner tried to change or remove an owner. Until an operator records the creator
+	// (SetTeamCreator) every owner is guarded from the others; an entered operator still may.
+	ErrNoCreator = errors.New("platformstore: the team has no recorded creator")
 )
 
-// checkCreatorTx refuses a change of the team's creator made by anyone but the creator or an
-// operator. team.created_by never changes after the team is created, so a plain read is enough.
-func checkCreatorTx(ctx context.Context, tx *sqlx.Tx, teamID, userID int64, a Actor) error {
+// checkCreatorTx refuses a change of a guarded member made by anyone but that member or an
+// operator: the team's creator; and, while the team has no recorded creator, every owner (fail
+// closed: nothing says which owner the team belongs to, so none may act on another). created_by
+// changes only by an operator (SetTeamCreator); a plain read is enough: a change racing that write
+// is judged by the creator just before or just after it, both a state the operator chose.
+func checkCreatorTx(ctx context.Context, tx *sqlx.Tx, teamID, userID int64, targetOwner bool, a Actor) error {
 	if a.Operator || a.UserID == userID {
 		return nil
 	}
-	var by int64
-	if err := tx.GetContext(ctx, &by, `SELECT COALESCE(created_by, 0) FROM team WHERE id = ?`, teamID); err != nil {
+	var by sql.NullInt64
+	if err := tx.GetContext(ctx, &by, `SELECT created_by FROM team WHERE id = ?`, teamID); err != nil {
 		if isNoRows(err) {
 			return ErrTeamNotFound
 		}
 		return fmt.Errorf("platformstore: read team creator: %w", err)
 	}
-	if by == userID {
+	switch {
+	case !by.Valid && targetOwner:
+		return ErrNoCreator
+	case by.Valid && by.Int64 == userID:
 		return ErrCreatorTarget
 	}
 	return nil
@@ -400,7 +410,7 @@ WHERE m.team_id = ? AND m.user_id = ? AND m.status = 'active' FOR UPDATE`, teamI
 			return fmt.Errorf("platformstore: lock member: %w", err)
 		}
 		out.Handle, out.WasOwner = m.Handle, m.Role == "owner"
-		if err := checkCreatorTx(ctx, tx, teamID, userID, p.Actor); err != nil {
+		if err := checkCreatorTx(ctx, tx, teamID, userID, out.WasOwner, p.Actor); err != nil {
 			return err
 		}
 		if role == m.Role {

@@ -43,6 +43,15 @@ func seedConsole(t *testing.T, st *platformstore.Store) (ann, bob, op int64) {
 	return 101, 102, 103
 }
 
+// setCreator records uid as the team's creator straight in the fixture (a creator may have left the
+// team since: created_by is kept).
+func setCreator(t *testing.T, st *platformstore.Store, teamID, uid int64) {
+	t.Helper()
+	if _, err := st.DB().Exec(`UPDATE team SET created_by = ? WHERE id = ?`, uid, teamID); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestConsoleTeamsAndStatus(t *testing.T) {
 	st := openFresh(t)
 	ctx := context.Background()
@@ -132,9 +141,11 @@ func TestApproveDecline(t *testing.T) {
 func TestMembersLastOwnerAndSessions(t *testing.T) {
 	st := openFresh(t)
 	ctx := context.Background()
-	ann, bob, _ := seedConsole(t, st)
+	ann, bob, op := seedConsole(t, st)
 	now := time.Now().UTC()
-	// Both owners' team-side rows confirmed: only the last-owner rule decides here.
+	// Both owners' team-side rows confirmed, the recorded creator someone outside these changes:
+	// only the last-owner rule decides here.
+	setCreator(t, st, 2, op)
 	by := func(actor, target int64) platformstore.MemberChangeParams {
 		return platformstore.MemberChangeParams{TeamID: 2, UserID: target, Actor: platformstore.Actor{UserID: actor},
 			MirrorOwners: []int64{ann, bob}, Now: now}
@@ -188,6 +199,7 @@ func TestPeopleChangesRecheckActor(t *testing.T) {
 	st := openFresh(t)
 	ctx := context.Background()
 	ann, bob, op := seedConsole(t, st)
+	setCreator(t, st, 2, op) // a creator outside these changes: only the actor re-check decides here
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	both := []int64{ann, bob}
 	by := func(a platformstore.Actor, target int64) platformstore.MemberChangeParams {
