@@ -25,7 +25,10 @@ const (
 	// is never renewed (teams O §5).
 	RootSessionTTL = 30 * 24 * time.Hour
 	// SignInCodeTTL is the provider sign-in code's lifetime (single use, hashed).
-	SignInCodeTTL     = 60 * time.Second
+	SignInCodeTTL = 60 * time.Second
+	// BridgeRootTTL caps a root session opened from a team session (IssueRootSignInCode); it also
+	// never outlives the device it came from (bridge.go).
+	BridgeRootTTL     = time.Hour
 	PendingTeamTTL    = 48 * time.Hour
 	InviteLetterTTL   = 7 * 24 * time.Hour
 	CodeFailureWindow = 24 * time.Hour
@@ -56,6 +59,8 @@ const (
 	// once across the process (memory).
 	MaxLogoSetsPerHr = 30
 	MaxLogoDecodes   = 2
+	// MaxRootCodesPerHr bounds IssueRootSignInCode per account (one per `teams` click).
+	MaxRootCodesPerHr = 60
 	// PasswordFailureWindow / MaxPasswordFailures are the persistent password-guess budget for one
 	// (login, trusted source) pair. The eleventh attempt is refused before a password check.
 	PasswordFailureWindow = time.Minute

@@ -316,21 +316,21 @@ func TestSignInCodeOnce(t *testing.T) {
 	if _, err := st.CompleteProviderSignIn(ctx, google("s-ann", "ann@x.io", true, true), providerParams("ann@x.io", now, '1')); err != nil {
 		t.Fatal(err)
 	}
-	ex, err := st.ExchangeSignInCode(ctx, hex64('1'), "sroot000000000000000000000000001", now.Add(10*time.Second))
+	ex, err := st.ExchangeSignInCode(ctx, hex64('1'), "sroot000000000000000000000000001", "", platformstore.SessionLiveness{}, now.Add(10*time.Second))
 	if err != nil || ex.User.ID != 101 || ex.EnterTeamID != 0 {
 		t.Fatalf("exchange: %+v %v", ex, err)
 	}
-	if live, err := st.RootSessionLive(ctx, "sroot000000000000000000000000001", 101, now.Add(-time.Hour)); err != nil || !live {
+	if _, live, err := st.RootSessionChain(ctx, "sroot000000000000000000000000001", 101, platformstore.SessionLiveness{RootNotBefore: now.Add(-time.Hour)}); err != nil || !live {
 		t.Fatalf("root session not live: %v %v", live, err)
 	}
-	if _, err := st.ExchangeSignInCode(ctx, hex64('1'), "sroot000000000000000000000000002", now.Add(11*time.Second)); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeSignInCode(ctx, hex64('1'), "sroot000000000000000000000000002", "", platformstore.SessionLiveness{}, now.Add(11*time.Second)); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("second exchange: %v, want ErrTokenInvalid", err)
 	}
 	// A fresh code, exchanged a moment after its 60 s.
 	if _, err := st.CompleteProviderSignIn(ctx, google("s-ann", "ann@x.io", true, true), providerParams("ann@x.io", now, '2')); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.ExchangeSignInCode(ctx, hex64('2'), "sroot000000000000000000000000003", now.Add(time.Minute+time.Millisecond)); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeSignInCode(ctx, hex64('2'), "sroot000000000000000000000000003", "", platformstore.SessionLiveness{}, now.Add(time.Minute+time.Millisecond)); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("late exchange: %v, want ErrTokenInvalid", err)
 	}
 	var sessions int
@@ -341,7 +341,7 @@ func TestSignInCodeOnce(t *testing.T) {
 	if err := st.IssueSignInCode(ctx, 101, 2, platformstore.NewToken{TokenHash: hex64('3'), ExpiresAt: now.Add(time.Minute)}, now); err != nil {
 		t.Fatal(err)
 	}
-	if ex, err := st.ExchangeSignInCode(ctx, hex64('3'), "sroot000000000000000000000000004", now); err != nil || ex.EnterTeamID != 2 {
+	if ex, err := st.ExchangeSignInCode(ctx, hex64('3'), "sroot000000000000000000000000004", "", platformstore.SessionLiveness{}, now); err != nil || ex.EnterTeamID != 2 {
 		t.Fatalf("invite exchange: %+v %v", ex, err)
 	}
 	// An operator gets no code.
@@ -350,7 +350,7 @@ func TestSignInCodeOnce(t *testing.T) {
 	}
 }
 
-// RootSessionLive is absolute: 30 days from the session's creation, never renewed by use.
+// A root session is absolute (RootSessionChain): 30 days from the session's creation, never renewed by use.
 func TestRootSessionAbsolute(t *testing.T) {
 	st := openFresh(t)
 	ctx := context.Background()
@@ -367,17 +367,17 @@ func TestRootSessionAbsolute(t *testing.T) {
 	if _, err := st.DB().Exec(`UPDATE user_session SET last_seen_at = ? WHERE sid = 'sold0000000000000000000000000000'`, now); err != nil {
 		t.Fatal(err)
 	}
-	if live, err := st.RootSessionLive(ctx, "sold0000000000000000000000000000", 101, now.Add(-ttl)); err != nil || live {
+	if live, err := rootLive(st, ctx, "sold0000000000000000000000000000", 101, now.Add(-ttl)); err != nil || live {
 		t.Fatalf("31-day-old root session live=%v %v", live, err)
 	}
-	if live, err := st.RootSessionLive(ctx, "syng0000000000000000000000000000", 101, now.Add(-ttl)); err != nil || !live {
+	if live, err := rootLive(st, ctx, "syng0000000000000000000000000000", 101, now.Add(-ttl)); err != nil || !live {
 		t.Fatalf("29-day-old root session live=%v %v", live, err)
 	}
 	// Another account's sid, and a team session's, are not this account's root session.
-	if live, _ := st.RootSessionLive(ctx, "syng0000000000000000000000000000", 102, now.Add(-ttl)); live {
+	if live, _ := rootLive(st, ctx, "syng0000000000000000000000000000", 102, now.Add(-ttl)); live {
 		t.Fatal("root session live for another account")
 	}
-	if live, _ := st.RootSessionLive(ctx, "sann0000000000000000000000000000", 101, now.Add(-ttl)); live {
+	if live, _ := rootLive(st, ctx, "sann0000000000000000000000000000", 101, now.Add(-ttl)); live {
 		t.Fatal("a team session passed as a root session")
 	}
 }
@@ -404,7 +404,7 @@ func TestRootSignOutTree(t *testing.T) {
 	handoff('2')
 	handoff('3') // stays unused
 	for i, c := range []byte{'1', '2'} {
-		if _, err := st.ExchangeHandoff(ctx, hex64(c), 2, fmt.Sprintf("schild%026d", i), now); err != nil {
+		if _, err := st.ExchangeHandoff(ctx, hex64(c), 2, fmt.Sprintf("schild%026d", i), platformstore.SessionLiveness{}, now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -412,7 +412,7 @@ func TestRootSignOutTree(t *testing.T) {
 	if err := st.RevokeSession(ctx, "schild00000000000000000000000001", now); err != nil {
 		t.Fatal(err)
 	}
-	if live, _ := st.RootSessionLive(ctx, root, 101, now.Add(-time.Hour)); !live {
+	if live, _ := rootLive(st, ctx, root, 101, now.Add(-time.Hour)); !live {
 		t.Fatal("a team sign-out ended the root session")
 	}
 
@@ -430,7 +430,7 @@ func TestRootSignOutTree(t *testing.T) {
 	if err := db.Get(&n, `SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND used_at IS NULL`, hex64('3')); err != nil || n != 0 {
 		t.Fatalf("unused hand-off still live after the root sign-out: %d %v", n, err)
 	}
-	if _, err := st.ExchangeHandoff(ctx, hex64('3'), 2, "schild00000000000000000000000009", now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeHandoff(ctx, hex64('3'), 2, "schild00000000000000000000000009", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("hand-off after root sign-out: %v", err)
 	}
 	// Sessions not opened from this root (ann's own team session, bob's) are untouched.
@@ -447,4 +447,10 @@ func sortedStrings(in []string) []string {
 		}
 	}
 	return out
+}
+
+// rootLive is RootSessionChain's liveness for a session opened after notBefore.
+func rootLive(st *platformstore.Store, ctx context.Context, sid string, userID int64, notBefore time.Time) (bool, error) {
+	_, live, err := st.RootSessionChain(ctx, sid, userID, platformstore.SessionLiveness{RootNotBefore: notBefore})
+	return live, err
 }

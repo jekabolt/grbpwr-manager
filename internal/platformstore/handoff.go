@@ -2,6 +2,7 @@ package platformstore
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -127,7 +128,7 @@ WHERE m.user_id = ? AND m.team_id = ? AND m.status = 'active' AND t.status IN ('
 	return m, true, nil
 }
 
-// IssueHandoff inserts a hand-off row (purpose handoff, no code) for the user into the team, only
+// IssueHandoff inserts a hand-off row (purpose handoff, no typed code) for the user into the team, only
 // while the root session rootSID that asked for it is still live: the session row is locked, so a
 // password change (which revokes the session and expires unused hand-offs in one transaction)
 // either sees the new row and expires it, or has revoked the session first (ErrTokenInvalid). The
@@ -136,10 +137,15 @@ WHERE m.user_id = ? AND m.team_id = ? AND m.status = 'active' AND t.status IN ('
 // delete waiting on the team row sees the new code and consumes it. The code carries rootSID as
 // parent_sid — a root session, or an operator's console session — and the exchange copies it to the
 // team session it opens (ExchangeHandoff, ExchangeOperatorHandoff): logging that device out ends the
-// team session and expires the code if it is still unused.
+// team session and expires the code if it is still unused. A bridged root (one with a parent_sid,
+// see bridge.go) is carried the same way; ExchangeHandoff re-reads it and opens the team session in
+// its chain. t.CodeHash, when set, is the browser's challenge (64 hex) and binds the code to the
+// browser that asked: ExchangeHandoff then needs its verifier.
 func (s *Store) IssueHandoff(ctx context.Context, userID int64, rootSID string, t NewToken, now time.Time) error {
 	t.Purpose = "handoff"
-	t.CodeHash = ""
+	if t.CodeHash != "" && len(t.CodeHash) != 64 {
+		return errors.New("platformstore: a hand-off challenge is 64 hex")
+	}
 	if t.TeamID <= 0 {
 		return errors.New("platformstore: a hand-off needs a team")
 	}
@@ -169,10 +175,13 @@ WHERE sid = ? AND user_id = ? AND revoked_at IS NULL FOR SHARE`, rootSID, userID
 	})
 }
 
-// HandoffResult is an exchanged hand-off: the account and its membership in the team.
+// HandoffResult is an exchanged hand-off: the account and its membership in the team. Bridge is
+// set when the hand-off came from a bridged root: the head of the device chain the team session
+// joined.
 type HandoffResult struct {
 	User   User
 	Member MemberTeam
+	Bridge *BridgeHead
 }
 
 // ExchangeHandoff consumes a hand-off for teamID and opens a team session sid; the membership row is
@@ -180,8 +189,17 @@ type HandoffResult struct {
 // row (FOR SHARE) and the account come first (lock order at DeleteTeam): a delete either commits
 // before (status deleted: refused) or waits for this commit and revokes the session. A team still
 // being provisioned answers ErrTeamNotReady and leaves the hand-off alive (the page retries);
-// everything else wrong is ErrTokenInvalid.
-func (s *Store) ExchangeHandoff(ctx context.Context, tokenHash string, teamID int64, sid string, now time.Time) (HandoffResult, error) {
+// everything else wrong is ErrTokenInvalid. A code issued with a challenge is spent only with its
+// verifier (a wrong one leaves it for its own browser). A hand-off whose parent is a bridged root
+// needs that root unrevoked and its chain's head unrevoked and live within l; the team session joins
+// the chain.
+func (s *Store) ExchangeHandoff(ctx context.Context, tokenHash string, teamID int64, sid string, l SessionLiveness, now time.Time) (HandoffResult, error) {
+	return s.ExchangeHandoffFor(ctx, tokenHash, "", teamID, sid, l, now)
+}
+
+// ExchangeHandoffFor is ExchangeHandoff with the browser's verifier ("" = none: a bound code is
+// refused).
+func (s *Store) ExchangeHandoffFor(ctx context.Context, tokenHash, verifier string, teamID int64, sid string, l SessionLiveness, now time.Time) (HandoffResult, error) {
 	uid, err := s.handoffUser(ctx, tokenHash)
 	if err != nil {
 		return HandoffResult{}, err
@@ -210,6 +228,28 @@ WHERE token_hash = ? AND purpose = 'handoff' FOR UPDATE`, tokenHash); err != nil
 		if t.UsedAt.Valid || !t.ExpiresAt.After(now) || !t.TeamID.Valid || t.TeamID.Int64 != teamID || t.UserID != u.ID {
 			return ErrTokenInvalid
 		}
+		if t.CodeHash.Valid && !VerifierMatches(t.CodeHash.String, verifier) {
+			return ErrTokenInvalid // bound to another browser
+		}
+		parent := t.ParentSID.String
+		var bridge *BridgeHead
+		if parent != "" {
+			var pp []sql.NullString
+			if err := tx.SelectContext(ctx, &pp, `SELECT parent_sid FROM user_session WHERE sid = ? AND user_id = ? AND aud = 'root'`,
+				parent, u.ID); err != nil {
+				return fmt.Errorf("platformstore: hand-off parent: %w", err)
+			}
+			if len(pp) > 0 && pp[0].Valid { // a bridged root
+				o, head, ok, err := bridgeChainTx(ctx, tx, parent, u.ID, l)
+				if err != nil {
+					return err
+				}
+				if !ok || o.Aud != SessionRoot {
+					return ErrTokenInvalid
+				}
+				parent, bridge = o.Chain, &head
+			}
+		}
 		var m MemberTeam
 		err = tx.GetContext(ctx, &m, `SELECT m.team_id, t.slug, t.name, m.role, t.status
 FROM team_member m JOIN team t ON t.id = m.team_id
@@ -233,10 +273,10 @@ WHERE m.user_id = ? AND m.team_id = ? AND m.status = 'active' FOR UPDATE OF m`, 
 		if err := consumeTx(ctx, tx, t.ID, now); err != nil {
 			return err
 		}
-		if err := createSessionTx(ctx, tx, sid, u.ID, teamID, SessionTeam, t.ParentSID.String, u.CredGen, now); err != nil {
+		if err := createSessionTx(ctx, tx, sid, u.ID, teamID, SessionTeam, parent, u.CredGen, now); err != nil {
 			return err
 		}
-		res = HandoffResult{User: u, Member: m}
+		res = HandoffResult{User: u, Member: m, Bridge: bridge}
 		return nil
 	})
 	return res, err

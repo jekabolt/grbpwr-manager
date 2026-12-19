@@ -310,7 +310,7 @@ func TestTeamSessionNeedsActiveMembership(t *testing.T) {
 	if err := st.IssueHandoff(ctx, bob, "sbob1000000000000000000000000000", platformstore.NewToken{TeamID: 2, TokenHash: h("h"), ExpiresAt: now.Add(time.Minute)}, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.ExchangeHandoff(ctx, h("h"), 2, "sbob3000000000000000000000000000", now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeHandoff(ctx, h("h"), 2, "sbob3000000000000000000000000000", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("hand-off after removal: %v", err)
 	}
 

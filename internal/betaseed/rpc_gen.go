@@ -4423,6 +4423,14 @@ func (c *Client) AuthIssueHandoff(ctx context.Context, in *auth.IssueHandoffRequ
 	return out, nil
 }
 
+func (c *Client) AuthIssueRootSignInCode(ctx context.Context, in *auth.IssueRootSignInCodeRequest) (*auth.IssueRootSignInCodeResponse, error) {
+	out := new(auth.IssueRootSignInCodeResponse)
+	if err := c.call(ctx, "POST", "/api/auth/issue-root-sign-in-code", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *Client) AuthJoinLinkInfo(ctx context.Context, in *auth.JoinLinkInfoRequest) (*auth.JoinLinkInfoResponse, error) {
 	out := new(auth.JoinLinkInfoResponse)
 	if err := c.call(ctx, "POST", "/api/auth/join-link-info", in, out); err != nil {

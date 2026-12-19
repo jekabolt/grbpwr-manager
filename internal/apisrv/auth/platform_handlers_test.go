@@ -37,6 +37,7 @@ func TestPlatformRPCsOffWithoutControlPlane(t *testing.T) {
 		"CreateTeam":           func() error { _, err := s.CreateTeam(ctx, &auth.CreateTeamRequest{}); return err },
 		"GetSignInOptions":     func() error { _, err := s.GetSignInOptions(ctx, &auth.GetSignInOptionsRequest{}); return err },
 		"ExchangeSignInCode":   func() error { _, err := s.ExchangeSignInCode(ctx, &auth.ExchangeSignInCodeRequest{}); return err },
+		"IssueRootSignInCode":  func() error { _, err := s.IssueRootSignInCode(ctx, &auth.IssueRootSignInCodeRequest{}); return err },
 		"SetTeamLogo":          func() error { _, err := s.SetTeamLogo(ctx, &auth.SetTeamLogoRequest{}); return err },
 		"GetTeamCard":          func() error { _, err := s.GetTeamCard(ctx, &auth.GetTeamCardRequest{}); return err },
 	}

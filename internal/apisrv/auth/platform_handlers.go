@@ -216,6 +216,14 @@ func (s *Server) ExchangeSignInCode(ctx context.Context, req *auth.ExchangeSignI
 	return svc.ExchangeSignInCode(ctx, req)
 }
 
+func (s *Server) IssueRootSignInCode(ctx context.Context, req *auth.IssueRootSignInCodeRequest) (*auth.IssueRootSignInCodeResponse, error) {
+	svc, err := s.identity()
+	if err != nil {
+		return nil, err
+	}
+	return svc.IssueRootSignInCode(ctx, bearer(ctx), req)
+}
+
 func (s *Server) SetTeamLogo(ctx context.Context, req *auth.SetTeamLogoRequest) (*auth.SetTeamLogoResponse, error) {
 	svc, err := s.identity()
 	if err != nil {
