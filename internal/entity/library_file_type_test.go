@@ -9,6 +9,8 @@ func TestFileTypeOf(t *testing.T) {
 	}{
 		{"image/vnd.dxf", "a.dxf", LibraryFileTypeDxf},
 		{"application/dxf", "a", LibraryFileTypeDxf},
+		{"application/octet-stream", "jacket.RUL", LibraryFileTypeDxf},
+		{"", "jacket.rul", LibraryFileTypeDxf},
 		{"application/octet-stream", "Pattern.DXF", LibraryFileTypeDxf},
 		{"application/pdf", "a.pdf", LibraryFileTypePdf},
 		{"", "scan.pdf", LibraryFileTypePdf},
