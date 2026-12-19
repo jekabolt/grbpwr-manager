@@ -530,6 +530,22 @@ WHERE m.team_id = ? AND u.email = ?`, j.teamID, email)
 	}
 	_, err = j.svc.SignIn(ctxFrom("10.9.1.3", ""), &auth.SignInRequest{Login: fresh, Password: "Any-Pass-7715", Target: auth.SignInTarget_SIGN_IN_TARGET_ROOT})
 	wantCode(t, err, codes.Unauthenticated, "password sign-in of a provider-made account")
+
+	// A suspended team: the password form's word, team_read_only; no account, no membership, the
+	// invite still open.
+	const late = "delivered+o3susp@resend.dev"
+	tok3, inviteID3 := j.invite(late, writeProducts)
+	j.setStatus("suspended")
+	e.idp.SetClaims(googleID("g-o3-susp", late, "resend.dev"))
+	if code, key := e.run("google", url.Values{"target": {"invite"}, "invite_token": {tok3}, "terms_accepted": {"true"}},
+		teamOrigin); code != "" || key != oauthflow.KeyTeamReadOnly {
+		t.Fatalf("invite to a suspended team: code %t, key %q", code != "", key)
+	}
+	if n := j.oauthCount(`SELECT COUNT(*) FROM platform_user WHERE email = ?`, late) + joined(late) +
+		j.oauthCount(`SELECT COUNT(*) FROM team_invite WHERE id = ? AND accepted_at IS NOT NULL`, inviteID3); n != 0 {
+		t.Fatalf("an invite to a suspended team wrote %d rows", n)
+	}
+	j.setStatus("active")
 }
 
 // An invite whose provider identity is already another account's (teams O3): the subject is linked

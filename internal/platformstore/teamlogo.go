@@ -115,7 +115,8 @@ func (s *Store) EnterableTeamBySlug(ctx context.Context, slug string) (tenant.Te
 }
 
 // TeamLogoBySlug reads the logo of the team at this address for the public logo route. ok=false
-// when the team has no logo, does not exist, or is deleted or pending — one answer for all of them.
+// when the team has no logo, does not exist, or is not one a person may enter now (enterableStatuses:
+// deleted, pending, awaiting review, being set up) — one answer for all of them.
 func (s *Store) TeamLogoBySlug(ctx context.Context, slug string) (TeamLogo, time.Time, bool, error) {
 	var rows []struct {
 		PNG       []byte    `db:"png"`
@@ -124,7 +125,7 @@ func (s *Store) TeamLogoBySlug(ctx context.Context, slug string) (TeamLogo, time
 	}
 	if err := s.db.SelectContext(ctx, &rows, `SELECT l.png, l.sha256, l.updated_at
 FROM team t JOIN team_logo l ON l.team_id = t.id
-WHERE t.slug = ? AND t.status NOT IN ('deleted', 'pending')`, slug); err != nil {
+WHERE t.slug = ? AND t.status IN `+enterableStatuses, slug); err != nil {
 		return TeamLogo{}, time.Time{}, false, fmt.Errorf("platformstore: team logo: %w", err)
 	}
 	if len(rows) == 0 {
@@ -134,12 +135,12 @@ WHERE t.slug = ? AND t.status NOT IN ('deleted', 'pending')`, slug); err != nil 
 }
 
 // TeamLogoMetaBySlug reads only a logo's validators and byte size. ok=false has the same meaning as
-// TeamLogoBySlug: no logo, unknown address, pending team or deleted team.
+// TeamLogoBySlug: no logo, unknown address, or a team not enterable now.
 func (s *Store) TeamLogoMetaBySlug(ctx context.Context, slug string) (TeamLogoMeta, bool, error) {
 	var rows []TeamLogoMeta
 	if err := s.db.SelectContext(ctx, &rows, `SELECT l.sha256, OCTET_LENGTH(l.png) AS size, l.updated_at
 FROM team t JOIN team_logo l ON l.team_id = t.id
-WHERE t.slug = ? AND t.status NOT IN ('deleted', 'pending')`, slug); err != nil {
+WHERE t.slug = ? AND t.status IN `+enterableStatuses, slug); err != nil {
 		return TeamLogoMeta{}, false, fmt.Errorf("platformstore: team logo metadata: %w", err)
 	}
 	if len(rows) == 0 {
@@ -154,7 +155,7 @@ func (s *Store) TeamLogoPNGBySlug(ctx context.Context, slug, sha string) ([]byte
 	var rows [][]byte
 	if err := s.db.SelectContext(ctx, &rows, `SELECT l.png
 FROM team t JOIN team_logo l ON l.team_id = t.id
-WHERE t.slug = ? AND t.status NOT IN ('deleted', 'pending') AND l.sha256 = ?`, slug, sha); err != nil {
+WHERE t.slug = ? AND t.status IN `+enterableStatuses+` AND l.sha256 = ?`, slug, sha); err != nil {
 		return nil, false, fmt.Errorf("platformstore: team logo content: %w", err)
 	}
 	if len(rows) == 0 {

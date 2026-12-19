@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 )
 
 // `new team`, the root list and the team logo in the store (teams O §7, §11, §12).
@@ -223,7 +224,7 @@ func TestListMyTeams(t *testing.T) {
 	}
 }
 
-// The logo: set, replace, remove; the public read is the same "none" for a deleted or pending team;
+// The logo: set, replace, remove; the public read is the same "none" for a team not enterable now;
 // it goes with its team on the pending sweep and on a declined review.
 func TestTeamLogo(t *testing.T) {
 	st := openFresh(t)
@@ -281,6 +282,29 @@ func TestTeamLogo(t *testing.T) {
 	if png, sha, ok := read("acme"); !ok || png != "two" || sha != hex64('2') {
 		t.Fatalf("replace: %q %q %v", png, sha, ok)
 	}
+	// The public logo route's three reads answer only for a team a person may enter now, the card's
+	// rule (tenant.Status.Enterable), for every status.
+	for _, status := range []tenant.Status{tenant.StatusPending, tenant.StatusReview, tenant.StatusProvisioning,
+		tenant.StatusActive, tenant.StatusSuspended, tenant.StatusDeleted} {
+		if _, err := st.DB().Exec(`UPDATE team SET status = ? WHERE id = 2`, string(status)); err != nil {
+			t.Fatal(err)
+		}
+		_, _, full := read("acme")
+		_, meta, err := st.TeamLogoMetaBySlug(ctx, "acme")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, content, err := st.TeamLogoPNGBySlug(ctx, "acme", hex64('2'))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := status.Enterable(); full != want || meta != want || content != want {
+			t.Errorf("%s: logo %v, metadata %v, content %v; want %v", status, full, meta, content, want)
+		}
+	}
+	if _, err := st.DB().Exec(`UPDATE team SET status = 'active' WHERE id = 2`); err != nil {
+		t.Fatal(err)
+	}
 	if shas, err := st.TeamLogoSHAs(ctx, []int64{2, 3}); err != nil || len(shas) != 1 || shas[2] != hex64('2') {
 		t.Fatalf("shas %v %v", shas, err)
 	}
@@ -297,8 +321,8 @@ func TestTeamLogo(t *testing.T) {
 		t.Fatalf("removed logo sha %q %v", sha, err)
 	}
 
-	// Logos created with a team remain public in review and provisioning, but cannot be mutated by a
-	// team session before the team is active.
+	// Logos created with a team are kept in review and provisioning but not public until the team may
+	// be entered, and cannot be mutated by a team session before the team is active.
 	if _, err := st.DB().Exec(`INSERT INTO team_logo (team_id, png, sha256) VALUES
  (3, 'x', ?), (4, 'x', ?)`, hex64('3'), hex64('3')); err != nil {
 		t.Fatal(err)
@@ -308,8 +332,10 @@ func TestTeamLogo(t *testing.T) {
 			t.Fatalf("team %d logo mutation: %v, want ErrWrongTeamStatus", id, err)
 		}
 	}
-	if _, _, ok := read("wait"); !ok {
-		t.Fatal("a team in review has no public logo")
+	for _, slug := range []string{"wait", "prov"} {
+		if _, _, ok := read(slug); ok {
+			t.Fatalf("%s: a team not open yet serves its logo", slug)
+		}
 	}
 
 	// Deleted: not served, not settable; the row waits for the wipe and is back on restore.
