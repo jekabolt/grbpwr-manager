@@ -111,7 +111,8 @@ type MemberPasswordParams struct {
 	Now            time.Time
 	// Set: the new password's hash, the letter's "by" name and its sign-in link (the team's home).
 	Hash, From, Link string
-	// Reset: the address's hourly cap of reset letters and the reset letter (platformauth.ResetLetter).
+	// Reset: the address's hourly cap of reset letters (resetLettersTx: those since the account's last
+	// password change) and the reset letter (platformauth.ResetLetter).
 	MaxPerHour int
 	Letter     MakeLetter
 	// The audit row, written in the same transaction: the caller's IP and whether the caller is an
@@ -309,9 +310,9 @@ WHERE id = ?`, a.TeamID, nullID(a.ActorID), a.Now.UTC(), u.ID); err != nil {
 // SendMemberReset queues the «forgot password» letter (the same token and letter as
 // RequestPasswordReset) for a member of the team, on an owner's request. Nothing about the account
 // changes until the member uses the letter. Refused: ErrNoEmail (no address to send to),
-// ErrLetterCap (the address got the hourly maximum of reset letters, resetLettersSinceTx: invites
-// and other letters do not count), ErrMemberPasswordCap (the team's hourly
-// maximum on this member), and the shared checks of memberPasswordTargetTx. The audit row goes in
+// ErrLetterCap (the address got the hourly maximum of reset letters since the account's last
+// password change, resetLettersTx: invites and other letters do not count), ErrMemberPasswordCap
+// (the team's hourly maximum on this member), and the shared checks of memberPasswordTargetTx. The audit row goes in
 // the same transaction. Answers the member's handle.
 func (s *Store) SendMemberReset(ctx context.Context, p MemberPasswordParams) (string, error) {
 	if p.Letter == nil {
@@ -327,7 +328,7 @@ func (s *Store) SendMemberReset(ctx context.Context, p MemberPasswordParams) (st
 			return ErrNoEmail
 		}
 		if p.MaxPerHour > 0 {
-			n, err := resetLettersSinceTx(ctx, tx, u.Email.String, p.Now.Add(-time.Hour))
+			n, err := resetLettersTx(ctx, tx, u, p.Now)
 			if err != nil {
 				return err
 			}

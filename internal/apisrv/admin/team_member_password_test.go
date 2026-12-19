@@ -240,15 +240,19 @@ func TestTeamMemberPasswordFlow(t *testing.T) {
 	require.Equal(t, 1, count(`SELECT COUNT(*) FROM platform_audit WHERE action = 'member_password_reset' AND actor_user_id = 101`))
 	require.Equal(t, "OK", msg(reset(ann, "carl")))
 	require.Equal(t, "ResourceExhausted letter_cap", msg(reset(ann, "carl")))
-	// Three owner resets and a set: the person's own «forgot password» still goes (the place the
-	// owner cannot take), on the public path's own cap.
+	// A set expires every reset link, and the letters before it hold no place (only the reset
+	// letters since the last password change count): the person's own «forgot password» goes, on
+	// the public path's own cap, then the owner's reset once more, then the owner's cap holds.
 	require.Equal(t, "OK", msg(set(ann, "carl", "carl-third-password")))
+	require.Zero(t, count(`SELECT COUNT(*) FROM email_token WHERE user_id = 103 AND purpose = 'reset' AND used_at IS NULL`),
+		"the set expired the reset links")
 	own, err := st.RequestPasswordReset(context.Background(), "carl@x.io", time.Now().UTC(), platformauth.MaxLettersPerEmailHr,
 		platformauth.ResetLetter(cfg, "carl@x.io", "", time.Now().UTC()))
 	require.NoError(t, err)
 	require.True(t, own, "the person's own reset letter")
+	require.Equal(t, "OK", msg(reset(ann, "carl")))
 	require.Equal(t, 1, count(`SELECT COUNT(*) FROM email_token WHERE user_id = 103 AND purpose = 'reset' AND used_at IS NULL`))
-	require.Equal(t, 3, count(`SELECT COUNT(*) FROM platform_email WHERE to_email = 'carl@x.io' AND template = 'reset'`))
+	require.Equal(t, 4, count(`SELECT COUNT(*) FROM platform_email WHERE to_email = 'carl@x.io' AND template = 'reset'`))
 	require.Equal(t, "ResourceExhausted letter_cap", msg(reset(ann, "carl")))
 	// The other team does not matter to a reset.
 	exec(`UPDATE team_member SET status = 'active' WHERE team_id = 3 AND user_id = 102`)

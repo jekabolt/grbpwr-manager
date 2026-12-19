@@ -233,7 +233,8 @@ type ProviderResult struct {
 //   - no identity yet: an empty email, or one not verified or not authoritative → ErrProviderUnverified
 //     before any lookup; else the account by email: none → a new one (active, verified now,
 //     unusable hash, no team, no terms) with the identity; an operator's → ErrProviderOperator;
-//     disabled → ErrProviderDisabled; active → the identity is added, the password untouched;
+//     disabled → ErrProviderDisabled; active → the identity is added, the password untouched, a
+//     team-set password's mark and trail too (the address is proved; they guard CompleteGoogleLink);
 //     pending → the pre-hijack claim: its pending teams deleted with their logos, the password
 //     made unusable through changeCredentialsTx (sessions revoked, hand-off and sign-in codes
 //     expired), live verify / reset letters expired, status active, email verified now, the
@@ -308,6 +309,12 @@ func (s *Store) completeProvider(ctx context.Context, in ProviderSignIn, p Provi
 		case u.Status == UserDeleted:
 			return deletedAccountErr(u, p.Now)
 		case u.Status == UserActive:
+			// The mark and the trail (password_set_team, password_set_at) are not checked here, on
+			// purpose, and stay as they are. This branch needs the provider's verified, authoritative
+			// word for the account's own address: proof of the inbox, the same a reset letter asks.
+			// They close something else: a Google linked from inside a session by whoever knows the
+			// set password (CompleteGoogleLink, still refused). An account with no email never gets
+			// here: the account is found by its address.
 			res = ProviderResult{UserID: u.ID, Linked: true}
 		case u.Status == UserPending:
 			var cerr error

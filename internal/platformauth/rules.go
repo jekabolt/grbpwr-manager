@@ -17,7 +17,7 @@ import (
 // Lifetimes (02-DESIGN §4, §5, §8).
 const (
 	VerifyTTL      = 24 * time.Hour
-	ResetTTL       = time.Hour
+	ResetTTL       = time.Hour // at least platformstore.ResetLetterWindow, the letters' cap window
 	RestoreTTL     = time.Hour // a restore letter (RequestAccountRestore, a sign-up with a deleted account's email)
 	HandoffTTL     = 60 * time.Second
 	HandoffLongTTL = 10 * time.Minute // issued by VerifyEmail / AcceptInvite
