@@ -205,3 +205,112 @@ AND email_verified_at IS NOT NULL`, su.UserID); n != 1 {
 		t.Fatal("the sign-up's confirm letter still works after the claim")
 	}
 }
+
+// s1SignUpIntact: the half-finished sign-up of su is as it was before an accept that failed: the
+// account pending with its own password, its pending team, its join intent and its confirm letter.
+func s1SignUpIntact(t *testing.T, st *platformstore.Store, su platformstore.SignUpResult) {
+	t.Helper()
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_user WHERE id = ? AND status = 'pending' AND password_hash = 'h'`,
+		su.UserID); n != 1 {
+		t.Fatal("the failed accept changed the pending account (status or password)")
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM team WHERE id = ? AND status = 'pending'`, su.TeamID); n != 1 {
+		t.Fatal("the failed accept deleted the sign-up's pending team")
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_join_intent WHERE user_id = ?`, su.UserID); n != 1 {
+		t.Fatal("the failed accept deleted the sign-up's join intent")
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE user_id = ? AND purpose = 'verify' AND used_at IS NULL`,
+		su.UserID); n != 1 {
+		t.Fatal("the failed accept spent the sign-up's confirm letter")
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM team_member WHERE team_id = 2 AND user_id = ? AND status = 'active'`,
+		su.UserID); n != 0 {
+		t.Fatal("the failed accept made a member")
+	}
+}
+
+// An accept that fails after the reservation (the team admins row cannot be written, or the invite
+// is resent or revoked between the steps) leaves the person's pending sign-up whole; the invite is
+// still accepted afterwards, and only then is the sign-up claimed.
+func TestInviteAcceptFailureAfterReserveKeepsSignUp(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	seedConsole(t, st)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	su := signUpPending(t, st, "half", now)
+	if _, err := st.DB().Exec(`INSERT INTO platform_join_intent (user_id, team_id, gen, created_at) VALUES (?, 2, 1, ?)`,
+		su.UserID, now); err != nil {
+		t.Fatal(err)
+	}
+	inv := s1Invite(t, st, 2, "half@x.io", 'i', now)
+	accept := func(h byte, at time.Time, stage func(context.Context, platformstore.Invite, string) error) (platformstore.AcceptResult, error) {
+		return st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: hex64(h), Now: at,
+			PasswordMatches: func(hash string) bool { return hash == "typed-at-accept" },
+			NewPasswordHash: "typed-at-accept",
+			Handoff:         platformstore.NewToken{TokenHash: hex64('j'), ExpiresAt: at.Add(time.Hour)},
+			Stage:           stage})
+	}
+
+	// The team admins row cannot be written.
+	if _, err := accept('i', now.Add(time.Minute), func(context.Context, platformstore.Invite, string) error {
+		return errors.New("team database down")
+	}); err == nil {
+		t.Fatal("accept with a failing team admins row succeeded")
+	}
+	s1SignUpIntact(t, st, su)
+	if n := countRows(t, st, `SELECT COUNT(*) FROM team_invite WHERE id = ? AND accepted_at IS NULL`, inv.ID); n != 1 {
+		t.Fatal("the failed accept consumed the invite")
+	}
+
+	// The invite is resent between the steps: the old link stops, the sign-up stays.
+	if _, err := accept('i', now.Add(2*time.Minute), func(context.Context, platformstore.Invite, string) error {
+		return s1Resend(st, 2, inv.ID, 'k', now.Add(2*time.Minute))
+	}); !errors.Is(err, platformstore.ErrTokenInvalid) {
+		t.Fatalf("accept of a link resent between the steps = %v, want ErrTokenInvalid", err)
+	}
+	s1SignUpIntact(t, st, su)
+
+	// The resent invite is accepted: now the sign-up is claimed.
+	res, err := accept('k', now.Add(3*time.Minute), nil)
+	if err != nil || res.UserID != su.UserID || res.TeamSlug != "acme" {
+		t.Fatalf("accept after the failures = %+v, %v", res, err)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_user WHERE id = ? AND status = 'active' AND password_hash = 'typed-at-accept'`,
+		su.UserID); n != 1 {
+		t.Fatal("account not claimed by the successful accept")
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM team WHERE id = ?`, su.TeamID); n != 0 {
+		t.Fatal("the sign-up's pending team survived the successful accept")
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_join_intent WHERE user_id = ?`, su.UserID); n != 0 {
+		t.Fatal("the sign-up's join intent survived the successful accept")
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM team_member WHERE team_id = 2 AND user_id = ? AND status = 'active'`, su.UserID); n != 1 {
+		t.Fatal("not an active member after the successful accept")
+	}
+}
+
+// The invite is revoked between the steps: refused, and the sign-up is whole.
+func TestInviteAcceptRevokedAfterReserveKeepsSignUp(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	seedConsole(t, st)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	su := signUpPending(t, st, "half", now)
+	if _, err := st.DB().Exec(`INSERT INTO platform_join_intent (user_id, team_id, gen, created_at) VALUES (?, 2, 1, ?)`,
+		su.UserID, now); err != nil {
+		t.Fatal(err)
+	}
+	inv := s1Invite(t, st, 2, "half@x.io", 'i', now)
+	_, err := st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: hex64('i'), Now: now.Add(time.Minute),
+		PasswordMatches: func(string) bool { return false }, NewPasswordHash: "typed-at-accept",
+		Handoff: platformstore.NewToken{TokenHash: hex64('j'), ExpiresAt: now.Add(time.Hour)},
+		Stage: func(context.Context, platformstore.Invite, string) error {
+			return st.RevokeInvite(ctx, 2, inv.ID, platformstore.Actor{UserID: 101}, now.Add(time.Minute))
+		}})
+	if !errors.Is(err, platformstore.ErrTokenInvalid) {
+		t.Fatalf("accept of an invite revoked between the steps = %v, want ErrTokenInvalid", err)
+	}
+	s1SignUpIntact(t, st, su)
+}

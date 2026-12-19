@@ -122,14 +122,15 @@ type AcceptResult struct {
 // AcceptInvite consumes an invite in four steps, so the team's admins row is never usable while
 // the control plane has not made the member active:
 //
-//  1. reserve (one commit): the account (existing → its password must match; pending → activated
-//     with the new password; none → created with the chosen handle, email counted verified) and a
+//  1. reserve (one commit): the account (existing → its password must match; pending → left as it
+//     is, claimed in step 3; none → created with the chosen handle, email counted verified) and a
 //     'joining' membership (sign-in and hand-off read only 'active'); an invite for a person who is
 //     already an active member is refused (ErrAlreadyMember) and changes nothing;
 //  2. Stage writes the member's admins row DISABLED with the invite's rights and the team-side
 //     join_pending marker;
-//  3. activate (one commit): the membership becomes active, the invite is consumed, the hand-off
-//     inserted;
+//  3. activate (one commit): a pending account is claimed (activated with the new password, what its
+//     sign-up left waiting dropped) in the same commit that consumes the invite, so a join that fails
+//     before it leaves the sign-up whole; the membership becomes active, the hand-off inserted;
 //  4. Enable re-reads the membership and enables the row through the team-side compare-and-set.
 //
 // The marker lives in the team database, so enabling and clearing it are one write, and any
@@ -150,7 +151,7 @@ func (s *Store) AcceptInvite(ctx context.Context, p AcceptParams) (AcceptResult,
 		}
 		p.Provider = &in
 	}
-	res, inv, err := s.reserveInvite(ctx, p)
+	res, inv, claim, err := s.reserveInvite(ctx, p)
 	if err != nil {
 		return AcceptResult{}, err
 	}
@@ -159,7 +160,7 @@ func (s *Store) AcceptInvite(ctx context.Context, p AcceptParams) (AcceptResult,
 			return AcceptResult{}, fmt.Errorf("platformstore: team admins row: %w", err)
 		}
 	}
-	if err := s.activateInvite(ctx, p, inv, res.UserID); err != nil {
+	if err := s.activateInvite(ctx, p, inv, res.UserID, claim); err != nil {
 		return AcceptResult{}, err
 	}
 	res.TeamID, res.TeamSlug = inv.TeamID, inv.TeamSlug
@@ -236,16 +237,18 @@ func (s *Store) inviteTeam(ctx context.Context, tokenHash string) (int64, string
 	return row.TeamID, row.Email, nil
 }
 
-// reserveInvite is step 1 of AcceptInvite.
-func (s *Store) reserveInvite(ctx context.Context, p AcceptParams) (AcceptResult, Invite, error) {
+// reserveInvite is step 1 of AcceptInvite. claim: the account is a pending sign-up, to be claimed
+// by step 3 (password path only; the provider path claims it here, as a provider sign-in would).
+func (s *Store) reserveInvite(ctx context.Context, p AcceptParams) (AcceptResult, Invite, bool, error) {
 	teamID, inviteEmail, err := s.inviteTeam(ctx, p.TokenHash)
 	if err != nil {
-		return AcceptResult{}, Invite{}, err
+		return AcceptResult{}, Invite{}, false, err
 	}
 	var (
 		res   AcceptResult
 		inv   Invite
 		swept []int64
+		claim bool
 	)
 	err = s.withPendingAccountTeamLocks(ctx, inviteEmail,
 		func(context.Context) ([]int64, error) { return []int64{teamID}, nil },
@@ -257,7 +260,7 @@ func (s *Store) reserveInvite(ctx context.Context, p AcceptParams) (AcceptResult
 			}
 			return err
 		}, func(tx *sqlx.Tx, u User, userErr error) error {
-			res, swept = AcceptResult{}, nil
+			res, swept, claim = AcceptResult{}, nil, false
 			var err error
 			if p.Provider != nil {
 				if res, swept, err = reserveProviderAccountTx(ctx, tx, inv, p, u, userErr); err != nil {
@@ -298,30 +301,9 @@ WHERE team_id = ? AND user_id = ? AND status = 'active'`, inv.TeamID, u.ID); err
 				}
 				res.UserID, res.Handle = u.ID, u.Handle
 			case u.Status == UserPending:
-				// The invite proves the inbox: the half-finished sign-up becomes a verified account.
-				// Whoever typed the sign-up's password loses it, and with it what that sign-up left
-				// waiting (as a provider claim and a repeated sign-up do): its pending teams (locked
-				// above by withPendingAccountTeamLocks), its join intent and its confirm letters.
-				gone, err := deletePendingTeamsTx(ctx, tx, `created_by = ? AND status = 'pending'`, u.ID)
-				if err != nil {
-					return fmt.Errorf("platformstore: drop pending teams of invited user: %w", err)
-				}
-				swept = gone
-				if _, err := tx.ExecContext(ctx, `DELETE FROM platform_join_intent WHERE user_id = ?`, u.ID); err != nil {
-					return fmt.Errorf("platformstore: clear join intent of invited user: %w", err)
-				}
-				if _, err := tx.ExecContext(ctx, `UPDATE email_token SET used_at = ?
-WHERE user_id = ? AND purpose IN ('verify', 'verify_join', 'reset') AND used_at IS NULL`, p.Now, u.ID); err != nil {
-					return fmt.Errorf("platformstore: expire letters of invited user: %w", err)
-				}
-				if _, err := tx.ExecContext(ctx, `UPDATE platform_user SET password_hash = ?, status = 'active',
-email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?`, p.NewPasswordHash, p.Now, u.ID); err != nil {
-					return fmt.Errorf("platformstore: activate invited user: %w", err)
-				}
-				if err := setNamesIfEmptyTx(ctx, tx, u.ID, p.FirstName, p.LastName); err != nil {
-					return err
-				}
-				res.UserID, res.Handle = u.ID, u.Handle
+				// Claimed in step 3, in the commit that consumes the invite (claimInvitedPendingTx): a
+				// join that fails before it leaves the sign-up as it was.
+				res.UserID, res.Handle, claim = u.ID, u.Handle, true
 			case u.Status == UserDeleted:
 				// After the password, as for an active account: only its holder learns it is deleted.
 				if p.PasswordMatches == nil || !p.PasswordMatches(u.PasswordHash) {
@@ -336,7 +318,7 @@ email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?`, p.NewPasswordH
 	for _, id := range swept {
 		s.dir.Invalidate(id)
 	}
-	return res, inv, err
+	return res, inv, claim, err
 }
 
 // reserveMembershipTx is step 1's 'joining' membership (an active one stays active).
@@ -437,7 +419,60 @@ WHERE team_id = ? AND user_id = ? AND status = 'active'`, inv.TeamID, u.ID); err
 }
 
 // activateInvite is step 3 of AcceptInvite: the team and the invite are re-checked under lock.
-func (s *Store) activateInvite(ctx context.Context, p AcceptParams, reserved Invite, userID int64) error {
+// claim: the account was a pending sign-up at step 1; it is claimed here, in the commit that consumes
+// the invite, under the same locks as step 1 (its pending teams, the team, the invite, the account).
+func (s *Store) activateInvite(ctx context.Context, p AcceptParams, reserved Invite, userID int64, claim bool) error {
+	if claim {
+		var (
+			inv   Invite
+			swept []int64
+		)
+		err := s.withPendingAccountTeamLocks(ctx, reserved.Email,
+			func(context.Context) ([]int64, error) { return []int64{reserved.TeamID}, nil },
+			func(tx *sqlx.Tx) error {
+				var err error
+				inv, err = lockLiveInviteTx(ctx, tx, reserved.TeamID, p.TokenHash, p.Now)
+				if err == nil && inv.ID != reserved.ID {
+					return ErrTokenInvalid
+				}
+				return err
+			}, func(tx *sqlx.Tx, u User, userErr error) error {
+				swept = nil
+				switch {
+				case errors.Is(userErr, ErrUserNotFound):
+					return ErrTokenInvalid // swept or replaced between the steps
+				case userErr != nil:
+					return userErr
+				case u.ID != userID:
+					return ErrTokenInvalid
+				case u.Status == UserDeleted:
+					// As in step 1: only the holder of the password learns the account is deleted.
+					if p.PasswordMatches == nil || !p.PasswordMatches(u.PasswordHash) {
+						return ErrWrongPassword
+					}
+					return deletedAccountErr(u, p.Now)
+				case u.Status == UserPending:
+					gone, err := claimInvitedPendingTx(ctx, tx, u.ID, p)
+					if err != nil {
+						return err
+					}
+					swept = gone
+				case u.Status == UserActive:
+					// The sign-up was confirmed (or claimed) between the steps: the account now has a
+					// password the person accepting did not prove.
+					if p.PasswordMatches == nil || !p.PasswordMatches(u.PasswordHash) {
+						return ErrWrongPassword
+					}
+				default:
+					return ErrTokenInvalid
+				}
+				return finishInviteTx(ctx, tx, p, inv, userID)
+			})
+		for _, id := range swept {
+			s.dir.Invalidate(id)
+		}
+		return err
+	}
 	return s.inTx(ctx, func(tx *sqlx.Tx) error {
 		inv, err := lockLiveInviteTx(ctx, tx, reserved.TeamID, p.TokenHash, p.Now)
 		if err != nil {
@@ -463,50 +498,83 @@ func (s *Store) activateInvite(ctx context.Context, p AcceptParams, reserved Inv
 		if u.Status != UserActive {
 			return ErrTokenInvalid
 		}
-		// A membership coming back (joining → active) starts clean: every older session of the person
-		// in this team is revoked, so nothing from before a removal comes back to life with it.
-		var prev string
-		if err := tx.GetContext(ctx, &prev, `SELECT status FROM team_member WHERE team_id = ? AND user_id = ? FOR UPDATE`,
-			inv.TeamID, userID); err != nil && !isNoRows(err) {
-			return fmt.Errorf("platformstore: lock membership: %w", err)
-		}
-		if prev == "joining" {
-			if _, err := revokeTeamSessionsTx(ctx, tx, userID, inv.TeamID, p.Now); err != nil {
-				return err
-			}
-		}
-		// Only the reservation (or a membership that was already active) turns active: a member removed
-		// between the steps stays removed. A reservation turning active is a membership that starts, so
-		// it owes the first entry (P0 §4); an active one keeps its flag. entry_pending is assigned before
-		// status, so it reads the old status.
-		r, err := tx.ExecContext(ctx, `UPDATE team_member SET role = ?, entry_pending = IF(status = 'joining', 1, entry_pending),
-status = 'active'
-WHERE team_id = ? AND user_id = ? AND status IN ('joining', 'active')`, inv.Role, inv.TeamID, userID)
-		if err != nil {
-			return fmt.Errorf("platformstore: activate membership: %w", err)
-		}
-		if n, _ := r.RowsAffected(); n == 0 {
-			var st string
-			if err := tx.GetContext(ctx, &st, `SELECT status FROM team_member WHERE team_id = ? AND user_id = ?`, inv.TeamID, userID); err != nil || st != "active" {
-				return ErrTokenInvalid
-			}
-		}
-		r, err = tx.ExecContext(ctx, `UPDATE team_invite SET accepted_at = ? WHERE id = ? AND accepted_at IS NULL`, p.Now, inv.ID)
-		if err != nil {
-			return fmt.Errorf("platformstore: accept invite: %w", err)
-		}
-		if n, _ := r.RowsAffected(); n != 1 {
-			return ErrTokenInvalid
-		}
-		if err := closePendingJoinRequestsTx(ctx, tx, inv.TeamID, userID, p.Now); err != nil {
+		return finishInviteTx(ctx, tx, p, inv, userID)
+	})
+}
+
+// claimInvitedPendingTx: the invite proves the inbox, so the half-finished sign-up becomes a verified
+// account with the password typed at accept. Whoever typed the sign-up's password loses it, and with
+// it what that sign-up left waiting (as a provider claim and a repeated sign-up do): its pending teams
+// (locked by withPendingAccountTeamLocks), its join intent and its confirm and reset letters. Returns
+// the team ids deleted.
+func claimInvitedPendingTx(ctx context.Context, tx *sqlx.Tx, userID int64, p AcceptParams) ([]int64, error) {
+	gone, err := deletePendingTeamsTx(ctx, tx, `created_by = ? AND status = 'pending'`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("platformstore: drop pending teams of invited user: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM platform_join_intent WHERE user_id = ?`, userID); err != nil {
+		return nil, fmt.Errorf("platformstore: clear join intent of invited user: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE email_token SET used_at = ?
+WHERE user_id = ? AND purpose IN ('verify', 'verify_join', 'reset') AND used_at IS NULL`, p.Now, userID); err != nil {
+		return nil, fmt.Errorf("platformstore: expire letters of invited user: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE platform_user SET password_hash = ?, status = 'active',
+email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?`, p.NewPasswordHash, p.Now, userID); err != nil {
+		return nil, fmt.Errorf("platformstore: activate invited user: %w", err)
+	}
+	if err := setNamesIfEmptyTx(ctx, tx, userID, p.FirstName, p.LastName); err != nil {
+		return nil, err
+	}
+	return gone, nil
+}
+
+// finishInviteTx is the rest of step 3, once the invite and the account are checked under lock: the
+// membership turns active, the invite is consumed, the hand-off inserted.
+func finishInviteTx(ctx context.Context, tx *sqlx.Tx, p AcceptParams, inv Invite, userID int64) error {
+	// A membership coming back (joining → active) starts clean: every older session of the person
+	// in this team is revoked, so nothing from before a removal comes back to life with it.
+	var prev string
+	if err := tx.GetContext(ctx, &prev, `SELECT status FROM team_member WHERE team_id = ? AND user_id = ? FOR UPDATE`,
+		inv.TeamID, userID); err != nil && !isNoRows(err) {
+		return fmt.Errorf("platformstore: lock membership: %w", err)
+	}
+	if prev == "joining" {
+		if _, err := revokeTeamSessionsTx(ctx, tx, userID, inv.TeamID, p.Now); err != nil {
 			return err
 		}
-		h := p.Handoff
-		h.Purpose, h.CodeHash, h.TeamID = "handoff", "", inv.TeamID
-		if p.Provider != nil {
-			// The provider path lands on the root page: a sign-in code that names the team.
-			h.Purpose, h.ParentSID = "signin", ""
+	}
+	// Only the reservation (or a membership that was already active) turns active: a member removed
+	// between the steps stays removed. A reservation turning active is a membership that starts, so
+	// it owes the first entry (P0 §4); an active one keeps its flag. entry_pending is assigned before
+	// status, so it reads the old status.
+	r, err := tx.ExecContext(ctx, `UPDATE team_member SET role = ?, entry_pending = IF(status = 'joining', 1, entry_pending),
+status = 'active'
+WHERE team_id = ? AND user_id = ? AND status IN ('joining', 'active')`, inv.Role, inv.TeamID, userID)
+	if err != nil {
+		return fmt.Errorf("platformstore: activate membership: %w", err)
+	}
+	if n, _ := r.RowsAffected(); n == 0 {
+		var st string
+		if err := tx.GetContext(ctx, &st, `SELECT status FROM team_member WHERE team_id = ? AND user_id = ?`, inv.TeamID, userID); err != nil || st != "active" {
+			return ErrTokenInvalid
 		}
-		return insertTokenTx(ctx, tx, userID, h, p.Now)
-	})
+	}
+	r, err = tx.ExecContext(ctx, `UPDATE team_invite SET accepted_at = ? WHERE id = ? AND accepted_at IS NULL`, p.Now, inv.ID)
+	if err != nil {
+		return fmt.Errorf("platformstore: accept invite: %w", err)
+	}
+	if n, _ := r.RowsAffected(); n != 1 {
+		return ErrTokenInvalid
+	}
+	if err := closePendingJoinRequestsTx(ctx, tx, inv.TeamID, userID, p.Now); err != nil {
+		return err
+	}
+	h := p.Handoff
+	h.Purpose, h.CodeHash, h.TeamID = "handoff", "", inv.TeamID
+	if p.Provider != nil {
+		// The provider path lands on the root page: a sign-in code that names the team.
+		h.Purpose, h.ParentSID = "signin", ""
+	}
+	return insertTokenTx(ctx, tx, userID, h, p.Now)
 }
