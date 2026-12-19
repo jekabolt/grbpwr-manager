@@ -36,7 +36,11 @@ const (
 	MaxUserCodeFailures  = 10 // wrong codes per account and trusted source before that source locks
 	MaxCodeTriesPerIPHr  = 30
 	MaxLettersPerEmailHr = 3
-	MaxSignUpsPerIPHr    = 5
+	// MaxOwnerResetLettersHr caps the reset letters a team owner sends a member's address
+	// (SendTeamMemberPasswordReset), counted with every letter to that address in the hour: one
+	// place under MaxLettersPerEmailHr always stays with the person's own «forgot password».
+	MaxOwnerResetLettersHr = MaxLettersPerEmailHr - 1
+	MaxSignUpsPerIPHr      = 5
 	// MaxResetRequestsPerIPMin bounds the public, generic password-reset request path before its
 	// timing-equalizing PBKDF2 check.
 	MaxResetRequestsPerIPMin = 10

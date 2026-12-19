@@ -32,7 +32,8 @@ import (
 const (
 	memberPasswordWindow = time.Hour
 	// memberPasswordCalls caps one caller's password actions (both kinds together) in one team per
-	// hour. A reset letter is also under the address's own hourly cap (letter_cap).
+	// hour. A reset letter is also under the address's own hourly cap (letter_cap), one place below
+	// it (platformauth.MaxOwnerResetLettersHr): the person's own «forgot password» always goes.
 	memberPasswordCalls = 20
 )
 
@@ -112,7 +113,7 @@ func (s *Server) SendTeamMemberPasswordReset(ctx context.Context, req *pb_admin.
 	now := time.Now().UTC()
 	_, err = s.platform.store.SendMemberReset(ctx, platformstore.MemberPasswordParams{
 		TeamID: p.w.Team.ID, UserID: m.UserID, Actor: p.actor(), Now: now,
-		MaxPerHour: platformauth.MaxLettersPerEmailHr,
+		MaxPerHour: platformauth.MaxOwnerResetLettersHr,
 		Letter:     platformauth.ResetLetter(s.platform.cfg, m.Email.String, p.w.Team.Slug, now),
 		IP:         middleware.GetClientIP(ctx), Operator: p.w.Operator,
 	})

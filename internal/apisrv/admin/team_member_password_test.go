@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	authsrv "github.com/jekabolt/grbpwr-manager/internal/apisrv/auth"
 	"github.com/jekabolt/grbpwr-manager/internal/auth/pwhash"
 	mocks "github.com/jekabolt/grbpwr-manager/internal/dependency/mocks"
 	"github.com/jekabolt/grbpwr-manager/internal/feature"
+	"github.com/jekabolt/grbpwr-manager/internal/platformauth"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	"github.com/jekabolt/grbpwr-manager/internal/tenantbind"
@@ -206,22 +208,24 @@ func TestTeamMemberPasswordFlow(t *testing.T) {
 	require.Equal(t, "FailedPrecondition other_team", msg(set(ann, "carl", "carl-other-password")))
 	exec(`UPDATE platform_user SET is_operator = 0 WHERE id = 103`)
 
-	// No email (an account whose address was given up): neither a reset nor a set — a set marks
-	// the account until a reset by letter or code, and with no address that mark would never lift.
+	// No email (every team #1 account; no way to add one exists): no reset, but a set works — the
+	// only way back in — sends no letter and marks the account as any set does. With no address
+	// the mark cannot lift: a known limit, accepted (the account joins no other team anyway,
+	// TestEmaillessAccountJoinsNoOtherTeam).
 	exec(`INSERT INTO platform_user (id, email, handle, password_hash, status) VALUES (104, NULL, 'dan', 'h', 'active')`)
 	exec(`INSERT INTO team_member (team_id, user_id, role, status) VALUES (2, 104, 'member', 'active')`)
-	require.Equal(t, [2]bool{false, false}, flags(ann)["dan"])
+	require.Equal(t, [2]bool{false, true}, flags(ann)["dan"])
 	require.Equal(t, "FailedPrecondition no_email", msg(reset(ann, "dan")))
 	letters := count(`SELECT COUNT(*) FROM platform_email`)
-	require.Equal(t, "FailedPrecondition no_email", msg(set(ann, "dan", "dan-new-password")))
-	require.Equal(t, "h", hashOf(104))
+	require.Equal(t, "OK", msg(set(ann, "dan", "dan-new-password")))
+	require.NoError(t, ph.Validate("dan-new-password", hashOf(104)))
 	require.Equal(t, letters, count(`SELECT COUNT(*) FROM platform_email`))
-	require.Zero(t, count(`SELECT COUNT(*) FROM platform_user WHERE id = 104 AND password_set_team IS NOT NULL`))
-	require.Zero(t, count(`SELECT COUNT(*) FROM platform_audit WHERE action = 'member_password_set'
- AND JSON_UNQUOTE(JSON_EXTRACT(detail, '$.handle')) = 'dan'`))
+	require.Equal(t, 1, count(`SELECT COUNT(*) FROM platform_user WHERE id = 104 AND password_set_team = 2 AND password_set_by = 101`))
+	require.Equal(t, 1, count(`SELECT COUNT(*) FROM platform_audit WHERE action = 'member_password_set'
+ AND JSON_UNQUOTE(JSON_EXTRACT(detail, '$.handle')) = 'dan' AND JSON_UNQUOTE(JSON_EXTRACT(detail, '$.letter')) = 'false'`))
 
-	// Reset: the «forgot password» letter (link and code), nothing else changes; three an hour to
-	// one address.
+	// Reset: the «forgot password» letter (link and code), nothing else changes; two an hour to
+	// one address, one place below the address's own cap.
 	freshWindow()
 	carlHash := hashOf(103)
 	require.Equal(t, "OK", msg(reset(ann, "carl")))
@@ -235,7 +239,16 @@ func TestTeamMemberPasswordFlow(t *testing.T) {
 	require.Equal(t, carlHash, hashOf(103))
 	require.Equal(t, 1, count(`SELECT COUNT(*) FROM platform_audit WHERE action = 'member_password_reset' AND actor_user_id = 101`))
 	require.Equal(t, "OK", msg(reset(ann, "carl")))
-	require.Equal(t, "OK", msg(reset(ann, "carl")))
+	require.Equal(t, "ResourceExhausted letter_cap", msg(reset(ann, "carl")))
+	// Three owner resets and a set: the person's own «forgot password» still goes (the place the
+	// owner cannot take), on the public path's own cap.
+	require.Equal(t, "OK", msg(set(ann, "carl", "carl-third-password")))
+	own, err := st.RequestPasswordReset(context.Background(), "carl@x.io", time.Now().UTC(), platformauth.MaxLettersPerEmailHr,
+		platformauth.ResetLetter(cfg, "carl@x.io", "", time.Now().UTC()))
+	require.NoError(t, err)
+	require.True(t, own, "the person's own reset letter")
+	require.Equal(t, 1, count(`SELECT COUNT(*) FROM email_token WHERE user_id = 103 AND purpose = 'reset' AND used_at IS NULL`))
+	require.Equal(t, 3, count(`SELECT COUNT(*) FROM platform_email WHERE to_email = 'carl@x.io' AND template = 'reset'`))
 	require.Equal(t, "ResourceExhausted letter_cap", msg(reset(ann, "carl")))
 	// The other team does not matter to a reset.
 	exec(`UPDATE team_member SET status = 'active' WHERE team_id = 3 AND user_id = 102`)
