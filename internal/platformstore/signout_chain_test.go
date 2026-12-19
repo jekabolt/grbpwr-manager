@@ -268,6 +268,109 @@ func TestGoogleConnectEndsWithItsDevice(t *testing.T) {
 	}
 }
 
+// Second pass, finding 5: ending one device ends only the Google connects its sessions started.
+// Devices A and B (a root with a team session each) both have a connect in flight — one at the
+// ticket, one with its state stored — and A is ended each way the account can end it: its own log
+// out, «sign out» of it from B (SignOutRoot) and «sign out the others» from B. B's connect then
+// completes; A's tickets and states are spent and a connect A started, even one whose state was
+// spent before, does not complete.
+func TestGoogleConnectOutlivesAnotherDeviceSignOut(t *testing.T) {
+	const uid = 872
+	ends := []struct {
+		name string
+		end  func(context.Context, *platformstore.Store, time.Time) error
+	}{
+		{"log out", func(ctx context.Context, st *platformstore.Store, now time.Time) error {
+			out, err := st.SignOutDevice(ctx, s3RootOut(uid, s3SID("cnA")), now)
+			if err == nil && !out.Valid {
+				err = errors.New("log out found no session")
+			}
+			return err
+		}},
+		{"sign out from another device", func(ctx context.Context, st *platformstore.Store, now time.Time) error {
+			_, err := st.SignOutRoot(ctx, s3SID("cnA"), uid, now)
+			return err
+		}},
+		{"sign out the others", func(ctx context.Context, st *platformstore.Store, now time.Time) error {
+			_, err := st.SignOutOtherDevices(ctx, uid, s3SID("cnB"), s23Live(now), now)
+			return err
+		}},
+	}
+	for _, e := range ends {
+		t.Run(e.name, func(t *testing.T) {
+			st := openFresh(t)
+			ctx := context.Background()
+			now := time.Now().UTC().Truncate(time.Millisecond)
+			s23Exec(t, st, `INSERT INTO platform_user (id, email, handle, password_hash, status, created_at) VALUES
+ (?, 's3-cn@x.io', 's3-cn', 'hash', 'active', NOW(3) - INTERVAL 1 DAY)`, uid)
+			s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud, parent_sid, created_at, last_seen_at) VALUES
+ (?, ?, NULL, 'root', NULL, ?, ?), (?, ?, 88, 'team', ?, ?, ?), (?, ?, NULL, 'root', NULL, ?, ?), (?, ?, 88, 'team', ?, ?, ?)`,
+				s3SID("cnA"), uid, now, now, s3SID("cnAt"), uid, s3SID("cnA"), now, now,
+				s3SID("cnB"), uid, now, now, s3SID("cnBt"), uid, s3SID("cnB"), now, now)
+			state := func(c byte, by string) {
+				t.Helper()
+				if err := st.CreateOAuthState(ctx, platformstore.OAuthState{StateHash: hex64(c), BinderHash: hex64(c + 1),
+					Provider: platformstore.ProviderGoogle, Target: platformstore.OAuthTargetLink, PKCEVerifier: "verifier", Nonce: "nonce",
+					LinkUserID: uid, LinkSID: s3SID(by)}, now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for c, by := range map[byte]string{'a': "cnAt", 'c': "cnBt"} {
+				if err := st.CreateLinkTicket(ctx, hex64(c), uid, s3SID(by), "", now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			state('e', "cnA")
+			state('g', "cnB")
+			// A connect A's team session started whose state was spent before A ends (Google's
+			// callback still on its way).
+			state('i', "cnAt")
+			if _, err := st.ConsumeOAuthState(ctx, hex64('i'), now); err != nil {
+				t.Fatal(err)
+			}
+			google := platformstore.ProviderSignIn{Provider: platformstore.ProviderGoogle, Subject: "g-872", Email: "s3cn@gmail.com",
+				EmailVerified: true, EmailAuthoritative: true}
+			started := now.Add(-time.Minute)
+
+			if err := e.end(ctx, st, now); err != nil {
+				t.Fatal(err)
+			}
+
+			// Device A: every connect it started is over.
+			if _, err := st.ConsumeLinkTicket(ctx, hex64('a'), now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+				t.Fatalf("device A's ticket after it ended = %v, want ErrTokenInvalid", err)
+			}
+			if _, err := st.ConsumeOAuthState(ctx, hex64('e'), now); !errors.Is(err, platformstore.ErrOAuthStateInvalid) {
+				t.Fatalf("device A's state after it ended = %v, want ErrOAuthStateInvalid", err)
+			}
+			for _, by := range []string{"cnAt", "cnA"} {
+				if err := st.CompleteGoogleLink(ctx, uid, s3SID(by), google, started, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+					t.Fatalf("a connect %s started completed after its device ended: %v", by, err)
+				}
+			}
+			if n := countRows(t, st, `SELECT COUNT(*) FROM platform_identity WHERE user_id = ?`, uid); n != 0 {
+				t.Fatalf("%d identities after device A's connects", n)
+			}
+
+			// Device B: its ticket and its state are still good, and its connect completes.
+			lt, err := st.ConsumeLinkTicket(ctx, hex64('c'), now)
+			if err != nil || lt.SID != s3SID("cnBt") {
+				t.Fatalf("device B's ticket = %+v, %v", lt, err)
+			}
+			row, err := st.ConsumeOAuthState(ctx, hex64('g'), now)
+			if err != nil || row.LinkSID != s3SID("cnB") {
+				t.Fatalf("device B's state = %+v, %v", row, err)
+			}
+			if err := st.CompleteGoogleLink(ctx, row.LinkUserID, row.LinkSID, google, started, now); err != nil {
+				t.Fatalf("device B's connect = %v", err)
+			}
+			if n := countRows(t, st, `SELECT COUNT(*) FROM platform_identity WHERE user_id = ? AND provider = 'google'`, uid); n != 1 {
+				t.Fatalf("%d google identities after device B's connect", n)
+			}
+		})
+	}
+}
+
 // 0024 adds the two session columns once and is a no-op on a re-run under the servers' ANSI
 // sql_mode; a ticket and a state from before it keep NULL there.
 func TestLinkSessionMigrationReruns(t *testing.T) {

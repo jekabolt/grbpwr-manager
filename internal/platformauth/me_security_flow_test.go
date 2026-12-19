@@ -112,8 +112,10 @@ func TestDevicesFlow(t *testing.T) {
 	if f.revokedSIDs(profBorisTeamSID) != 0 {
 		t.Fatal("anna ended boris's session")
 	}
-	// A connect in flight dies with a single-device sign-out.
-	if _, err := f.st.DB().Exec(`INSERT INTO oauth_link_ticket (ticket_hash, user_id, expires_at) VALUES (REPEAT('9', 64), 301, NOW(3) + INTERVAL 1 MINUTE)`); err != nil {
+	// A connect in flight on the phone dies with its sign-out; the one this device started goes on.
+	if _, err := f.st.DB().Exec(`INSERT INTO oauth_link_ticket (ticket_hash, user_id, sid, expires_at) VALUES
+ (REPEAT('9', 64), 301, ?, NOW(3) + INTERVAL 1 MINUTE), (REPEAT('8', 64), 301, ?, NOW(3) + INTERVAL 1 MINUTE)`,
+		secPhoneSID, profAnnaTeamSID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.svc.RevokeMySession(alpha, anna, &auth.RevokeMySessionRequest{Key: phoneKey}); err != nil {
@@ -122,9 +124,12 @@ func TestDevicesFlow(t *testing.T) {
 	if f.revokedSIDs(secPhoneSID) != 1 || f.revokedSIDs(secLaptopSID, secLaptopTeamSID, profAnnaRootSID, profAnnaTeamSID) != 0 {
 		t.Fatal("revoke one ended the wrong sessions")
 	}
-	var open int
-	if err := f.st.DB().Get(&open, `SELECT COUNT(*) FROM oauth_link_ticket WHERE user_id = 301 AND used_at IS NULL`); err != nil || open != 0 {
-		t.Fatalf("connect tickets still open after a device sign-out: %d %v", open, err)
+	var open, mine int
+	if err := f.st.DB().Get(&open, `SELECT COUNT(*) FROM oauth_link_ticket WHERE sid = ? AND used_at IS NULL`, secPhoneSID); err != nil || open != 0 {
+		t.Fatalf("the phone's connect still open after its sign-out: %d %v", open, err)
+	}
+	if err := f.st.DB().Get(&mine, `SELECT COUNT(*) FROM oauth_link_ticket WHERE sid = ? AND used_at IS NULL`, profAnnaTeamSID); err != nil || mine != 1 {
+		t.Fatalf("signing out the phone ended this device's connect: %d open, %v", mine, err)
 	}
 	_, err = f.svc.RevokeMySession(alpha, anna, &auth.RevokeMySessionRequest{Key: phoneKey})
 	wantKey(t, err, codes.NotFound, "not_found", "revoke the same device again")

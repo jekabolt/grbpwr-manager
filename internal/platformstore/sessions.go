@@ -386,8 +386,8 @@ type DeviceSignedOut struct {
 
 // SignOutDevice is the public log out (accounts-flow S3): it ends only the device of the presented
 // session, its chain COALESCE(parent_sid, sid) — the root session, every team session handed off from
-// it, a team session opened on its own — with the chain's unused hand-off and sign-in codes, and every
-// Google connect in flight (bound to the account, not to a device, as RevokeMySession ends them).
+// it, a team session opened on its own — with the chain's unused hand-off and sign-in codes and the
+// Google connects in flight its sessions started (revokeChainTx; another device's connect goes on).
 // Other devices of the account and credential_gen are untouched: legacy grbpwr tokens and the other
 // devices keep working. Same checks as SignOutAccount, in the same transaction and lock order (the
 // account first, as SignOutRoot: a hand-off or sign-in exchange either commits before and its new
@@ -405,9 +405,6 @@ func (s *Store) SignOutDevice(ctx context.Context, p AccountSignOut, now time.Ti
 		}
 		sids, err := revokeChainTx(ctx, tx, p.UserID, chain, now)
 		if err != nil {
-			return err
-		}
-		if err := expireLinkFlowsTx(ctx, tx, p.UserID, now); err != nil {
 			return err
 		}
 		out = DeviceSignedOut{Valid: true, SIDs: sids}
@@ -448,9 +445,9 @@ func (s *Store) SignOutOtherDevices(ctx context.Context, userID int64, keep stri
 
 // revokeOtherDevicesTx revokes every unrevoked session of the user whose chain is not keep (any
 // audience, expired ones too), expires the unused hand-off and sign-in codes their root sessions
-// issued, and ends every Google connect in flight (no session is recorded on one). Devices counts
-// the chains that had a live session (l). Inside the caller's transaction, which holds the account
-// FOR UPDATE.
+// issued, and ends the Google connects in flight their sessions started (the kept device's go on).
+// Devices counts the chains that had a live session (l). Inside the caller's transaction, which
+// holds the account FOR UPDATE.
 func revokeOtherDevicesTx(ctx context.Context, tx *sqlx.Tx, userID int64, keep string, l SessionLiveness, now time.Time) (DevicesSignedOut, error) {
 	now = now.UTC()
 	var rows []struct {
@@ -483,7 +480,7 @@ WHERE user_id = ? AND purpose IN ('handoff', 'signin') AND used_at IS NULL AND p
 		now, userID, keep); err != nil {
 		return DevicesSignedOut{}, fmt.Errorf("platformstore: other devices: codes: %w", err)
 	}
-	if err := expireLinkFlowsTx(ctx, tx, userID, now); err != nil {
+	if err := expireChainLinkFlowsTx(ctx, tx, userID, keep, true, now); err != nil {
 		return DevicesSignedOut{}, err
 	}
 	return out, nil

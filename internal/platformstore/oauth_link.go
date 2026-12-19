@@ -252,27 +252,10 @@ COALESCE(SUM(provider <> 'google'), 0) AS other FROM platform_identity WHERE use
 	return removed, nil
 }
 
-// ExpireLinkFlows ends every Google connect of the account in flight (expireLinkFlowsTx) under the
-// account's row lock: a device signed out alone leaves no half-started connect behind.
-func (s *Store) ExpireLinkFlows(ctx context.Context, userID int64, now time.Time) error {
-	if userID <= 0 {
-		return nil
-	}
-	return s.inTx(ctx, func(tx *sqlx.Tx) error {
-		if _, err := lockUserByID(ctx, tx, userID); err != nil {
-			if errors.Is(err, ErrUserNotFound) {
-				return nil
-			}
-			return err
-		}
-		return expireLinkFlowsTx(ctx, tx, userID, now)
-	})
-}
-
 // expireLinkFlowsTx ends every Google connect of the account in flight — its unused tickets and its
 // unused link states — inside the caller's transaction, which holds the account FOR UPDATE: a
-// password change, a reset, a claim or a sign-out of the other devices leaves no half-started
-// connect a stolen session could finish.
+// password change, a reset, a claim, a deletion or a legacy log out leaves no half-started connect a
+// stolen session could finish. A log out of devices ends only theirs: expireChainLinkFlowsTx.
 func expireLinkFlowsTx(ctx context.Context, tx *sqlx.Tx, userID int64, now time.Time) error {
 	now = now.UTC()
 	if _, err := tx.ExecContext(ctx, `UPDATE oauth_link_ticket SET used_at = ? WHERE user_id = ? AND used_at IS NULL`,
@@ -282,6 +265,30 @@ func expireLinkFlowsTx(ctx context.Context, tx *sqlx.Tx, userID int64, now time.
 	if _, err := tx.ExecContext(ctx, `UPDATE oauth_state SET used_at = ? WHERE link_user_id = ? AND used_at IS NULL`,
 		now, userID); err != nil {
 		return fmt.Errorf("platformstore: expire link flows: %w", err)
+	}
+	return nil
+}
+
+// expireChainLinkFlowsTx ends the Google connects in flight that a session of the device chain
+// started — the unused tickets by sid, the unused link states by link_sid (both written since 0024)
+// — or, with others, those a session of any other chain of the account started: a log out of one
+// device leaves a connect another device has in flight alone. A connect with no session recorded
+// (before 0024) is left as it is: CompleteGoogleLink refuses it anyway. Inside the caller's
+// transaction, which holds the account FOR UPDATE.
+func expireChainLinkFlowsTx(ctx context.Context, tx *sqlx.Tx, userID int64, chain string, others bool, now time.Time) error {
+	now = now.UTC()
+	op := "="
+	if others {
+		op = "<>"
+	}
+	sessions := `SELECT s.sid FROM user_session s WHERE s.user_id = ? AND COALESCE(s.parent_sid, s.sid) ` + op + ` ?`
+	if _, err := tx.ExecContext(ctx, `UPDATE oauth_link_ticket SET used_at = ?
+WHERE user_id = ? AND used_at IS NULL AND sid IN (`+sessions+`)`, now, userID, userID, chain); err != nil {
+		return fmt.Errorf("platformstore: expire device link tickets: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE oauth_state SET used_at = ?
+WHERE link_user_id = ? AND used_at IS NULL AND link_sid IN (`+sessions+`)`, now, userID, userID, chain); err != nil {
+		return fmt.Errorf("platformstore: expire device link flows: %w", err)
 	}
 	return nil
 }

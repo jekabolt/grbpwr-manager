@@ -117,10 +117,14 @@ func TestDevicesInStore(t *testing.T) {
 	}
 
 	// Sign out the other devices, keeping A: B and every leftover (expired D, console) end; A, its
-	// expired team session and the other person stay. One live device was signed out (B).
-	s23Exec(t, st, `INSERT INTO oauth_link_ticket (ticket_hash, user_id, expires_at) VALUES (?, 401, ?)`, strings.Repeat("1", 64), now.Add(time.Minute))
-	s23Exec(t, st, `INSERT INTO oauth_state (state_hash, binder_hash, provider, target, pkce_verifier, nonce, link_user_id, expires_at)
- VALUES (?, ?, 'google', 'link', 'v', 'n', 401, ?)`, strings.Repeat("2", 64), strings.Repeat("3", 64), now.Add(10*time.Minute))
+	// expired team session and the other person stay. One live device was signed out (B). Google
+	// connects in flight: B's ticket and state end, A's (from its team session and its root) go on.
+	s23Exec(t, st, `INSERT INTO oauth_link_ticket (ticket_hash, user_id, sid, expires_at) VALUES (?, 401, ?, ?), (?, 401, ?, ?)`,
+		strings.Repeat("1", 64), sid("teamB"), now.Add(time.Minute), strings.Repeat("5", 64), sid("teamA1"), now.Add(time.Minute))
+	s23Exec(t, st, `INSERT INTO oauth_state (state_hash, binder_hash, provider, target, pkce_verifier, nonce, link_user_id, link_sid, expires_at)
+ VALUES (?, ?, 'google', 'link', 'v', 'n', 401, ?, ?), (?, ?, 'google', 'link', 'v', 'n', 401, ?, ?)`,
+		strings.Repeat("2", 64), strings.Repeat("3", 64), sid("teamB"), now.Add(10*time.Minute),
+		strings.Repeat("6", 64), strings.Repeat("7", 64), sid("rootA"), now.Add(10*time.Minute))
 	out, err := st.SignOutOtherDevices(ctx, 401, sid("rootA"), s23Live(now), now)
 	if err != nil {
 		t.Fatal(err)
@@ -137,9 +141,13 @@ func TestDevicesInStore(t *testing.T) {
 		countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND used_at IS NOT NULL`, strings.Repeat("d", 64)) != 1 {
 		t.Fatal("the hand-off code of an ended root is still usable, or A's / the other person's died")
 	}
-	if countRows(t, st, `SELECT COUNT(*) FROM oauth_link_ticket WHERE used_at IS NULL`)+
-		countRows(t, st, `SELECT COUNT(*) FROM oauth_state WHERE used_at IS NULL`) != 0 {
-		t.Fatal("a Google connect in flight survived the sign-out of the other devices")
+	if countRows(t, st, `SELECT COUNT(*) FROM oauth_link_ticket WHERE sid = ? AND used_at IS NULL`, sid("teamB"))+
+		countRows(t, st, `SELECT COUNT(*) FROM oauth_state WHERE link_sid = ? AND used_at IS NULL`, sid("teamB")) != 0 {
+		t.Fatal("a Google connect device B started survived the sign-out of the other devices")
+	}
+	if countRows(t, st, `SELECT COUNT(*) FROM oauth_link_ticket WHERE sid = ? AND used_at IS NULL`, sid("teamA1"))+
+		countRows(t, st, `SELECT COUNT(*) FROM oauth_state WHERE link_sid = ? AND used_at IS NULL`, sid("rootA")) != 2 {
+		t.Fatal("the sign-out of the other devices ended a Google connect of the kept device")
 	}
 	// Again: nothing left to end.
 	if out, err := st.SignOutOtherDevices(ctx, 401, sid("rootA"), s23Live(now), now); err != nil || out.Devices != 0 || len(out.SIDs) != 0 {
@@ -147,15 +155,6 @@ func TestDevicesInStore(t *testing.T) {
 	}
 	if _, err := st.SignOutOtherDevices(ctx, 401, " ", s23Live(now), now); err == nil {
 		t.Fatal("a sign-out without the kept device ran")
-	}
-
-	// Single-device connects end too.
-	s23Exec(t, st, `INSERT INTO oauth_link_ticket (ticket_hash, user_id, expires_at) VALUES (?, 401, ?)`, strings.Repeat("4", 64), now.Add(time.Minute))
-	if err := st.ExpireLinkFlows(ctx, 401, now); err != nil {
-		t.Fatal(err)
-	}
-	if countRows(t, st, `SELECT COUNT(*) FROM oauth_link_ticket WHERE used_at IS NULL`) != 0 {
-		t.Fatal("ExpireLinkFlows left a ticket")
 	}
 
 	// Retention: dead for more than 30 days forgets ip and user agent; the rest keep them.

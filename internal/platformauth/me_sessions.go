@@ -229,11 +229,7 @@ func (s *Service) RevokeMySession(ctx context.Context, token string, req *auth.R
 		return nil, errInternal()
 	}
 	s.revoked(ctx, sids)
-	// A Google connect is bound to the account, not to a device: one the ended device started must
-	// not finish (the caller's own, if any, starts again).
-	if err := s.d.Store.ExpireLinkFlows(ctx, c.UserID, now); err != nil {
-		s.log(ctx, "revoke device: link flows", err)
-	}
+	// SignOutRoot ends the Google connects the ended device started; the caller's own goes on.
 	s.audit(ctx, c.UserID, c.TeamID, "device_signout", nil)
 	return &auth.RevokeMySessionResponse{}, nil
 }

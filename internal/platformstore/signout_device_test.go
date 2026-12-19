@@ -78,13 +78,19 @@ func TestSignOutDeviceEndsOnlyThisDevice(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	seedS3Devices(t, st, now)
-	if _, err := st.DB().Exec(`INSERT INTO oauth_link_ticket (ticket_hash, user_id, expires_at) VALUES (REPEAT('8', 64), ?, ?)`,
-		s3User, now.Add(time.Minute)); err != nil {
+	// A Google connect in flight on each device, started from a team session.
+	if _, err := st.DB().Exec(`INSERT INTO oauth_link_ticket (ticket_hash, user_id, sid, expires_at) VALUES
+ (REPEAT('8', 64), ?, ?, ?), (REPEAT('9', 64), ?, ?, ?)`,
+		s3User, s3SID("a2"), now.Add(time.Minute), s3User, s3SID("b1"), now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
+	openConnect := func(name string) int {
+		return countRows(t, st, `SELECT COUNT(*) FROM oauth_link_ticket WHERE sid = ? AND used_at IS NULL`, s3SID(name))
+	}
 
-	// Log out from team A on device A: the whole device ends — its root, both teams, its code; a
-	// connect in flight too. Device B, the phone and boris stay; no credential generation change.
+	// Log out from team A on device A: the whole device ends — its root, both teams, its code, its
+	// connect in flight. Device B (its connect too), the phone and boris stay; no credential
+	// generation change.
 	out, err := st.SignOutDevice(ctx, s3Team("a1", s3TeamA), now.Add(time.Second))
 	if err != nil || !out.Valid || len(out.SIDs) != 3 {
 		t.Fatalf("device A log out = %+v, %v", out, err)
@@ -98,8 +104,8 @@ func TestSignOutDeviceEndsOnlyThisDevice(t *testing.T) {
 	if s3OpenCodes(t, st, "rootA") != 0 || s3OpenCodes(t, st, "rootB") != 2 {
 		t.Fatal("log out expired the wrong codes")
 	}
-	if got := countRows(t, st, `SELECT COUNT(*) FROM oauth_link_ticket WHERE user_id = ? AND used_at IS NULL`, s3User); got != 0 {
-		t.Fatalf("%d connect tickets open after log out", got)
+	if openConnect("a2") != 0 || openConnect("b1") != 1 {
+		t.Fatalf("after device A's log out: its connect open %d, device B's %d (want 0, 1)", openConnect("a2"), openConnect("b1"))
 	}
 	if g := s3Gen(t, st); g != 0 {
 		t.Fatalf("log out moved credential_gen to %d", g)
@@ -127,7 +133,7 @@ func TestSignOutDeviceEndsOnlyThisDevice(t *testing.T) {
 	if err != nil || !out.Valid || len(out.SIDs) != 3 {
 		t.Fatalf("root log out = %+v, %v", out, err)
 	}
-	if s3Live(t, st, "rootB", "b1", "b2") != 0 || s3OpenCodes(t, st, "rootB") != 0 || s3Live(t, st, "boris") != 1 {
+	if s3Live(t, st, "rootB", "b1", "b2") != 0 || s3OpenCodes(t, st, "rootB") != 0 || openConnect("b1") != 0 || s3Live(t, st, "boris") != 1 {
 		t.Fatal("root log out left device B or ended boris")
 	}
 	if g := s3Gen(t, st); g != 0 {

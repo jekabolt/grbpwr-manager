@@ -510,7 +510,8 @@ WHERE sid = ? AND user_id = ? AND aud = 'root' AND revoked_at IS NULL AND create
 // FOR UPDATE first (so a hand-off or sign-in exchange of the same account, which holds it FOR
 // SHARE, either commits before and its session is found here, or starts after and finds its code
 // spent), then the root session and every session whose parent_sid is it (revoked), then its unused
-// hand-off and sign-in codes (expired). Returns the revoked sids for the edge cache.
+// hand-off and sign-in codes and the Google connects its sessions started (expired). Returns the
+// revoked sids for the edge cache.
 func (s *Store) SignOutRoot(ctx context.Context, sid string, userID int64, now time.Time) ([]string, error) {
 	now = now.UTC()
 	if sid == "" || userID <= 0 {
@@ -536,7 +537,8 @@ func (s *Store) SignOutRoot(ctx context.Context, sid string, userID int64, now t
 }
 
 // revokeChainTx ends the device chain whose root is sid: the session sid and every session whose
-// parent_sid is it (revoked), then the unused hand-off and sign-in codes it issued (expired). Returns
+// parent_sid is it (revoked), then the unused hand-off and sign-in codes it issued and the Google
+// connects in flight its sessions started (expired; another device's connect is left alone). Returns
 // the revoked sids for the edge cache. Inside the caller's transaction, which holds the account FOR
 // UPDATE.
 func revokeChainTx(ctx context.Context, tx *sqlx.Tx, userID int64, sid string, now time.Time) ([]string, error) {
@@ -555,6 +557,9 @@ WHERE user_id = ? AND (sid = ? OR parent_sid = ?) AND revoked_at IS NULL`, now, 
 	if _, err := tx.ExecContext(ctx, `UPDATE email_token SET used_at = ?
 WHERE user_id = ? AND parent_sid = ? AND purpose IN ('handoff', 'signin') AND used_at IS NULL`, now, userID, sid); err != nil {
 		return nil, fmt.Errorf("platformstore: device sign-out: codes: %w", err)
+	}
+	if err := expireChainLinkFlowsTx(ctx, tx, userID, sid, false, now); err != nil {
+		return nil, err
 	}
 	return sids, nil
 }
