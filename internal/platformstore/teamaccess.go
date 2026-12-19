@@ -39,13 +39,14 @@ WHERE s.sid = ? AND s.user_id = ? AND s.team_id = ? AND s.aud = 'team' AND s.rev
 	return roles[0], true, nil
 }
 
-// bridgeHeadJoin and bridgeHeadLive refuse a team session s whose parent h is a revoked team
-// session: only the bridge opens a team session under a team session (the chain's head; a hand-off
-// from a root keeps the root as parent and is not affected). A pruned head (past MaxSessionsPerUser)
-// cannot be told from a pruned root and passes; its token still dies at the head's deadline.
+// bridgeHeadJoin and bridgeHeadLive refuse a team session s whose parent h is gone or is a revoked
+// team session: only the bridge opens a team session under a team session (the chain's head; a
+// hand-off from a root keeps the root as parent, and the root's sign-out revokes it itself). No row
+// is removed while rows hang on it (the session cap evicts whole branches, capSessionsTx; a team or
+// an account is deleted with all its sessions), so a missing parent means the chain is gone.
 const (
 	bridgeHeadJoin = `LEFT JOIN user_session h ON h.sid = s.parent_sid AND h.user_id = s.user_id`
-	bridgeHeadLive = `(h.sid IS NULL OR h.aud <> 'team' OR h.revoked_at IS NULL)`
+	bridgeHeadLive = `(s.parent_sid IS NULL OR (h.sid IS NOT NULL AND (h.aud <> 'team' OR h.revoked_at IS NULL)))`
 )
 
 // RevokeTeamSessions revokes every live team session of user uid in team tid and returns their

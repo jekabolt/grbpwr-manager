@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -18,7 +19,8 @@ const (
 	SessionConsole = "console"
 	SessionRoot    = "root"
 	// MaxSessionsPerUser bounds both live and revoked session rows. Opening another session keeps
-	// that new row and the newest older rows, so successful-sign-in traffic cannot grow the table.
+	// that new row and evicts the oldest others, each with every row opened under it (capSessionsTx),
+	// so successful-sign-in traffic cannot grow the table.
 	MaxSessionsPerUser = 100
 )
 
@@ -43,14 +45,14 @@ func (s *Store) CreateSession(ctx context.Context, sid string, userID, teamID in
 	})
 }
 
-func createSession(ctx context.Context, e sqlx.ExecerContext, sid string, userID, teamID int64, aud string, credGen int64, now time.Time) error {
+func createSession(ctx context.Context, e sqlx.ExtContext, sid string, userID, teamID int64, aud string, credGen int64, now time.Time) error {
 	return createSessionTx(ctx, e, sid, userID, teamID, aud, "", credGen, now)
 }
 
 // createSessionTx is createSession with the root session the new one was opened from (parentSID,
 // "" = none): a root sign-out revokes every session that names it. The device the request came
 // from (WithSessionClient on ctx) is recorded with it.
-func createSessionTx(ctx context.Context, e sqlx.ExecerContext, sid string, userID, teamID int64, aud, parentSID string,
+func createSessionTx(ctx context.Context, e sqlx.ExtContext, sid string, userID, teamID int64, aud, parentSID string,
 	credGen int64, now time.Time) error {
 	var team, parent any
 	if teamID > 0 {
@@ -77,16 +79,103 @@ SELECT ?, id, ?, ?, ?, ?, ?, ?, ? FROM platform_user WHERE id = ? AND credential
 	} else if n == 0 {
 		return ErrCredentialsChanged
 	}
-	if _, err := e.ExecContext(ctx, `DELETE FROM user_session
-WHERE user_id = ? AND sid <> ? AND sid NOT IN (
-  SELECT sid FROM (
-    SELECT sid FROM user_session WHERE user_id = ? AND sid <> ?
-    ORDER BY created_at DESC, sid DESC LIMIT `+fmt.Sprint(MaxSessionsPerUser-1)+`
-  ) AS newest_sessions
-)`, userID, sid, userID, sid); err != nil {
+	return capSessionsTx(ctx, e, userID, sid)
+}
+
+type cappedSession struct {
+	SID       string         `db:"sid"`
+	ParentSID sql.NullString `db:"parent_sid"`
+	Revoked   bool           `db:"revoked"`
+}
+
+// capSessionsTx keeps the user's session rows at MaxSessionsPerUser after sid was inserted. It never
+// removes a parent alone: it evicts the oldest row together with every row opened under it (a
+// device chain, or the bridge's branch of one), so no session outlives the row it hangs on — a
+// session whose parent row is gone is refused (bridgeHeadLive, RootSessionChain). Branches that are
+// revoked through go first, then the oldest live ones; sid and the rows it was opened under are
+// never evicted.
+func capSessionsTx(ctx context.Context, e sqlx.ExtContext, userID int64, sid string) error {
+	var rows []cappedSession
+	if err := sqlx.SelectContext(ctx, e, &rows, `SELECT sid, parent_sid, revoked_at IS NOT NULL AS revoked
+FROM user_session WHERE user_id = ? ORDER BY created_at, sid`, userID); err != nil {
 		return fmt.Errorf("platformstore: cap user sessions: %w", err)
 	}
+	drop := sessionsPastCap(rows, sid, MaxSessionsPerUser)
+	for len(drop) > 0 {
+		n := min(len(drop), 500)
+		q, args, err := sqlx.In(`DELETE FROM user_session WHERE user_id = ? AND sid IN (?)`, userID, drop[:n])
+		if err != nil {
+			return fmt.Errorf("platformstore: cap user sessions: %w", err)
+		}
+		if _, err := e.ExecContext(ctx, e.Rebind(q), args...); err != nil {
+			return fmt.Errorf("platformstore: cap user sessions: %w", err)
+		}
+		drop = drop[n:]
+	}
 	return nil
+}
+
+// sessionsPastCap picks the rows to evict from rows (oldest first) so at most limit stay: whole
+// branches (a row and everything under it), the ones revoked through first, never keep or the
+// rows it hangs on.
+func sessionsPastCap(rows []cappedSession, keep string, limit int) []string {
+	if len(rows) <= limit {
+		return nil
+	}
+	parent := make(map[string]string, len(rows))
+	children := map[string][]string{}
+	revoked := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		revoked[r.SID] = r.Revoked
+		if r.ParentSID.Valid && r.ParentSID.String != r.SID {
+			parent[r.SID] = r.ParentSID.String
+			children[r.ParentSID.String] = append(children[r.ParentSID.String], r.SID)
+		}
+	}
+	kept := map[string]bool{}
+	for p := keep; p != "" && !kept[p]; p = parent[p] {
+		kept[p] = true
+	}
+	branch := func(top string) []string {
+		var out []string
+		seen := map[string]bool{}
+		for stack := []string{top}; len(stack) > 0; {
+			x := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if seen[x] {
+				continue
+			}
+			seen[x] = true
+			out = append(out, x)
+			stack = append(stack, children[x]...)
+		}
+		return out
+	}
+	gone := map[string]bool{}
+	var drop []string
+	left := len(rows)
+	for _, deadOnly := range []bool{true, false} {
+		for _, r := range rows {
+			if left <= limit {
+				return drop
+			}
+			if kept[r.SID] || gone[r.SID] {
+				continue
+			}
+			b := branch(r.SID)
+			if deadOnly && slices.ContainsFunc(b, func(x string) bool { return !revoked[x] }) {
+				continue
+			}
+			for _, x := range b {
+				if !gone[x] {
+					gone[x] = true
+					drop = append(drop, x)
+					left--
+				}
+			}
+		}
+	}
+	return drop
 }
 
 // RevokeSession revokes one session (sign-out). An unknown or revoked sid is not an error.
