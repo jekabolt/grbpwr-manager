@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -177,8 +178,10 @@ WHERE team_id = ? AND status = 'pending' AND gen < ?`, p.Now, p.Actor.UserID, p.
 	return out, err
 }
 
-// JoinLinkInfo validates the current link and returns its team's name. Suspended teams remain
-// identifiable on the join page, but JoinTeam refuses them as read-only.
+// JoinLinkInfo validates the current link and returns its team's name, only for a team a person may
+// enter now (tenant.Status.Enterable): one pending, awaiting review, being set up or deleted answers
+// ErrJoinLinkInvalid, its name not shown. Suspended teams remain identifiable on the join page, but
+// JoinTeam refuses them as read-only.
 func (s *Store) JoinLinkInfo(ctx context.Context, teamID int64, token, pepper string) (string, error) {
 	var row struct {
 		Name   string `db:"name"`
@@ -193,7 +196,7 @@ FROM team t JOIN team_join_link l ON l.team_id = t.id WHERE t.id = ?`, teamID); 
 		}
 		return "", fmt.Errorf("platformstore: join link info: %w", err)
 	}
-	if row.Status == "deleted" || !JoinLinkMatches(pepper, teamID, row.Gen, row.Nonce, token) {
+	if !tenant.Status(row.Status).Enterable() || !JoinLinkMatches(pepper, teamID, row.Gen, row.Nonce, token) {
 		return "", ErrJoinLinkInvalid
 	}
 	return row.Name, nil

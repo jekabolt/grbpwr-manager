@@ -2,6 +2,7 @@ package platformauth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/platformauth/oauthflow"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	"github.com/jekabolt/grbpwr-manager/proto/gen/auth"
 	"google.golang.org/grpc/codes"
 )
@@ -218,15 +220,46 @@ func TestOAuthTeamSignIn(t *testing.T) {
 		asUnknown("team in " + st)
 	}
 	j.setStatus("active")
-	// Deleted a moment ago, the directory's copy still warm: refused from the row, not the cache.
+	// Deleted a moment ago, the directory's copy still warm: refused from the row, not the cache —
+	// and the cache is left as it was (a request with no sign-in drops no team's entry).
+	ctx := context.Background()
 	if rec, _ := e.start("google", form, teamOrigin); rec.Code != http.StatusSeeOther {
 		t.Fatalf("active team: start %d", rec.Code)
 	}
 	statesBefore++
+	if tm, err := j.st.Directory().BySlug(ctx, slug); err != nil || tm.Status != tenant.StatusActive {
+		t.Fatalf("warm the directory: %v %v", tm.Status, err)
+	}
 	if _, err := j.st.DB().Exec(`UPDATE team SET status = 'deleted' WHERE id = ?`, j.teamID); err != nil {
 		t.Fatal(err)
 	}
 	asUnknown("team just deleted")
+	if tm, err := j.st.Directory().BySlug(ctx, slug); err != nil || tm.Status != tenant.StatusActive {
+		t.Errorf("the start touched the directory's warm copy: %v %v", tm.Status, err)
+	}
+	// A refused start writes nothing into the cache either: a team refused while pending and made
+	// active behind the cache's back reads as active, not as the pending copy a start left.
+	j.setStatus("pending")
+	asUnknown("team pending, cache cold")
+	if _, err := j.st.DB().Exec(`UPDATE team SET status = 'active' WHERE id = ?`, j.teamID); err != nil {
+		t.Fatal(err)
+	}
+	if tm, err := j.st.Directory().BySlug(ctx, slug); err != nil || tm.Status != tenant.StatusActive {
+		t.Errorf("the refused start cached the team: %v %v", tm.Status, err)
+	}
+	// A retired address inside its redirect window answers as the card does: not found.
+	const retired = "oauth-tsi-old"
+	if _, err := j.st.DB().Exec(`INSERT INTO team_slug_history (slug, team_id, retired_at, redirect_until)
+VALUES (?, ?, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3) + INTERVAL 30 DAY)`, retired, j.teamID); err != nil {
+		t.Fatal(err)
+	}
+	if tm, err := j.st.Directory().BySlug(ctx, retired); err != nil || tm.ID != j.teamID {
+		t.Fatalf("the retired address no longer redirects in the directory: %v", err)
+	}
+	if rec, cookie := e.start("google", url.Values{"target": {"signin"}, "team": {retired}},
+		"https://"+retired+".beta.lekalo.studio"); rec.Code != unknown.Code || rec.Body.String() != unknown.Body.String() || cookie != nil {
+		t.Errorf("retired address: start answered %d %q, an unknown address %d", rec.Code, rec.Body.String(), unknown.Code)
+	}
 	if n := states(); n != statesBefore {
 		t.Errorf("refused starts left %d state rows", n-statesBefore)
 	}
@@ -252,6 +285,48 @@ func TestOAuthTeamSignIn(t *testing.T) {
 	}
 	if ex := e.exchange(code); ex.GetEnterTeamSlug() != "" {
 		t.Fatalf("deleted team entered: %q", ex.GetEnterTeamSlug())
+	}
+}
+
+// A team's address answers one rule for its card and for a provider start (enterableAtAddress):
+// for every status the column holds, the card, the start's read and the hand-off's
+// tenant.Status.Enterable agree; a retired address answers neither.
+func TestEnterableAtAddressIsTheHandoffSet(t *testing.T) {
+	j := newJoinTeam(t, "addr-rule")
+	ctx := context.Background()
+	for _, st := range []tenant.Status{tenant.StatusPending, tenant.StatusReview, tenant.StatusProvisioning,
+		tenant.StatusActive, tenant.StatusSuspended, tenant.StatusDeleted} {
+		if _, err := j.st.DB().Exec(`UPDATE team SET status = ? WHERE id = ?`, string(st), j.teamID); err != nil {
+			t.Fatal(err)
+		}
+		_, card, err := j.st.TeamCardBySlug(ctx, "addr-rule")
+		if err != nil {
+			t.Fatal(err)
+		}
+		team, start, err := j.st.EnterableTeamBySlug(ctx, "addr-rule")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if card != st.Enterable() || start != st.Enterable() {
+			t.Errorf("%s: card %t, start %t, hand-off %t", st, card, start, st.Enterable())
+		}
+		if start && (team.ID != j.teamID || team.Status != st || team.Slug != "addr-rule") {
+			t.Errorf("%s: start read %+v", st, team)
+		}
+		_, err = j.svc.OAuthTeam(ctx, "addr-rule")
+		if st.Enterable() != (err == nil) || (err != nil && !errors.Is(err, tenant.ErrNotFound)) {
+			t.Errorf("%s: OAuthTeam %v", st, err)
+		}
+	}
+	j.setStatus("active")
+	if _, err := j.st.DB().Exec(`INSERT INTO team_slug_history (slug, team_id, retired_at, redirect_until)
+VALUES ('addr-rule-old', ?, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3) + INTERVAL 30 DAY)`, j.teamID); err != nil {
+		t.Fatal(err)
+	}
+	_, card, err1 := j.st.TeamCardBySlug(ctx, "addr-rule-old")
+	_, start, err2 := j.st.EnterableTeamBySlug(ctx, "addr-rule-old")
+	if card || start || err1 != nil || err2 != nil {
+		t.Errorf("retired address: card %t, start %t (%v %v)", card, start, err1, err2)
 	}
 }
 

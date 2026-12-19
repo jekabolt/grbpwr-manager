@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -76,6 +77,11 @@ type TeamCard struct {
 	LogoSHA string `db:"logo_sha"`
 }
 
+// enterableAtAddress is the one rule a team's address answers by, for its public card and for a
+// provider sign-in started on it: the team's live slug (never a retired one: no redirect window) and
+// a status a person may enter now (enterableStatuses). Table alias t.
+const enterableAtAddress = `t.slug = ? AND t.status IN ` + enterableStatuses
+
 // TeamCardBySlug reads the public card of the team at this live address in one fresh query (no
 // directory cache: a team suspended or deleted a moment ago answers as it is now). ok=false for
 // every other outcome alike: no such address, a retired one, a team deleted, pending, awaiting
@@ -84,13 +90,28 @@ func (s *Store) TeamCardBySlug(ctx context.Context, slug string) (TeamCard, bool
 	var rows []TeamCard
 	if err := s.db.SelectContext(ctx, &rows, `SELECT t.name, COALESCE(l.sha256, '') AS logo_sha
 FROM team t LEFT JOIN team_logo l ON l.team_id = t.id
-WHERE t.slug = ? AND t.status IN ('active', 'suspended')`, slug); err != nil {
+WHERE `+enterableAtAddress, slug); err != nil {
 		return TeamCard{}, false, fmt.Errorf("platformstore: team card: %w", err)
 	}
 	if len(rows) == 0 {
 		return TeamCard{}, false, nil
 	}
 	return rows[0], true, nil
+}
+
+// EnterableTeamBySlug is the team a provider sign-in is started on by its address, under the card's
+// own rule (enterableAtAddress), so the page and the start never disagree: one fresh query for every
+// outcome, the directory cache neither read, written nor dropped. ok=false alike for no such address,
+// a retired one, and a team deleted, pending, awaiting review or being set up.
+func (s *Store) EnterableTeamBySlug(ctx context.Context, slug string) (tenant.Team, bool, error) {
+	var rows []teamRow
+	if err := s.db.SelectContext(ctx, &rows, `SELECT `+teamColumns+` FROM team t WHERE `+enterableAtAddress, slug); err != nil {
+		return tenant.Team{}, false, fmt.Errorf("platformstore: enterable team by slug: %w", err)
+	}
+	if len(rows) == 0 {
+		return tenant.Team{}, false, nil
+	}
+	return rows[0].team(), true, nil
 }
 
 // TeamLogoBySlug reads the logo of the team at this address for the public logo route. ok=false

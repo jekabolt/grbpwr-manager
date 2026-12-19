@@ -30,12 +30,19 @@ type Invite struct {
 	AccountExists bool `db:"-"`
 }
 
+// enterableStatuses is tenant.Status.Enterable's set as SQL: the statuses a person may enter a team
+// in now. Every public read that names a team (its card, a provider start on its address, an invite,
+// a join link) shows only these; TestEnterableAtAddressIsTheHandoffSet pins it to Enterable.
+const enterableStatuses = `('active', 'suspended')`
+
 const inviteSelect = `SELECT i.id, i.team_id, t.slug, t.name, t.status, i.email, i.role, i.permissions, i.invited_by, i.expires_at,
 i.name AS invite_name
 FROM team_invite i JOIN team t ON t.id = i.team_id
-WHERE i.token_hash = ? AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ? AND t.status <> 'deleted'`
+WHERE i.token_hash = ? AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ? AND t.status IN ` + enterableStatuses
 
 // InviteByToken returns the live invite with this token hash (ErrTokenInvalid when there is none).
+// Only a team a person may enter now has a live invite (enterableStatuses): one pending, awaiting
+// review or being set up answers as a dead link, its name not shown.
 func (s *Store) InviteByToken(ctx context.Context, tokenHash string, now time.Time) (Invite, error) {
 	var inv Invite
 	if err := s.db.GetContext(ctx, &inv, inviteSelect, tokenHash, now); err != nil {
