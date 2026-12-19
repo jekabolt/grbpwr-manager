@@ -48,7 +48,8 @@ const (
 // (SetMemberPassword writes the mark, a reset by letter or code clears it, resetTx) is refused
 // ErrResetPasswordFirst for anything that would put it in a team other than T: accepting an
 // invite, a join by link or request and its approval, a team of its own (teamID 0: none is T),
-// linking a Google identity (0 too). T's owner knows the password, and the account is one account
+// linking a Google identity (0 too; the link also refuses the mark's trail, CompleteGoogleLink).
+// T's owner knows the password, and the account is one account
 // across every team it belongs to. Read on the account row locked FOR SHARE or FOR UPDATE: the set
 // writes the mark under FOR UPDATE, so a join either sees it or commits first (and then the set
 // sees the membership: ErrMemberElsewhere).

@@ -473,9 +473,10 @@ func resetTx(ctx context.Context, tx *sqlx.Tx, u User, newHash string, now time.
 	if err != nil {
 		return ResetResult{}, err
 	}
-	// The reset proves the inbox: a password a team owner set is no longer the account's.
+	// The reset proves the inbox: a password a team owner set is no longer the account's. The mark
+	// goes and so does the trail an own change without an email leaves (ChangePassword).
 	if _, err := tx.ExecContext(ctx, `UPDATE platform_user SET password_set_team = NULL, password_set_by = NULL, password_set_at = NULL
-WHERE id = ? AND password_set_team IS NOT NULL`, u.ID); err != nil {
+WHERE id = ? AND (password_set_team IS NOT NULL OR password_set_at IS NOT NULL)`, u.ID); err != nil {
 		return ResetResult{}, fmt.Errorf("platformstore: clear team-set mark: %w", err)
 	}
 	revoked := int64(len(c.SIDs))
