@@ -1,0 +1,416 @@
+package platformstore_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+)
+
+// seedSetTeam is seedJoinLink (team 2 acme with a join link, its owner ann 101, the stranger 104
+// new@x.io) plus team 5 alfa, active, with two owners (106 alf, 107 alg) and the stranger as its
+// only other member: the team whose owner may set the stranger's password.
+func seedSetTeam(t *testing.T, st *platformstore.Store) (now time.Time, token string) {
+	t.Helper()
+	_, _, now, _, token = seedJoinLink(t, st)
+	for _, q := range []string{
+		`INSERT INTO platform_user (id, email, handle, password_hash, email_verified_at, status) VALUES
+ (106, 'alf@x.io', 'alf', 'h', '2026-11-01', 'active'), (107, 'alg@x.io', 'alg', 'h', '2026-11-01', 'active')`,
+		`INSERT INTO team (id, slug, name, db_name, status) VALUES (5, 'alfa', 'Alfa', 'lk_t_alfa0001', 'active')`,
+		`INSERT INTO team_member (team_id, user_id, role, status) VALUES (5, 106, 'owner', 'active'), (5, 107, 'owner', 'active'),
+ (5, 104, 'member', 'active')`,
+	} {
+		s23Exec(t, st, q)
+	}
+	return now, token
+}
+
+func setByAlfa(st *platformstore.Store, actor int64, hash string, at time.Time) (platformstore.MemberPasswordChange, error) {
+	return st.SetMemberPassword(context.Background(), platformstore.MemberPasswordParams{
+		TeamID: 5, UserID: 104, Actor: platformstore.Actor{UserID: actor}, Now: at,
+		Hash: hash, From: "alf", Link: "https://alfa.example/", IP: "203.0.113.9",
+	})
+}
+
+func resetByAlfa(st *platformstore.Store, tokenHash string, at time.Time) error {
+	_, err := st.SendMemberReset(context.Background(), platformstore.MemberPasswordParams{
+		TeamID: 5, UserID: 104, Actor: platformstore.Actor{UserID: 106}, Now: at, MaxPerHour: 100, IP: "203.0.113.9",
+		Letter: func(int64, *platformstore.TeamBrief) (platformstore.NewToken, platformstore.Letter, error) {
+			return platformstore.NewToken{Purpose: "reset", TokenHash: tokenHash, CodeHash: "c" + tokenHash[1:],
+					ExpiresAt: at.Add(time.Hour)},
+				platformstore.Letter{Template: "reset", Link: "https://beta.example/reset#token=x&team=alfa", Code: "123456"}, nil
+		},
+	})
+	return err
+}
+
+func pendingRequest(t *testing.T, st *platformstore.Store, at time.Time) int64 {
+	t.Helper()
+	rows, err := st.PendingJoinRequests(context.Background(), 2, at)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("pending rows = %+v, %v", rows, err)
+	}
+	return rows[0].ID
+}
+
+func approveInAcme(st *platformstore.Store, requestID int64, at time.Time, stage func(context.Context, platformstore.JoinMember) error) (platformstore.JoinDecisionResult, error) {
+	if stage == nil {
+		stage = func(context.Context, platformstore.JoinMember) error { return nil }
+	}
+	return st.ApproveJoinRequest(context.Background(), platformstore.JoinRequestDecisionParams{
+		TeamID: 2, RequestID: requestID, Actor: platformstore.Actor{UserID: 101}, Now: at,
+		Permissions: []byte(`[]`), ApprovedLink: "https://acme.example/", Stage: stage,
+		Enable: func(context.Context, platformstore.JoinMember) (bool, error) { return true, nil },
+	})
+}
+
+// A password a team owner set marks the account: until a reset by letter or code it joins,
+// creates and links nothing outside that team (hostile review of S2, finding 1); the set expires
+// every reset letter already sent (finding 2); the «password changed» letter names no team
+// (finding 3); the audit row is written with the change (finding 4).
+func TestMemberPasswordMark(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	now, token := seedSetTeam(t, st)
+
+	// The stranger asks to join acme; alfa's owner sends a reset letter, then sets the password.
+	res, err := st.JoinTeam(ctx, platformstore.JoinDecisionParams{
+		TeamID: 2, UserID: 104, Token: token, Pepper: joinPepper, Now: now.Add(time.Minute),
+		RequestLink: "https://acme.example/workspace#people",
+	})
+	if err != nil || res.State != platformstore.JoinPending {
+		t.Fatalf("join request = %+v, %v", res, err)
+	}
+	request := pendingRequest(t, st, now.Add(time.Minute))
+	if err := resetByAlfa(st, hex64('a'), now.Add(2*time.Minute)); err != nil {
+		t.Fatalf("reset letter: %v", err)
+	}
+	setAt := now.Add(3 * time.Minute)
+	if _, err := setByAlfa(st, 106, "alfa-set-hash", setAt); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_user WHERE id = 104 AND password_set_team = 5 AND password_set_by = 106
+ AND password_set_at = ?`, setAt); n != 1 {
+		t.Fatalf("mark rows = %d", n)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE user_id = 104 AND purpose = 'reset' AND used_at IS NULL`); n != 0 {
+		t.Fatalf("live reset letters after the set = %d", n)
+	}
+	if _, err := st.ResetByLink(ctx, hex64('a'), "taken-over-hash", now.Add(4*time.Minute)); !errors.Is(err, platformstore.ErrTokenInvalid) {
+		t.Fatalf("the letter sent before the set = %v, want ErrTokenInvalid", err)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_email WHERE to_email = 'new@x.io' AND template = 'password_set' AND team_id IS NULL`); n != 1 {
+		t.Fatalf("password_set letters without a team = %d", n)
+	}
+	for action, n := range map[string]int{"member_password_set": 1, "member_password_reset": 1} {
+		if got := countRows(t, st, `SELECT COUNT(*) FROM platform_audit WHERE action = ? AND team_id = 5 AND actor_user_id = 106
+ AND ip = '203.0.113.9' AND JSON_UNQUOTE(JSON_EXTRACT(detail, '$.target_user')) = '104'
+ AND JSON_UNQUOTE(JSON_EXTRACT(detail, '$.handle')) = 'new-person'`, action); got != n {
+			t.Fatalf("%s audits = %d, want %d", action, got, n)
+		}
+	}
+
+	// Every way into another team, or to a team of its own, or to a Google sign-in: refused.
+	marked := func(name string, err error) {
+		t.Helper()
+		if !errors.Is(err, platformstore.ErrResetPasswordFirst) {
+			t.Fatalf("%s while marked = %v, want ErrResetPasswordFirst", name, err)
+		}
+	}
+	_, err = approveInAcme(st, request, now.Add(5*time.Minute), nil)
+	marked("approve", err)
+	if n := countRows(t, st, `SELECT COUNT(*) FROM team_join_request WHERE id = ? AND status = 'pending'`, request); n != 1 {
+		t.Fatalf("refused approval changed the request: %d", n)
+	}
+	_, err = st.JoinTeam(ctx, platformstore.JoinDecisionParams{TeamID: 2, UserID: 104, Token: token, Pepper: joinPepper, Now: now.Add(5 * time.Minute)})
+	marked("join by link", err)
+	s23Exec(t, st, `INSERT INTO team_invite (team_id, email, role, permissions, token_hash, invited_by, expires_at) VALUES
+ (2, 'new@x.io', 'member', '[]', ?, 101, '2099-01-01'), (2, 'new@x.io', 'member', '[]', ?, 101, '2099-01-01')`, hex64('i'), hex64('k'))
+	_, err = st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: hex64('i'), Now: now.Add(5 * time.Minute),
+		PasswordMatches: func(string) bool { return true },
+		Handoff:         platformstore.NewToken{TokenHash: hex64('j'), ExpiresAt: now.Add(time.Hour)}})
+	marked("accept invite with the password", err)
+	google := &platformstore.ProviderSignIn{Provider: platformstore.ProviderGoogle, Subject: "g-104", Email: "new@x.io",
+		EmailVerified: true, EmailAuthoritative: true}
+	_, err = st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: hex64('k'), Now: now.Add(5 * time.Minute),
+		Provider: google, ProviderEmail: "new@x.io", UnusableHash: func() (string, error) { return "!unusable", nil },
+		Handoff: platformstore.NewToken{TokenHash: hex64('l'), ExpiresAt: now.Add(time.Hour)}})
+	marked("accept invite with Google", err)
+	_, err = st.CreateTeam(ctx, newTeam(104, "mine", now.Add(5*time.Minute)))
+	marked("create a team", err)
+	marked("link Google", st.CompleteGoogleLink(ctx, 104, sid("xlink"), *google, now.Add(4*time.Minute), now.Add(5*time.Minute)))
+	signUp, err := st.SignUp(ctx, platformstore.SignUpParams{Email: "new@x.io", PasswordHash: "typed", TeamName: "Mine", Slug: "mine2",
+		HandleBase: "mine", Now: now.Add(5 * time.Minute), PendingTTL: time.Hour, MaxLettersPerHour: 100,
+		PasswordMatches: func(string) bool { return true }, TermsVersion: "2026-11",
+		Letter: func(int64, *platformstore.TeamBrief) (platformstore.NewToken, platformstore.Letter, error) {
+			return platformstore.NewToken{}, platformstore.Letter{}, errors.New("no letter for a marked account")
+		}})
+	if err != nil || signUp.Reason != "password_set_by_team" {
+		t.Fatalf("sign-up with the set password = %+v, %v", signUp, err)
+	}
+	if n := countRows(t, st, `SELECT
+ (SELECT COUNT(*) FROM team_member WHERE user_id = 104 AND team_id <> 5)
+ + (SELECT COUNT(*) FROM team WHERE slug IN ('mine', 'mine2'))
+ + (SELECT COUNT(*) FROM platform_identity WHERE user_id = 104)`); n != 0 {
+		t.Fatalf("a refused path left %d rows", n)
+	}
+
+	// The person's own profile change keeps the mark: the owner knows the set password and could
+	// make that change too.
+	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud) VALUES (?, 104, NULL, 'root')`, sid("xroot"))
+	if _, err := st.ChangePassword(ctx, platformstore.PasswordChange{UserID: 104, Hash: "own-hash", KeepChain: sid("xroot"),
+		Live: s23Live(now), Verify: func(string, bool) error { return nil }, Now: now.Add(6 * time.Minute)}); err != nil {
+		t.Fatalf("profile change: %v", err)
+	}
+	_, err = approveInAcme(st, request, now.Add(7*time.Minute), nil)
+	marked("approve after a profile change", err)
+
+	// The marking team itself is not «another team»: removed and invited back, the person joins.
+	s23Exec(t, st, `UPDATE team_member SET status = 'removed' WHERE team_id = 5 AND user_id = 104`)
+	s23Exec(t, st, `INSERT INTO team_invite (team_id, email, role, permissions, token_hash, invited_by, expires_at) VALUES
+ (5, 'new@x.io', 'member', '[]', ?, 106, '2099-01-01')`, hex64('m'))
+	if _, err := st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: hex64('m'), Now: now.Add(8 * time.Minute),
+		PasswordMatches: func(string) bool { return true },
+		Handoff:         platformstore.NewToken{TokenHash: hex64('n'), ExpiresAt: now.Add(time.Hour)}}); err != nil {
+		t.Fatalf("back into the marking team: %v", err)
+	}
+	s23Exec(t, st, `UPDATE team_member SET status = 'active' WHERE team_id = 5 AND user_id = 104`)
+
+	// A reset by letter proves the inbox: the mark goes and the request can be approved.
+	if err := resetByAlfa(st, hex64('b'), now.Add(9*time.Minute)); err != nil {
+		t.Fatalf("second reset letter: %v", err)
+	}
+	if _, err := st.ResetByLink(ctx, hex64('b'), "owner-free-hash", now.Add(10*time.Minute)); err != nil {
+		t.Fatalf("reset by link: %v", err)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_user WHERE id = 104 AND password_set_team IS NULL AND password_set_by IS NULL
+ AND password_set_at IS NULL`); n != 1 {
+		t.Fatalf("mark left after the reset: %d", n)
+	}
+	approved, err := approveInAcme(st, request, now.Add(11*time.Minute), nil)
+	if err != nil || approved.State != platformstore.JoinJoined {
+		t.Fatalf("approve after the reset = %+v, %v", approved, err)
+	}
+}
+
+// Every credential write but a sign-out expires the reset letters already sent (finding 2): the
+// old link must not change the password again.
+func TestCredentialWritesExpireResetLetters(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	now, _ := seedSetTeam(t, st)
+	live := func() int {
+		return countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE user_id = 104 AND purpose = 'reset' AND used_at IS NULL`)
+	}
+	plant := func(c byte) {
+		s23Exec(t, st, `INSERT INTO email_token (user_id, purpose, token_hash, expires_at) VALUES (104, 'reset', ?, '2099-01-01')`, hex64(c))
+	}
+
+	// Sign out everywhere: a session matter, the letter stays (it still proves the inbox).
+	plant('a')
+	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud) VALUES (?, 104, NULL, 'root')`, sid("xroot"))
+	if _, err := st.SignOutAccount(ctx, platformstore.AccountSignOut{UserID: 104, SID: sid("xroot"), Audience: "root"}, now); err != nil {
+		t.Fatalf("sign out: %v", err)
+	}
+	if n := live(); n != 1 {
+		t.Fatalf("live reset letters after a sign-out = %d, want 1", n)
+	}
+	// A reset by one letter expires the others.
+	plant('b')
+	if _, err := st.ResetByLink(ctx, hex64('a'), "first-reset-hash", now.Add(time.Minute)); err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+	if n := live(); n != 0 {
+		t.Fatalf("live reset letters after a reset = %d", n)
+	}
+	if _, err := st.ResetByLink(ctx, hex64('b'), "second-reset-hash", now.Add(2*time.Minute)); !errors.Is(err, platformstore.ErrTokenInvalid) {
+		t.Fatalf("the other letter = %v, want ErrTokenInvalid", err)
+	}
+	// The person's own profile change.
+	plant('c')
+	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud) VALUES (?, 104, NULL, 'root')`, sid("xroot2"))
+	if _, err := st.ChangePassword(ctx, platformstore.PasswordChange{UserID: 104, Hash: "own-hash", KeepChain: sid("xroot2"),
+		Live: s23Live(now), Verify: func(string, bool) error { return nil }, Now: now.Add(3 * time.Minute)}); err != nil {
+		t.Fatalf("profile change: %v", err)
+	}
+	if n := live(); n != 0 {
+		t.Fatalf("live reset letters after a profile change = %d", n)
+	}
+	// An owner's set.
+	plant('d')
+	if _, err := setByAlfa(st, 106, "alfa-set-hash", now.Add(4*time.Minute)); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	if n := live(); n != 0 {
+		t.Fatalf("live reset letters after a set = %d", n)
+	}
+	// A pending sign-up an invite activates with the typed password.
+	s23Exec(t, st, `INSERT INTO platform_user (id, email, handle, password_hash, status) VALUES (108, 'half@x.io', 'half', 'h', 'pending')`)
+	s23Exec(t, st, `INSERT INTO email_token (user_id, purpose, token_hash, expires_at) VALUES (108, 'reset', ?, '2099-01-01')`, hex64('e'))
+	s23Exec(t, st, `INSERT INTO team_invite (team_id, email, role, permissions, token_hash, invited_by, expires_at) VALUES
+ (5, 'half@x.io', 'member', '[]', ?, 106, '2099-01-01')`, hex64('i'))
+	if _, err := st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: hex64('i'), Now: now.Add(5 * time.Minute),
+		NewPasswordHash: "invite-hash", Handoff: platformstore.NewToken{TokenHash: hex64('j'), ExpiresAt: now.Add(time.Hour)}}); err != nil {
+		t.Fatalf("accept as a pending account: %v", err)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE user_id = 108 AND purpose = 'reset' AND used_at IS NULL`); n != 0 {
+		t.Fatalf("live reset letters after the invite set the password = %d", n)
+	}
+}
+
+// The team's hourly cap on one member (finding 5) is kept in the control plane: it counts every
+// owner of the team, and only this team's actions on this member.
+func TestMemberPasswordPairCap(t *testing.T) {
+	st := openFresh(t)
+	now, _ := seedSetTeam(t, st)
+	for i, actor := range []int64{106, 107, 106} {
+		if _, err := setByAlfa(st, actor, "alfa-set-hash", now.Add(time.Duration(i)*time.Minute)); err != nil {
+			t.Fatalf("set %d: %v", i, err)
+		}
+	}
+	if _, err := setByAlfa(st, 107, "alfa-set-hash", now.Add(3*time.Minute)); !errors.Is(err, platformstore.ErrMemberPasswordCap) {
+		t.Fatalf("fourth set in the hour = %v, want ErrMemberPasswordCap", err)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_audit WHERE action = 'member_password_set'`); n != 3 {
+		t.Fatalf("set audits = %d, want 3 (a refused set writes none)", n)
+	}
+	if _, err := setByAlfa(st, 107, "alfa-set-hash", now.Add(time.Hour+time.Second)); err != nil {
+		t.Fatalf("set after the first left the window: %v", err)
+	}
+	// Letters are counted on their own.
+	for i, c := range []byte{'a', 'b', 'c'} {
+		if err := resetByAlfa(st, hex64(c), now.Add(time.Hour+time.Duration(i+2)*time.Minute)); err != nil {
+			t.Fatalf("reset %d: %v", i, err)
+		}
+	}
+	if err := resetByAlfa(st, hex64('d'), now.Add(time.Hour+6*time.Minute)); !errors.Is(err, platformstore.ErrMemberPasswordCap) {
+		t.Fatalf("fourth reset in the hour = %v, want ErrMemberPasswordCap", err)
+	}
+}
+
+// The race between an owner's set and another team's approval of the same person is settled by
+// the account lock, in both orders (finding 1).
+func TestMemberPasswordMarkRace(t *testing.T) {
+	const blocked = 300 * time.Millisecond
+	type result struct {
+		err error
+	}
+	waitBlocked := func(t *testing.T, done <-chan result) {
+		t.Helper()
+		select {
+		case r := <-done:
+			t.Fatalf("finished without waiting for the account lock: %v", r.err)
+		case <-time.After(blocked):
+		}
+	}
+
+	// The set holds the account first: the approval waits, then reads the mark.
+	t.Run("set first", func(t *testing.T) {
+		st := openFresh(t)
+		ctx := context.Background()
+		now, token := seedSetTeam(t, st)
+		if _, err := st.JoinTeam(ctx, platformstore.JoinDecisionParams{TeamID: 2, UserID: 104, Token: token, Pepper: joinPepper,
+			Now: now.Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		request := pendingRequest(t, st, now.Add(time.Minute))
+		tx, err := st.DB().BeginTxx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err := tx.Exec(`SELECT id FROM platform_user WHERE id = 104 FOR UPDATE`); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan result, 1)
+		go func() {
+			_, err := approveInAcme(st, request, now.Add(2*time.Minute), nil)
+			done <- result{err}
+		}()
+		waitBlocked(t, done)
+		if _, err := tx.Exec(`UPDATE platform_user SET password_set_team = 5, password_set_by = 106, password_set_at = ? WHERE id = 104`,
+			now.Add(2*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if r := <-done; !errors.Is(r.err, platformstore.ErrResetPasswordFirst) {
+			t.Fatalf("approval after the set = %v, want ErrResetPasswordFirst", r.err)
+		}
+		if n := countRows(t, st, `SELECT COUNT(*) FROM team_member WHERE team_id = 2 AND user_id = 104`); n != 0 {
+			t.Fatalf("acme memberships = %d", n)
+		}
+	})
+
+	// The approval holds the account first and reserves the membership: the set waits, then sees
+	// the other team.
+	t.Run("approval first", func(t *testing.T) {
+		st := openFresh(t)
+		ctx := context.Background()
+		now, _ := seedSetTeam(t, st)
+		tx, err := st.DB().BeginTxx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err := tx.Exec(`SELECT id FROM platform_user WHERE id = 104 FOR SHARE`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(`INSERT INTO team_member (team_id, user_id, role, status) VALUES (2, 104, 'member', 'joining')`); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan result, 1)
+		go func() {
+			_, err := setByAlfa(st, 106, "alfa-set-hash", now.Add(time.Minute))
+			done <- result{err}
+		}()
+		waitBlocked(t, done)
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if r := <-done; !errors.Is(r.err, platformstore.ErrMemberElsewhere) {
+			t.Fatalf("set after the approval = %v, want ErrMemberElsewhere", r.err)
+		}
+		if n := countRows(t, st, `SELECT COUNT(*) FROM platform_user WHERE id = 104 AND password_set_team IS NULL AND password_hash = 'h'`); n != 1 {
+			t.Fatalf("refused set changed the account: %d", n)
+		}
+	})
+
+	// The real approval, stopped between its reservation and its staging: the set sees the
+	// reservation, and the approval then finishes.
+	t.Run("approval mid-way", func(t *testing.T) {
+		st := openFresh(t)
+		ctx := context.Background()
+		now, token := seedSetTeam(t, st)
+		if _, err := st.JoinTeam(ctx, platformstore.JoinDecisionParams{TeamID: 2, UserID: 104, Token: token, Pepper: joinPepper,
+			Now: now.Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		request := pendingRequest(t, st, now.Add(time.Minute))
+		staging, release := make(chan struct{}), make(chan struct{})
+		done := make(chan result, 1)
+		go func() {
+			_, err := approveInAcme(st, request, now.Add(2*time.Minute), func(context.Context, platformstore.JoinMember) error {
+				close(staging)
+				<-release
+				return nil
+			})
+			done <- result{err}
+		}()
+		<-staging
+		_, err := setByAlfa(st, 106, "alfa-set-hash", now.Add(2*time.Minute))
+		close(release)
+		if !errors.Is(err, platformstore.ErrMemberElsewhere) {
+			t.Fatalf("set during the approval = %v, want ErrMemberElsewhere", err)
+		}
+		if r := <-done; r.err != nil {
+			t.Fatalf("approval: %v", r.err)
+		}
+		if n := countRows(t, st, `SELECT COUNT(*) FROM team_member WHERE team_id = 2 AND user_id = 104 AND status = 'active'`); n != 1 {
+			t.Fatalf("acme membership = %d", n)
+		}
+	})
+}

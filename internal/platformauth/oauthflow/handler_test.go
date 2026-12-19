@@ -314,6 +314,7 @@ func TestKeyTable(t *testing.T) {
 		{outJoinQueueFull, "join_queue_full"},
 		{outNoAccess, "no_access"},
 		{outConfirmEmail, "confirm_email"},
+		{outResetPasswordFirst, "reset_password_first"},
 		{outLimited, "try_again"},
 		{outInternal, "try_again"},
 	}
@@ -327,8 +328,8 @@ func TestKeyTable(t *testing.T) {
 		}
 		keys[r.o.key()] = true
 	}
-	if len(keys) != 12 {
-		t.Errorf("the table reaches %d keys, want the twelve: %v", len(keys), keys)
+	if len(keys) != 13 {
+		t.Errorf("the table reaches %d keys, want the thirteen: %v", len(keys), keys)
 	}
 	if got := outcome(0).key(); got != KeyTryAgain {
 		t.Errorf("an unset outcome answers %q", got)
@@ -336,7 +337,7 @@ func TestKeyTable(t *testing.T) {
 	completions := map[string]string{
 		KeyUnverified: "unverified", KeyInviteMismatch: "invite_mismatch", KeyExpired: "expired",
 		KeyDisabled: "disabled", KeyUsePassword: "use_password", KeyTryAgain: "try_again",
-		KeyAccountDeleted: "account_deleted", KeyCancelled: "try_again",
+		KeyAccountDeleted: "account_deleted", KeyResetPasswordFirst: "reset_password_first", KeyCancelled: "try_again",
 		KeyTeamReadOnly: "team_read_only", KeyJoinQueueFull: "join_queue_full", KeyNoAccess: "no_access",
 		KeyConfirmEmail: "confirm_email", "": "try_again", "something_new": "try_again",
 	}

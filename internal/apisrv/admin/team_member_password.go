@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jekabolt/grbpwr-manager/internal/middleware"
 	"github.com/jekabolt/grbpwr-manager/internal/platformauth"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
 	"github.com/jekabolt/grbpwr-manager/internal/ratelimit"
@@ -20,9 +21,13 @@ import (
 // SendTeamMemberPasswordReset sends the «forgot password» letter, SetTeamMemberPassword sets the
 // password at once. Both: teams mode on, the caller an owner (or an entered operator), the target
 // an active member who is not the caller, the team active, at most memberPasswordCalls a caller per
-// hour. Refusal words, the whole client contract: owner_only, not_member, self, no_email,
-// other_team, bad_password, rate_limited, letter_cap, team_read_only, wrong_status, teams_off.
-// The answers name nothing about other teams: other_team is the one word.
+// hour in this process (a cheap flood guard in front of the hashing) and at most
+// platformstore.MemberPasswordPairCap actions of each kind by the team on one member per hour
+// (counted in the control plane: every owner, every server, across restarts). Refusal words, the
+// whole client contract: owner_only, not_member, self, no_email, other_team, bad_password,
+// rate_limited, letter_cap, team_read_only, wrong_status, teams_off. The answers name nothing about
+// other teams: other_team is the one word. The audit row is written by the store in the action's
+// own transaction (platform_audit, the same database as the password).
 
 const (
 	memberPasswordWindow = time.Hour
@@ -105,15 +110,15 @@ func (s *Server) SendTeamMemberPasswordReset(ctx context.Context, req *pb_admin.
 		return nil, err
 	}
 	now := time.Now().UTC()
-	handle, err := s.platform.store.SendMemberReset(ctx, platformstore.MemberPasswordParams{
+	_, err = s.platform.store.SendMemberReset(ctx, platformstore.MemberPasswordParams{
 		TeamID: p.w.Team.ID, UserID: m.UserID, Actor: p.actor(), Now: now,
 		MaxPerHour: platformauth.MaxLettersPerEmailHr,
 		Letter:     platformauth.ResetLetter(s.platform.cfg, m.Email.String, p.w.Team.Slug, now),
+		IP:         middleware.GetClientIP(ctx), Operator: p.w.Operator,
 	})
 	if err != nil {
 		return nil, memberPasswordErr(ctx, "send reset", err)
 	}
-	s.peopleAudit(ctx, p, "member_password_reset", map[string]string{"handle": handle})
 	return &pb_admin.SendTeamMemberPasswordResetResponse{}, nil
 }
 
@@ -141,6 +146,7 @@ func (s *Server) SetTeamMemberPassword(ctx context.Context, req *pb_admin.SetTea
 	ch, err := s.platform.store.SetMemberPassword(ctx, platformstore.MemberPasswordParams{
 		TeamID: p.w.Team.ID, UserID: m.UserID, Actor: p.actor(), Now: time.Now().UTC(),
 		Hash: hash, From: s.inviterName(ctx, p), Link: s.teamHomeLink(p.w.Team.Slug),
+		IP: middleware.GetClientIP(ctx), Operator: p.w.Operator,
 	})
 	if err != nil {
 		return nil, memberPasswordErr(ctx, "set password", err)
@@ -151,7 +157,6 @@ func (s *Server) SetTeamMemberPassword(ctx context.Context, req *pb_admin.SetTea
 		s.dropSessions(ch.SIDs)
 		s.invalidateAccountAuth(ch.Handle)
 	}
-	s.peopleAudit(ctx, p, "member_password_set", map[string]string{"handle": ch.Handle, "letter": strconv.FormatBool(ch.Lettered)})
 	return &pb_admin.SetTeamMemberPasswordResponse{}, nil
 }
 
@@ -164,6 +169,8 @@ func memberPasswordErr(ctx context.Context, op string, err error) error {
 		return status.Error(codes.FailedPrecondition, "no_email")
 	case errors.Is(err, platformstore.ErrSelfTarget):
 		return status.Error(codes.FailedPrecondition, "self")
+	case errors.Is(err, platformstore.ErrMemberPasswordCap):
+		return status.Error(codes.ResourceExhausted, "rate_limited")
 	}
 	return peopleErr(ctx, "member password: "+op, err)
 }

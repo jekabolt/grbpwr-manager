@@ -152,6 +152,11 @@ func (s *Store) completeGoogleLink(ctx context.Context, userID int64, sid string
 		if u.Status != UserActive || u.IsOperator {
 			return ErrTokenInvalid
 		}
+		// A Google identity outlives a reset by letter: linked under a password a team owner set, it
+		// could be that owner's.
+		if err := teamSetElsewhere(u, 0); err != nil {
+			return err
+		}
 		var changed sql.NullTime
 		if err := tx.GetContext(ctx, &changed, `SELECT password_changed_at FROM platform_user WHERE id = ?`, userID); err != nil {
 			return fmt.Errorf("platformstore: link: password changed: %w", err)

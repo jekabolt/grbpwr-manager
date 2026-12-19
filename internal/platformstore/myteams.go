@@ -103,6 +103,10 @@ func (s *Store) CreateTeam(ctx context.Context, p CreateTeamParams) (CreatedTeam
 		if u.Status != UserActive {
 			return ErrTokenInvalid
 		}
+		// A team of its own is a team the setting owner would enter too.
+		if err := teamSetElsewhere(u, 0); err != nil {
+			return err
+		}
 		var rootSIDs []string
 		if err := tx.SelectContext(ctx, &rootSIDs, `SELECT sid FROM user_session
 WHERE sid = ? AND user_id = ? AND aud = 'root' AND revoked_at IS NULL AND created_at > ? FOR UPDATE`,

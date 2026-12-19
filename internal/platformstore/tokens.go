@@ -285,6 +285,11 @@ FROM team WHERE id = ? FOR UPDATE`, t.TeamID.Int64); err != nil {
 	if team.Status != "pending" || team.CreatedBy != u.ID {
 		return VerifyResult{}, ErrTokenInvalid
 	}
+	// A team registered before an owner of another team set the password: confirming it now would
+	// open it to that owner too.
+	if err := teamSetElsewhere(u, team.ID); err != nil {
+		return VerifyResult{}, err
+	}
 	next := "provisioning"
 	if review.On {
 		next = "review"
@@ -463,6 +468,11 @@ func resetTx(ctx context.Context, tx *sqlx.Tx, u User, newHash string, now time.
 	c, err := changeCredentialsTx(ctx, tx, u.ID, newHash, now)
 	if err != nil {
 		return ResetResult{}, err
+	}
+	// The reset proves the inbox: a password a team owner set is no longer the account's.
+	if _, err := tx.ExecContext(ctx, `UPDATE platform_user SET password_set_team = NULL, password_set_by = NULL, password_set_at = NULL
+WHERE id = ? AND password_set_team IS NOT NULL`, u.ID); err != nil {
+		return ResetResult{}, fmt.Errorf("platformstore: clear team-set mark: %w", err)
 	}
 	revoked := int64(len(c.SIDs))
 	var n int

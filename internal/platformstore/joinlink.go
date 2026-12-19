@@ -260,7 +260,7 @@ func (s *Store) JoinTeam(ctx context.Context, p JoinDecisionParams) (JoinDecisio
 		if err != nil {
 			return err
 		}
-		if err := joinableUser(u); err != nil {
+		if err := joinableUser(u, p.TeamID); err != nil {
 			return err
 		}
 		r, err = s.decideJoinTx(ctx, tx, p.TeamID, link.Gen, u, p.IP, p.Now, p.RequestLink)
@@ -272,7 +272,9 @@ func (s *Store) JoinTeam(ctx context.Context, p JoinDecisionParams) (JoinDecisio
 	return s.finishJoinReservation(ctx, p, r)
 }
 
-func joinableUser(u User) error {
+// joinableUser is who may ask to join, and be joined to, team teamID: not an operator, an active
+// account with a verified email, and no team-set password of another team (teamSetElsewhere).
+func joinableUser(u User, teamID int64) error {
 	if u.IsOperator {
 		return ErrJoinOperator
 	}
@@ -282,7 +284,7 @@ func joinableUser(u User) error {
 	if u.Status != UserActive || !u.EmailVerifiedAt.Valid || !u.Email.Valid {
 		return ErrJoinConfirmEmail
 	}
-	return nil
+	return teamSetElsewhere(u, teamID)
 }
 
 func lockCurrentJoinLinkTx(ctx context.Context, tx *sqlx.Tx, teamID int64, token, pepper string) (TeamJoinLink, string, error) {
@@ -471,7 +473,7 @@ func (s *Store) activateJoinReservation(ctx context.Context, p JoinDecisionParam
 		if err != nil {
 			return err
 		}
-		if err := joinableUser(u); err != nil {
+		if err := joinableUser(u, r.member.TeamID); err != nil {
 			return err
 		}
 		var prev string
@@ -769,6 +771,9 @@ JOIN platform_user u ON u.id = i.user_id WHERE u.email = ?`, p.Attempt.Email); e
 		if p.PasswordMatches == nil || !p.PasswordMatches(u.PasswordHash) {
 			return ErrWrongPassword
 		}
+		if err := teamSetElsewhere(u, pre.TeamID); err != nil {
+			return err
+		}
 		var intent int
 		if err := tx.GetContext(ctx, &intent, `SELECT COUNT(*) FROM platform_join_intent
 WHERE user_id = ? AND team_id = ? AND gen = ?`, u.ID, pre.TeamID, pre.Gen); err != nil {
@@ -897,7 +902,7 @@ WHERE id = ? AND team_id = ? FOR UPDATE`, p.RequestID, p.TeamID); err != nil {
 		if err != nil {
 			return err
 		}
-		if err := joinableUser(u); err != nil {
+		if err := joinableUser(u, p.TeamID); err != nil {
 			return err
 		}
 		var memberStatus []string

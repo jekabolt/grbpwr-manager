@@ -5,6 +5,9 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 )
@@ -39,4 +42,11 @@ func ResetReturn(teamSlug string) string {
 		return ""
 	}
 	return "&team=" + url.QueryEscape(teamSlug)
+}
+
+// errResetPasswordFirst is every refusal of platformstore.ErrResetPasswordFirst: a team owner set the
+// account's password, so it joins, creates and links nothing outside that team until a reset by
+// letter or code. Built per call (the gate counts package-level values).
+func errResetPasswordFirst() error {
+	return status.Error(codes.FailedPrecondition, "reset_password_first")
 }
