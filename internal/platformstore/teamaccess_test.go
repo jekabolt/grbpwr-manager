@@ -60,7 +60,7 @@ func TestTeamSessionRevokeAndPassword(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Truncate(time.Second)
-	if err := st.IssueHandoff(ctx, boss, root, platformstore.NewToken{TeamID: 1, TokenHash: "handoff-before", ExpiresAt: now.Add(time.Hour)}, now); err != nil {
+	if err := st.IssueHandoff(ctx, boss, root, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 1, TokenHash: "handoff-before", ExpiresAt: now.Add(time.Hour)}, now); err != nil {
 		t.Fatalf("hand-off from a live root session: %v", err)
 	}
 
@@ -77,10 +77,10 @@ func TestTeamSessionRevokeAndPassword(t *testing.T) {
 		t.Fatalf("%d live sessions after a password change (%v)", live, err)
 	}
 	// The issued hand-off died with the password; a new one from the revoked root session is refused.
-	if _, err := st.ExchangeHandoff(ctx, "handoff-before", 1, "s4000000000000000000000000000000", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeHandoff(ctx, "handoff-before", hsVerifier, 1, "s4000000000000000000000000000000", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("hand-off issued before the change: %v", err)
 	}
-	if err := st.IssueHandoff(ctx, boss, root, platformstore.NewToken{TeamID: 1, TokenHash: "handoff-after", ExpiresAt: now.Add(time.Hour)}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if err := st.IssueHandoff(ctx, boss, root, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 1, TokenHash: "handoff-after", ExpiresAt: now.Add(time.Hour)}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("hand-off from a revoked root session: %v", err)
 	}
 	// A sign-in that checked the old password (generation 0) opens no session; the new one does.

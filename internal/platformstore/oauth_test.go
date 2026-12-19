@@ -396,7 +396,7 @@ func TestRootSignOutTree(t *testing.T) {
 	}
 	handoff := func(c byte) {
 		t.Helper()
-		if err := st.IssueHandoff(ctx, 101, root, platformstore.NewToken{TeamID: 2, TokenHash: hex64(c), ExpiresAt: now.Add(time.Minute)}, now); err != nil {
+		if err := st.IssueHandoff(ctx, 101, root, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 2, TokenHash: hex64(c), ExpiresAt: now.Add(time.Minute)}, now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -404,7 +404,7 @@ func TestRootSignOutTree(t *testing.T) {
 	handoff('2')
 	handoff('3') // stays unused
 	for i, c := range []byte{'1', '2'} {
-		if _, err := st.ExchangeHandoff(ctx, hex64(c), 2, fmt.Sprintf("schild%026d", i), platformstore.SessionLiveness{}, now); err != nil {
+		if _, err := st.ExchangeHandoff(ctx, hex64(c), hsVerifier, 2, fmt.Sprintf("schild%026d", i), platformstore.SessionLiveness{}, now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -430,7 +430,7 @@ func TestRootSignOutTree(t *testing.T) {
 	if err := db.Get(&n, `SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND used_at IS NULL`, hex64('3')); err != nil || n != 0 {
 		t.Fatalf("unused hand-off still live after the root sign-out: %d %v", n, err)
 	}
-	if _, err := st.ExchangeHandoff(ctx, hex64('3'), 2, "schild00000000000000000000000009", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeHandoff(ctx, hex64('3'), hsVerifier, 2, "schild00000000000000000000000009", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("hand-off after root sign-out: %v", err)
 	}
 	// Sessions not opened from this root (ann's own team session, bob's) are untouched.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -92,7 +93,15 @@ func TestVerifyEmailSignsIn(t *testing.T) {
 
 	// By code: the slug and the hand-off as before, and a root token.
 	acode, alink := e.signUp(anna, "e1-anna", nil)
-	vr, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: anna, Code: acode})
+	// Without the confirming browser's challenge (or with a malformed one) nothing is confirmed and
+	// the letter stays usable, by code and by link.
+	for _, bad := range []string{"", "nothex", strings.Repeat("A", 64)} {
+		_, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: anna, Code: acode, Challenge: bad})
+		wantKey(t, err, codes.InvalidArgument, "bad_challenge", "verify by code with challenge "+bad)
+		_, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Token: alink, Challenge: bad})
+		wantKey(t, err, codes.InvalidArgument, "bad_challenge", "verify by link with challenge "+bad)
+	}
+	vr, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: anna, Code: acode, Challenge: hsChallenge})
 	if err != nil || vr.GetTeamSlug() != "e1-anna" || vr.GetHandoffCode() == "" || vr.GetAwaitingApproval() || vr.GetRootToken() == "" {
 		t.Fatalf("verify by code = %v, %v", vr, err)
 	}
@@ -146,15 +155,15 @@ WHERE e.user_id = ? AND e.purpose = 'handoff' AND t.slug = 'e1-anna' AND e.paren
 	sessionsBefore := e.sessions(anna)
 
 	// (a) Replays: the same code, then the same letter's link — today's refusal, no token, no session.
-	r, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: anna, Code: acode})
+	r, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: anna, Code: acode, Challenge: hsChallenge})
 	wantCodeRefusal(t, err, "code replayed")
 	if r.GetRootToken() != "" {
 		t.Fatal("a replayed code carried a token")
 	}
-	_, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Token: alink})
+	_, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Token: alink, Challenge: hsChallenge})
 	wantCodeRefusal(t, err, "link of a used letter")
 	// (b) The account is verified now: a code for it finds no live letter.
-	_, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: anna, Code: wrong(acode)})
+	_, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: anna, Code: wrong(acode), Challenge: hsChallenge})
 	wantCodeRefusal(t, err, "code for a verified account")
 	if n := e.sessions(anna); n != sessionsBefore {
 		t.Fatalf("refusals opened %d sessions", n-sessionsBefore)
@@ -163,7 +172,7 @@ WHERE e.user_id = ? AND e.purpose = 'handoff' AND t.slug = 'e1-anna' AND e.paren
 	// A wrong code counts and mints nothing; the link then confirms (and signs in) once.
 	bcode, blink := e.signUp(bob, "e1-bob", nil)
 	wrongCtx := e.ctx()
-	_, err = e.svc.VerifyEmail(wrongCtx, &auth.VerifyEmailRequest{Email: bob, Code: wrong(bcode)})
+	_, err = e.svc.VerifyEmail(wrongCtx, &auth.VerifyEmailRequest{Email: bob, Code: wrong(bcode), Challenge: hsChallenge})
 	wantCodeRefusal(t, err, "wrong code")
 	if n := e.sessions(bob); n != 0 {
 		t.Fatalf("a wrong code opened %d sessions", n)
@@ -176,13 +185,13 @@ WHERE u.email = ? AND e.purpose = 'verify'`, bob); n != 0 {
 	if n := e.count(`SELECT attempt_count FROM auth_attempt WHERE attempt_key = ?`, key); n != 1 {
 		t.Fatalf("persistent source attempts = %d", n)
 	}
-	bv, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Token: blink})
+	bv, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Token: blink, Challenge: hsChallenge})
 	if err != nil || bv.GetHandoffCode() == "" || bv.GetRootToken() == "" {
 		t.Fatalf("verify by link = %v, %v", bv, err)
 	}
-	_, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Token: blink})
+	_, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Token: blink, Challenge: hsChallenge})
 	wantCodeRefusal(t, err, "link reused")
-	_, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: bob, Code: bcode})
+	_, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: bob, Code: bcode, Challenge: hsChallenge})
 	wantCodeRefusal(t, err, "code of a letter confirmed by its link")
 	if n := e.sessions(bob); n != 1 {
 		t.Fatalf("bob's sessions = %d, want the one root session", n)
@@ -193,9 +202,9 @@ WHERE u.email = ? AND e.purpose = 'verify'`, bob); n != 0 {
 	if _, err := e.st.DB().Exec(`UPDATE platform_user SET status = 'disabled' WHERE email = ?`, dan); err != nil {
 		t.Fatal(err)
 	}
-	_, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: dan, Code: dcode})
+	_, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: dan, Code: dcode, Challenge: hsChallenge})
 	wantCodeRefusal(t, err, "disabled account by code")
-	_, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Token: dlink})
+	_, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Token: dlink, Challenge: hsChallenge})
 	wantCodeRefusal(t, err, "disabled account by link")
 	if n := e.sessions(dan) + e.count(`SELECT COUNT(*) FROM team WHERE slug = 'e1-dan' AND status <> 'pending'`); n != 0 {
 		t.Fatalf("a disabled account: %d sessions or teams moved", n)
@@ -210,7 +219,7 @@ WHERE u.email = ? AND e.purpose = 'verify'`, bob); n != 0 {
 	if n := e.count(`SELECT COUNT(*) FROM platform_user WHERE email = ? AND is_operator = 1 AND status = 'pending'`, op); n != 1 {
 		t.Fatalf("pending operator accounts = %d", n)
 	}
-	ov, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: op, Code: ocode})
+	ov, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: op, Code: ocode, Challenge: hsChallenge})
 	if err != nil || ov.GetTeamSlug() != "e1-op" || ov.GetHandoffCode() == "" || ov.GetRootToken() != "" {
 		t.Fatalf("operator verify = %v, %v", ov, err)
 	}
@@ -222,9 +231,9 @@ WHERE u.email = ? AND e.purpose = 'verify'`, bob); n != 0 {
 	const cara = "delivered+e1cara@resend.dev"
 	ccode, clink := e.signUp(cara, "e1-cara", nil)
 	e.clock = e.clock.Add(VerifyTTL + time.Minute)
-	_, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: cara, Code: ccode})
+	_, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: cara, Code: ccode, Challenge: hsChallenge})
 	wantCodeRefusal(t, err, "expired code")
-	_, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Token: clink})
+	_, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Token: clink, Challenge: hsChallenge})
 	wantCodeRefusal(t, err, "expired link")
 	if n := e.sessions(cara); n != 0 {
 		t.Fatalf("an expired letter opened %d sessions", n)
@@ -239,19 +248,19 @@ func TestVerifyEmailAttemptSourceIsolation(t *testing.T) {
 	code, link := e.signUp(anna, "e1-lock", nil)
 	attacker := ctxFrom("192.0.2.10", "")
 	for range MaxUserCodeFailures {
-		_, err := e.svc.VerifyEmail(attacker, &auth.VerifyEmailRequest{Email: anna, Code: wrong(code)})
+		_, err := e.svc.VerifyEmail(attacker, &auth.VerifyEmailRequest{Email: anna, Code: wrong(code), Challenge: hsChallenge})
 		wantCodeRefusal(t, err, "wrong code")
 	}
-	r, err := e.svc.VerifyEmail(attacker, &auth.VerifyEmailRequest{Email: anna, Code: code})
+	r, err := e.svc.VerifyEmail(attacker, &auth.VerifyEmailRequest{Email: anna, Code: code, Challenge: hsChallenge})
 	wantCodeRefusal(t, err, "right code from a blocked source")
 	if r.GetRootToken() != "" || e.sessions(anna) != 0 {
 		t.Fatal("a blocked source minted a session")
 	}
-	vr, err := e.svc.VerifyEmail(ctxFrom("192.0.2.11", ""), &auth.VerifyEmailRequest{Email: anna, Code: code})
+	vr, err := e.svc.VerifyEmail(ctxFrom("192.0.2.11", ""), &auth.VerifyEmailRequest{Email: anna, Code: code, Challenge: hsChallenge})
 	if err != nil || vr.GetRootToken() == "" || e.sessions(anna) != 1 {
 		t.Fatalf("owner source after attack = %v, %v", vr, err)
 	}
-	_, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Token: link})
+	_, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Token: link, Challenge: hsChallenge})
 	wantCodeRefusal(t, err, "link consumed with owner code")
 }
 
@@ -345,7 +354,7 @@ func TestBrandAtCreation(t *testing.T) {
 	}
 
 	// Create team, with the root token the confirmation returned.
-	vr, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: anna, Code: acode})
+	vr, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: anna, Code: acode, Challenge: hsChallenge})
 	if err != nil || vr.GetRootToken() == "" {
 		t.Fatalf("verify = %v, %v", vr, err)
 	}
@@ -398,7 +407,7 @@ func TestVerifyLetterDiesWithPasswordChange(t *testing.T) {
 	held := func(email, first, second string) (code, link string, id int64) {
 		t.Helper()
 		c, _ := e.signUp(email, first, nil)
-		if vr, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: email, Code: c}); err != nil || vr.GetRootToken() == "" {
+		if vr, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: email, Code: c, Challenge: hsChallenge}); err != nil || vr.GetRootToken() == "" {
 			t.Fatalf("first verify of %s = %v, %v", email, vr, err)
 		}
 		code, link = e.signUp(email, second, nil)
@@ -410,12 +419,12 @@ func TestVerifyLetterDiesWithPasswordChange(t *testing.T) {
 			t.Fatalf("%s: %d verify letters live after the password change", email, n)
 		}
 		before := e.sessions(email)
-		r, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: email, Code: code})
+		r, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: email, Code: code, Challenge: hsChallenge})
 		wantCodeRefusal(t, err, email+": code held from before the change")
 		if r.GetRootToken() != "" {
 			t.Fatalf("%s: a held code carried a token", email)
 		}
-		r, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Token: link})
+		r, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Token: link, Challenge: hsChallenge})
 		wantCodeRefusal(t, err, email+": link held from before the change")
 		if r.GetRootToken() != "" {
 			t.Fatalf("%s: a held link carried a token", email)
@@ -477,7 +486,7 @@ ON DUPLICATE KEY UPDATE user_id = user_id`, bobID, e.clock); err != nil {
 		t.Fatalf("resent letter = %s (same code: %v)", kind, ncode == acode)
 	}
 	before := e.sessions(anna)
-	vr, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: anna, Code: ncode})
+	vr, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: anna, Code: ncode, Challenge: hsChallenge})
 	if err != nil || vr.GetTeamSlug() != "e1-ranna2" || vr.GetHandoffCode() == "" || vr.GetRootToken() == "" {
 		t.Fatalf("verify by the resent letter = %v, %v", vr, err)
 	}

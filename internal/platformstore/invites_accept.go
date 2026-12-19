@@ -642,10 +642,10 @@ WHERE team_id = ? AND user_id = ? AND status IN ('joining', 'active')`, inv.Role
 		return err
 	}
 	h := p.Handoff
-	h.Purpose, h.CodeHash, h.TeamID = "handoff", "", inv.TeamID
+	h.Purpose, h.TeamID = "handoff", inv.TeamID // h.CodeHash: the accepting browser's challenge
 	if p.Provider != nil {
 		// The provider path lands on the root page: a sign-in code that names the team.
-		h.Purpose, h.ParentSID = "signin", ""
+		h.Purpose, h.CodeHash, h.ParentSID = "signin", "", ""
 	}
 	return insertTokenTx(ctx, tx, userID, h, p.Now)
 }

@@ -66,7 +66,8 @@ service PlatformService {
     };
   }
 
-  // EnterTeam issues a hand-off code that opens the team's workspace for the operator.
+  // EnterTeam issues a hand-off code that opens the team's workspace for the operator, bound to the
+  // browser that asked (challenge; ExchangeHandoff needs its verifier).
   rpc EnterTeam(EnterTeamRequest) returns (EnterTeamResponse) {
     option (google.api.http) = {
       post: "/api/platform/teams/{team_slug}/enter"
@@ -268,6 +269,9 @@ message DeclineTeamResponse {}
 
 message EnterTeamRequest {
   string team_slug = 1;
+  // challenge binds handoff_code to the operator's browser, as auth IssueHandoffRequest.challenge:
+  // 64 lowercase hex, sha256 of the page's verifier. Required: bad_challenge otherwise.
+  string challenge = 2;
 }
 
 message EnterTeamResponse {

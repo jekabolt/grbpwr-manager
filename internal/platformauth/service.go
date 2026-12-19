@@ -524,9 +524,15 @@ func (s *Service) ResendVerification(ctx context.Context, req *auth.ResendVerifi
 // It is opened in the confirming transaction, so only a letter consumed there yields one: a used,
 // expired or wrong code or link, a disabled account and the repeat of a used link get today's
 // answer and no token. An operator gets none either (password only, as on the provider path).
+//
+// req.challenge binds the hand-off to the confirming browser, as IssueHandoff's (required:
+// bad_challenge before the letter is looked at).
 func (s *Service) VerifyEmail(ctx context.Context, req *auth.VerifyEmailRequest) (*auth.VerifyEmailResponse, error) {
 	if err := s.usable(); err != nil {
 		return nil, err
+	}
+	if !isChallenge(req.GetChallenge()) {
+		return nil, errBad("bad_challenge")
 	}
 	now := s.now()
 	code, nt, err := handoffToken(HandoffLongTTL, now)
@@ -534,6 +540,7 @@ func (s *Service) VerifyEmail(ctx context.Context, req *auth.VerifyEmailRequest)
 		s.log(ctx, "hand-off token", err)
 		return nil, errInternal()
 	}
+	nt.CodeHash = req.GetChallenge()
 	sid, err := NewSessionID()
 	if err != nil {
 		s.log(ctx, "session id", err)
@@ -843,7 +850,7 @@ func (s *Service) mint(ctx context.Context, u platformstore.User, sid string, te
 
 // IssueHandoff hands a root-host session over to one of the person's teams: a 60-second code in
 // the fragment of the team host's /auth page. A bridged root may (it is how the switcher enters a
-// team). req.challenge, when set, binds the code to the browser that asked (bad_challenge unless 64
+// team). req.challenge binds the code to the browser that asked (required: bad_challenge unless 64
 // lowercase hex); ExchangeHandoff then needs its verifier.
 func (s *Service) IssueHandoff(ctx context.Context, rootToken string, req *auth.IssueHandoffRequest) (*auth.IssueHandoffResponse, error) {
 	if err := s.usable(); err != nil {
@@ -854,7 +861,7 @@ func (s *Service) IssueHandoff(ctx context.Context, rootToken string, req *auth.
 		return nil, err
 	}
 	challenge := req.GetChallenge()
-	if challenge != "" && !isChallenge(challenge) {
+	if !isChallenge(challenge) {
 		return nil, errBad("bad_challenge")
 	}
 	slug := strings.ToLower(strings.TrimSpace(req.GetTeamSlug()))
@@ -914,15 +921,16 @@ func (s *Service) awaitingOrNoAccess(ctx context.Context, userID, teamID int64) 
 }
 
 // ExchangeHandoff turns a hand-off code into a team token on the team host (x-team). A team still
-// being provisioned answers UNAVAILABLE and keeps the code alive. A code bound by IssueHandoff's
-// challenge is spent only with its verifier.
+// being provisioned answers UNAVAILABLE and keeps the code alive. Every hand-off code is bound to
+// the browser that asked for it (its challenge) and is spent only with its verifier; one without a
+// well-formed verifier is refused before the code is looked at.
 func (s *Service) ExchangeHandoff(ctx context.Context, req *auth.ExchangeHandoffRequest) (*auth.ExchangeHandoffResponse, error) {
 	if err := s.usable(); err != nil {
 		return nil, err
 	}
 	slug := tenant.HeaderSlug(ctx)
 	code := strings.TrimSpace(req.GetCode())
-	if slug == "" || code == "" || len(req.GetVerifier()) > maxVerifier {
+	if slug == "" || code == "" || !platformstore.ValidVerifier(req.GetVerifier()) {
 		return nil, errCode()
 	}
 	dir := s.d.Store.Directory()
@@ -941,7 +949,7 @@ func (s *Service) ExchangeHandoff(ctx context.Context, req *auth.ExchangeHandoff
 		return nil, errUpdating()
 	}
 	if isOperatorCode(code) {
-		return s.exchangeOperator(ctx, team, code)
+		return s.exchangeOperator(ctx, team, code, req.GetVerifier())
 	}
 	sid, err := NewSessionID()
 	if err != nil {
@@ -950,7 +958,7 @@ func (s *Service) ExchangeHandoff(ctx context.Context, req *auth.ExchangeHandoff
 	}
 	ctx = withSessionClient(ctx)
 	now := s.now()
-	res, err := s.d.Store.ExchangeHandoffFor(ctx, HashToken(code), req.GetVerifier(), team.ID, sid, s.liveness(now), now)
+	res, err := s.d.Store.ExchangeHandoff(ctx, HashToken(code), req.GetVerifier(), team.ID, sid, s.liveness(now), now)
 	switch {
 	case errors.Is(err, platformstore.ErrTeamNotReady):
 		dir.Invalidate(team.ID)
@@ -1235,6 +1243,10 @@ func (s *Service) AcceptInvite(ctx context.Context, req *auth.AcceptInviteReques
 	if err := s.usable(); err != nil {
 		return nil, err
 	}
+	// The hand-off is bound to the accepting browser, as IssueHandoff's (required).
+	if !isChallenge(req.GetChallenge()) {
+		return nil, errBad("bad_challenge")
+	}
 	tok := strings.TrimSpace(req.GetToken())
 	if tok == "" {
 		return nil, errCode()
@@ -1300,6 +1312,7 @@ func (s *Service) AcceptInvite(ctx context.Context, req *auth.AcceptInviteReques
 		s.log(ctx, "hand-off token", err)
 		return nil, errInternal()
 	}
+	nt.CodeHash = req.GetChallenge()
 	res, err := s.d.Store.AcceptInvite(ctx, platformstore.AcceptParams{
 		TokenHash:       tokHash,
 		Now:             now,

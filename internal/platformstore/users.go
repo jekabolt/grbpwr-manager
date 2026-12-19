@@ -300,6 +300,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 // the same purpose; hand-offs live side by side (one per target team), and so do provider sign-in
 // codes (two tabs may sign in at once).
 func insertTokenTx(ctx context.Context, tx *sqlx.Tx, userID int64, t NewToken, now time.Time) error {
+	if t.Purpose == "handoff" && !ValidChallenge(t.CodeHash) {
+		// every hand-off is bound to the browser that asked for it (ExchangeHandoff)
+		return errors.New("platformstore: a hand-off needs the browser's challenge (64 hex)")
+	}
 	if t.Purpose != "handoff" && t.Purpose != "signin" {
 		if _, err := tx.ExecContext(ctx, `UPDATE email_token SET used_at = ?
 WHERE user_id = ? AND purpose = ? AND used_at IS NULL`, now, userID, t.Purpose); err != nil {

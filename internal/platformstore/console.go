@@ -400,7 +400,8 @@ type OperatorHandoff struct {
 // and the team active or suspended. The team row (FOR SHARE) and the account are locked before the code (lock order at
 // DeleteTeam): a delete either commits first (refused) or waits and revokes the session.
 // Everything wrong is ErrTokenInvalid (a provisioning team: ErrTeamNotReady, the code stays alive).
-func (s *Store) ExchangeOperatorHandoff(ctx context.Context, tokenHash string, teamID int64, sid string, now time.Time) (OperatorHandoff, error) {
+// The code is spent only with the verifier of its challenge (a wrong one leaves it alive).
+func (s *Store) ExchangeOperatorHandoff(ctx context.Context, tokenHash, verifier string, teamID int64, sid string, now time.Time) (OperatorHandoff, error) {
 	uid, err := s.handoffUser(ctx, tokenHash)
 	if err != nil {
 		return OperatorHandoff{}, err
@@ -431,6 +432,9 @@ WHERE token_hash = ? AND purpose = 'handoff' FOR UPDATE`, tokenHash); err != nil
 		}
 		if t.UsedAt.Valid || !t.ExpiresAt.After(now) || !t.TeamID.Valid || t.TeamID.Int64 != teamID || t.UserID != u.ID {
 			return ErrTokenInvalid
+		}
+		if !VerifierMatches(t.CodeHash.String, verifier) {
+			return ErrTokenInvalid // bound to another browser, or to none
 		}
 		if tr.Status == string(tenant.StatusProvisioning) {
 			return ErrTeamNotReady

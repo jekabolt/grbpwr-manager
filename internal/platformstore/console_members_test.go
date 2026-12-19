@@ -307,10 +307,10 @@ func TestTeamSessionNeedsActiveMembership(t *testing.T) {
 	}
 	// A hand-off issued before the removal is refused too.
 	h := func(c string) string { return strings.Repeat(c, 64) }
-	if err := st.IssueHandoff(ctx, bob, "sbob1000000000000000000000000000", platformstore.NewToken{TeamID: 2, TokenHash: h("h"), ExpiresAt: now.Add(time.Minute)}, now); err != nil {
+	if err := st.IssueHandoff(ctx, bob, "sbob1000000000000000000000000000", platformstore.NewToken{CodeHash: hsChallenge, TeamID: 2, TokenHash: h("h"), ExpiresAt: now.Add(time.Minute)}, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.ExchangeHandoff(ctx, h("h"), 2, "sbob3000000000000000000000000000", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeHandoff(ctx, h("h"), hsVerifier, 2, "sbob3000000000000000000000000000", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("hand-off after removal: %v", err)
 	}
 
@@ -326,7 +326,7 @@ func TestTeamSessionNeedsActiveMembership(t *testing.T) {
 	}
 	res, err := st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: h("i"), Now: now,
 		PasswordMatches: func(string) bool { return true },
-		Handoff:         platformstore.NewToken{TokenHash: h("j"), ExpiresAt: now.Add(time.Minute)}})
+		Handoff:         platformstore.NewToken{CodeHash: hsChallenge, TokenHash: h("j"), ExpiresAt: now.Add(time.Minute)}})
 	if err != nil || res.UserID != bob {
 		t.Fatalf("re-join %+v %v", res, err)
 	}
@@ -440,17 +440,17 @@ func TestOperatorHandoff(t *testing.T) {
 		if _, err := st.DB().Exec(`INSERT IGNORE INTO user_session (sid, user_id, team_id, aud) VALUES (?, ?, NULL, 'console')`, root, uid); err != nil {
 			t.Fatal(err)
 		}
-		if err := st.IssueHandoff(ctx, uid, root, platformstore.NewToken{TeamID: team, TokenHash: hash, ExpiresAt: now.Add(10 * time.Minute)}, now); err != nil {
+		if err := st.IssueHandoff(ctx, uid, root, platformstore.NewToken{CodeHash: hsChallenge, TeamID: team, TokenHash: hash, ExpiresAt: now.Add(10 * time.Minute)}, now); err != nil {
 			t.Fatal(err)
 		}
 	}
 	h := func(c string) string { return strings.Repeat(c, 64) }
 	issue(op, 2, h("1"))
-	res, err := st.ExchangeOperatorHandoff(ctx, h("1"), 2, "sop00000000000000000000000000000", now)
+	res, err := st.ExchangeOperatorHandoff(ctx, h("1"), hsVerifier, 2, "sop00000000000000000000000000000", now)
 	if err != nil || res.User.ID != op || res.Team.ID != 2 {
 		t.Fatalf("operator hand-off %+v %v", res, err)
 	}
-	if _, err := st.ExchangeOperatorHandoff(ctx, h("1"), 2, "sop10000000000000000000000000000", now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeOperatorHandoff(ctx, h("1"), hsVerifier, 2, "sop10000000000000000000000000000", now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("single use: %v", err)
 	}
 	var n int
@@ -458,15 +458,15 @@ func TestOperatorHandoff(t *testing.T) {
 		t.Fatalf("operator entry made a membership: %d %v", n, err)
 	}
 	issue(ann, 2, h("2"))
-	if _, err := st.ExchangeOperatorHandoff(ctx, h("2"), 2, "sop20000000000000000000000000000", now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeOperatorHandoff(ctx, h("2"), hsVerifier, 2, "sop20000000000000000000000000000", now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("non-operator: %v", err)
 	}
 	issue(op, 4, h("3"))
-	if _, err := st.ExchangeOperatorHandoff(ctx, h("3"), 4, "sop30000000000000000000000000000", now); !errors.Is(err, platformstore.ErrTeamNotReady) {
+	if _, err := st.ExchangeOperatorHandoff(ctx, h("3"), hsVerifier, 4, "sop30000000000000000000000000000", now); !errors.Is(err, platformstore.ErrTeamNotReady) {
 		t.Fatalf("provisioning team: %v", err)
 	}
 	issue(op, 2, h("4"))
-	if _, err := st.ExchangeOperatorHandoff(ctx, h("4"), 4, "sop40000000000000000000000000000", now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeOperatorHandoff(ctx, h("4"), hsVerifier, 4, "sop40000000000000000000000000000", now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("code for another team: %v", err)
 	}
 }

@@ -141,7 +141,8 @@ func (s *Service) IssueSignInCode(ctx context.Context, userID, enterTeamID int64
 
 // ExchangeSignInCode swaps the one-time code of a provider sign-in for a root token (30 days from
 // now, never renewed; one from IssueRootSignInCode at most BridgeRootTTL, never past its device's
-// deadline, and spent only with the verifier of its challenge), with the account's teams;
+// deadline, and spent only with the verifier of its challenge; a malformed verifier is refused for
+// any code), with the account's teams;
 // enter_team_slug names the team an invite just let the person into, when that membership is live.
 // On the code-per-IP limiter; every refusal is the generic code answer.
 func (s *Service) ExchangeSignInCode(ctx context.Context, req *auth.ExchangeSignInCodeRequest) (*auth.ExchangeSignInCodeResponse, error) {
@@ -152,7 +153,7 @@ func (s *Service) ExchangeSignInCode(ctx context.Context, req *auth.ExchangeSign
 		return nil, errCode()
 	}
 	code := strings.TrimSpace(req.GetCode())
-	if code == "" || len(code) > 128 || len(req.GetVerifier()) > maxVerifier {
+	if v := req.GetVerifier(); code == "" || len(code) > 128 || (v != "" && !platformstore.ValidVerifier(v)) {
 		return nil, errCode()
 	}
 	sid, err := NewSessionID()

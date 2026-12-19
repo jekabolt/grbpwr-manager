@@ -233,7 +233,7 @@ func TestNamesFromSheetsAndInvites(t *testing.T) {
 	if err != nil || gi.GetName() != "Kira Lee" {
 		t.Fatalf("get invite = %v, %v", gi, err)
 	}
-	if _, err := j.svc.AcceptInvite(ctxFrom("10.9.2.3", ""), &auth.AcceptInviteRequest{Token: ktok, Password: "kira-password-1", Handle: "kira", TermsAccepted: true}); err != nil {
+	if _, err := j.svc.AcceptInvite(ctxFrom("10.9.2.3", ""), &auth.AcceptInviteRequest{Token: ktok, Password: "kira-password-1", Handle: "kira", TermsAccepted: true, Challenge: hsChallenge}); err != nil {
 		t.Fatal(err)
 	}
 	if first, last := names(kira); first != "Kira" || last != "Lee" {
@@ -249,9 +249,9 @@ func TestNamesFromSheetsAndInvites(t *testing.T) {
 	// The name typed on the sheet wins over the inviter's; a bad one refuses the join.
 	const mona = "delivered+b3name-mona@resend.dev"
 	mtok := invite(mona, "M")
-	_, err = j.svc.AcceptInvite(ctxFrom("10.9.2.4", ""), &auth.AcceptInviteRequest{Token: mtok, Password: "mona-password-1", Handle: "mona", TermsAccepted: true, Name: strings.Repeat("m", 81)})
+	_, err = j.svc.AcceptInvite(ctxFrom("10.9.2.4", ""), &auth.AcceptInviteRequest{Token: mtok, Password: "mona-password-1", Handle: "mona", TermsAccepted: true, Name: strings.Repeat("m", 81), Challenge: hsChallenge})
 	wantKey(t, err, codes.InvalidArgument, "bad_name", "join with an 81-character name")
-	if _, err := j.svc.AcceptInvite(ctxFrom("10.9.2.4", ""), &auth.AcceptInviteRequest{Token: mtok, Password: "mona-password-1", Handle: "mona", TermsAccepted: true, Name: "Mona  Lisa Smith"}); err != nil {
+	if _, err := j.svc.AcceptInvite(ctxFrom("10.9.2.4", ""), &auth.AcceptInviteRequest{Token: mtok, Password: "mona-password-1", Handle: "mona", TermsAccepted: true, Name: "Mona  Lisa Smith", Challenge: hsChallenge}); err != nil {
 		t.Fatal(err)
 	}
 	if first, last := names(mona); first != "Mona" || last != "Lisa Smith" {
