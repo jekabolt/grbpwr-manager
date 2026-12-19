@@ -73,9 +73,11 @@ type TeamInvite struct {
 	ExpiresAt time.Time `db:"expires_at"`
 	// Name is the person's name as the inviter typed it ("" = none).
 	Name string `db:"name"`
-	// Bounced: this invite's own latest letter (written at its last send) bounced permanently, drew
-	// a spam complaint or was held back because the address is suppressed (X6). Letters of other
-	// teams or other invites to the same address never count.
+	// Bounced: this invite's own latest letter (written at its last send) never reached the inbox:
+	// it bounced permanently, drew a spam complaint, the provider reported it failed, or the worker
+	// gave up on it (suppressed address, provider refusal, retries used up, team unavailable; X6).
+	// A soft bounce or a letter still retrying is not. Letters of other teams or other invites to
+	// the same address never count.
 	Bounced bool `db:"bounced"`
 }
 
@@ -85,7 +87,7 @@ func (s *Store) OpenInvites(ctx context.Context, teamID int64) ([]TeamInvite, er
 	var out []TeamInvite
 	if err := s.db.SelectContext(ctx, &out, `SELECT i.id, i.email, i.role, i.created_at, i.expires_at, i.name,
   EXISTS (SELECT 1 FROM platform_email e WHERE e.invite_id = i.id AND e.created_at >= i.created_at
-    AND (e.delivery IN ('bounced', 'complained') OR (e.status = 'failed' AND e.last_error LIKE 'suppressed:%'))) AS bounced
+    AND (e.delivery IN ('bounced', 'complained', 'failed') OR e.status = 'failed')) AS bounced
 FROM team_invite i
 WHERE i.team_id = ? AND i.accepted_at IS NULL AND i.revoked_at IS NULL ORDER BY i.created_at DESC, i.id DESC`, teamID); err != nil {
 		return nil, fmt.Errorf("platformstore: open invites: %w", err)
@@ -127,28 +129,14 @@ func (s *Store) UpsertInvite(ctx context.Context, p InviteParams) (TeamInvite, e
 	var out TeamInvite
 	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
 		// The team row serialises invites of one team (two owners inviting the same email at once).
-		var st string
-		if err := tx.GetContext(ctx, &st, `SELECT status FROM team WHERE id = ? FOR UPDATE`, p.TeamID); err != nil {
-			if isNoRows(err) {
-				return ErrTeamNotFound
-			}
-			return fmt.Errorf("platformstore: lock team: %w", err)
-		}
-		if st != "active" {
-			return ErrWrongTeamStatus
+		if err := lockActiveTeamTx(ctx, tx, p.TeamID); err != nil {
+			return err
 		}
 		if err := checkActorTx(ctx, tx, p.TeamID, p.Actor); err != nil {
 			return err
 		}
-		var memberEmails []string
-		if err := tx.SelectContext(ctx, &memberEmails, `SELECT u.email FROM team_member m JOIN platform_user u ON u.id = m.user_id
-	WHERE m.team_id = ? AND m.status = 'active' AND u.email = ?`, p.TeamID, p.Email); err != nil {
-			return fmt.Errorf("platformstore: invite membership: %w", err)
-		}
-		for _, email := range memberEmails {
-			if email == p.Email {
-				return ErrAlreadyMember
-			}
+		if err := activeMemberEmailTx(ctx, tx, p.TeamID, p.Email); err != nil {
+			return err
 		}
 		if err := letterCapTx(ctx, tx, p.Email, p.Now, p.MaxPerHour); err != nil {
 			return err
@@ -223,6 +211,11 @@ type ResendParams struct {
 // letter. ErrInviteNotFound, ErrLetterCap.
 func (s *Store) ResendInvite(ctx context.Context, p ResendParams) error {
 	return s.inTx(ctx, func(tx *sqlx.Tx) error {
+		// As UpsertInvite: the team row first (one lock order for both), and only an active team
+		// sends; a letter queued for a suspended or deleted team would only fail in the worker.
+		if err := lockActiveTeamTx(ctx, tx, p.TeamID); err != nil {
+			return err
+		}
 		if err := checkActorTx(ctx, tx, p.TeamID, p.Actor); err != nil {
 			return err
 		}
@@ -233,6 +226,11 @@ WHERE id = ? AND team_id = ? AND accepted_at IS NULL AND revoked_at IS NULL FOR 
 				return ErrInviteNotFound
 			}
 			return fmt.Errorf("platformstore: lock invite: %w", err)
+		}
+		// The person may have joined another way meanwhile (a join link): no letter for a link that
+		// could only answer «already a member».
+		if err := activeMemberEmailTx(ctx, tx, p.TeamID, inv.Email); err != nil {
+			return err
 		}
 		if err := letterCapTx(ctx, tx, inv.Email, p.Now, p.MaxPerHour); err != nil {
 			return err
@@ -266,6 +264,37 @@ WHERE id = ? AND team_id = ? AND accepted_at IS NULL AND revoked_at IS NULL`, no
 		}
 		return nil
 	})
+}
+
+// lockActiveTeamTx locks the team row FOR UPDATE (the first lock of an invite write) and refuses a
+// team that is not active: ErrTeamNotFound, ErrWrongTeamStatus.
+func lockActiveTeamTx(ctx context.Context, tx *sqlx.Tx, teamID int64) error {
+	var st string
+	if err := tx.GetContext(ctx, &st, `SELECT status FROM team WHERE id = ? FOR UPDATE`, teamID); err != nil {
+		if isNoRows(err) {
+			return ErrTeamNotFound
+		}
+		return fmt.Errorf("platformstore: lock team: %w", err)
+	}
+	if st != "active" {
+		return ErrWrongTeamStatus
+	}
+	return nil
+}
+
+// activeMemberEmailTx is ErrAlreadyMember when an active member of the team has the email.
+func activeMemberEmailTx(ctx context.Context, tx *sqlx.Tx, teamID int64, email string) error {
+	var memberEmails []string
+	if err := tx.SelectContext(ctx, &memberEmails, `SELECT u.email FROM team_member m JOIN platform_user u ON u.id = m.user_id
+	WHERE m.team_id = ? AND m.status = 'active' AND u.email = ?`, teamID, email); err != nil {
+		return fmt.Errorf("platformstore: invite membership: %w", err)
+	}
+	for _, e := range memberEmails {
+		if e == email {
+			return ErrAlreadyMember
+		}
+	}
+	return nil
 }
 
 func letterCapTx(ctx context.Context, tx *sqlx.Tx, email string, now time.Time, maxPerHour int) error {

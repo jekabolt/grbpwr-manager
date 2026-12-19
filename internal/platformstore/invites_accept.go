@@ -299,6 +299,21 @@ WHERE team_id = ? AND user_id = ? AND status = 'active'`, inv.TeamID, u.ID); err
 				res.UserID, res.Handle = u.ID, u.Handle
 			case u.Status == UserPending:
 				// The invite proves the inbox: the half-finished sign-up becomes a verified account.
+				// Whoever typed the sign-up's password loses it, and with it what that sign-up left
+				// waiting (as a provider claim and a repeated sign-up do): its pending teams (locked
+				// above by withPendingAccountTeamLocks), its join intent and its confirm letters.
+				gone, err := deletePendingTeamsTx(ctx, tx, `created_by = ? AND status = 'pending'`, u.ID)
+				if err != nil {
+					return fmt.Errorf("platformstore: drop pending teams of invited user: %w", err)
+				}
+				swept = gone
+				if _, err := tx.ExecContext(ctx, `DELETE FROM platform_join_intent WHERE user_id = ?`, u.ID); err != nil {
+					return fmt.Errorf("platformstore: clear join intent of invited user: %w", err)
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE email_token SET used_at = ?
+WHERE user_id = ? AND purpose IN ('verify', 'verify_join', 'reset') AND used_at IS NULL`, p.Now, u.ID); err != nil {
+					return fmt.Errorf("platformstore: expire letters of invited user: %w", err)
+				}
 				if _, err := tx.ExecContext(ctx, `UPDATE platform_user SET password_hash = ?, status = 'active',
 email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?`, p.NewPasswordHash, p.Now, u.ID); err != nil {
 					return fmt.Errorf("platformstore: activate invited user: %w", err)
