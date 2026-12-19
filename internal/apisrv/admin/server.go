@@ -240,6 +240,10 @@ type Server struct {
 	// aiReconcile starts one provider's cost fetch after an accepted admin-key save. Nil means the
 	// worker is intentionally disabled; the handler then has no detached side effect.
 	aiReconcile func(context.Context, string)
+	// memberPasswordRuns / memberPasswordHooks — an owner's password actions on a member
+	// (team_member_password.go). The guard's zero value works; nil hooks drop only the sessions.
+	memberPasswordRuns  memberPasswordGuard
+	memberPasswordHooks MemberPasswordHooks
 }
 
 // New creates a new server with admin handlers.
@@ -427,6 +431,7 @@ func (s *Server) StopRateLimiter() {
 	s.enhanceRuns.stop()
 	s.voiceRuns.stop()
 	s.analysisRuns.stop()
+	s.memberPasswordRuns.stop()
 }
 
 func (s *Server) getPaymentHandler(ctx context.Context, pm entity.PaymentMethodName) (dependency.Invoicer, error) {

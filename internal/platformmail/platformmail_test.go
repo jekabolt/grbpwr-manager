@@ -43,6 +43,8 @@ func TestRenderLetters(t *testing.T) {
 			"120 934 · restore account", []string{"120 934", "restore#token=jkl", "restore until dec 20", "deleted nov 20"}},
 		{KindAccountDeleted, Payload{Link: "https://beta.lekalo.studio/restore", Until: &until},
 			"account deleted", []string{"restore until dec 20", "https://beta.lekalo.studio/restore"}},
+		{KindPasswordSet, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", From: "anna", Link: "https://atelier-anna.beta.lekalo.studio/"},
+			"Atelier Anna · password changed", []string{"password changed", "by anna · Atelier Anna", "sign in"}},
 	}
 	for _, c := range cases {
 		m, err := tpl.render(c.kind, c.p, "beta.lekalo.studio")
@@ -85,7 +87,8 @@ func TestRenderRefusesIncompletePayload(t *testing.T) {
 		{KindJoinRequest, Payload{Link: "l", TeamName: "x", Slug: "x"}}, {KindJoinApproved, Payload{Link: "l"}},
 		{KindTeamRequest, Payload{Link: "l", TeamName: "x"}}, {KindTeamApproved, Payload{Link: "l"}},
 		{KindRestore, Payload{Link: "l", Code: "123456"}}, {KindRestore, Payload{Link: "l", Until: &time.Time{}}},
-		{KindAccountDeleted, Payload{Link: "l"}}, {"nope", Payload{Link: "l", Code: "123456"}}} {
+		{KindAccountDeleted, Payload{Link: "l"}}, {KindPasswordSet, Payload{Link: "l", TeamName: "x"}},
+		{KindPasswordSet, Payload{Link: "l", From: "anna"}}, {"nope", Payload{Link: "l", Code: "123456"}}} {
 		if _, err := tpl.render(c.kind, c.p, "b"); err == nil {
 			t.Fatalf("%s: want an error", c.kind)
 		}

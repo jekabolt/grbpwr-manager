@@ -430,6 +430,8 @@ const (
 	KindTaskDigest = "task_digest"
 	// KindTaskDue reminds the assignees of one task that it is due tomorrow.
 	KindTaskDue = "task_due"
+	// KindPasswordSet tells a member that an owner of a team set their password, and who.
+	KindPasswordSet = "password_set"
 )
 
 type buttonData struct{ Link, Label string }
@@ -455,7 +457,7 @@ func day(t *time.Time) string {
 func parseTemplates() (*templates, error) {
 	t := &templates{html: map[string]*htmltemplate.Template{}, text: map[string]*texttemplate.Template{}}
 	funcs := htmltemplate.FuncMap{"button": func(link, label string) buttonData { return buttonData{link, label} }}
-	for _, k := range []string{KindVerify, KindReset, KindInvite, KindJoinCode, KindJoinRequest, KindJoinApproved, KindTeamRequest, KindTeamApproved, KindRestore, KindAccountDeleted, KindOperatorSetup, KindOperatorAlert, KindTaskDigest, KindTaskDue} {
+	for _, k := range []string{KindVerify, KindReset, KindInvite, KindJoinCode, KindJoinRequest, KindJoinApproved, KindTeamRequest, KindTeamApproved, KindRestore, KindAccountDeleted, KindOperatorSetup, KindOperatorAlert, KindTaskDigest, KindTaskDue, KindPasswordSet} {
 		h, err := htmltemplate.New("layout").Funcs(funcs).ParseFS(templateFS, "templates/layout.html.gohtml", "templates/"+k+".html.gohtml")
 		if err != nil {
 			return nil, fmt.Errorf("platformmail: parse %s html: %w", k, err)
@@ -536,6 +538,11 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 			return Message{}, errors.New("platformmail: restore letter without a code or a date")
 		}
 		d.Subject = d.Code + " · restore account"
+	case KindPasswordSet:
+		if p.TeamName == "" || p.From == "" {
+			return Message{}, errors.New("platformmail: password set letter without a team or a name")
+		}
+		d.Subject = p.TeamName + " · password changed"
 	case KindAccountDeleted:
 		if d.Until == "" {
 			return Message{}, errors.New("platformmail: account deleted letter without a date")
