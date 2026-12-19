@@ -167,6 +167,10 @@ func TestGetClientIPHopMath(t *testing.T) {
 		{name: "spaces are trimmed", xff: "  " + testClient + " ,  " + testIngress + " ",
 			remoteAddr: "127.0.0.1:5000", want: testClient},
 		{name: "bare RemoteAddr host", remoteAddr: "198.51.100.4", want: "198.51.100.4"},
+		{name: "IPv4-in-IPv6 ingress peer is appended", xff: testForged + ", " + testClient,
+			remoteAddr: "[::ffff:" + testIngress + "]:5000", want: testClient},
+		{name: "IPv6 ingress peer is appended", xff: testForged + ", " + testClient,
+			remoteAddr: "[2001:db8::17]:5000", want: testClient},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
