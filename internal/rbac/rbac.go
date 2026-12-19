@@ -982,6 +982,7 @@ var methodRequirements = map[string]Requirement{
 	// allowlist: every member opens the workspace screen)
 	"InviteTeamMember":       wr(SectionAccounts),
 	"RevokeTeamInvite":       wr(SectionAccounts),
+	"SetTeamInviteAccess":    wr(SectionAccounts),
 	"ResendTeamInvite":       wr(SectionAccounts),
 	"GetTeamJoinLink":        wr(SectionAccounts),
 	"RotateTeamJoinLink":     wr(SectionAccounts),

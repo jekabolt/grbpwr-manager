@@ -207,6 +207,8 @@ func peopleErr(ctx context.Context, op string, err error) error {
 		return status.Error(codes.NotFound, "not_member")
 	case errors.Is(err, platformstore.ErrInviteNotFound):
 		return status.Error(codes.NotFound, "invite_not_found")
+	case errors.Is(err, platformstore.ErrInviteExpired):
+		return status.Error(codes.FailedPrecondition, "invite_expired")
 	case errors.Is(err, platformstore.ErrAlreadyMember):
 		return status.Error(codes.AlreadyExists, "already_member")
 	case errors.Is(err, platformstore.ErrLetterCap):
@@ -250,7 +252,9 @@ func (s *Server) inviteLink(slug, token string) string {
 	return "https://" + slug + "." + strings.ToLower(strings.TrimSpace(s.platform.cfg.BaseDomain)) + "/join#token=" + token
 }
 
-func invitePB(pepper string, inv platformstore.TeamInvite, now time.Time) *pb_admin.TeamInvite {
+// invitePB is an open invite as the screen shows it; a member invite's rights are those inside the
+// team's grantable sections (an owner invite has none: an owner has everything).
+func invitePB(pepper string, sections []rbac.SectionInfo, inv platformstore.TeamInvite, now time.Time) *pb_admin.TeamInvite {
 	st := "pending"
 	switch {
 	case inv.Bounced: // its letter did not reach the address (X6); the fix is a new invite
@@ -258,15 +262,23 @@ func invitePB(pepper string, inv platformstore.TeamInvite, now time.Time) *pb_ad
 	case !inv.ExpiresAt.After(now):
 		st = "expired"
 	}
-	return &pb_admin.TeamInvite{
-		InviteRef: InviteRef(pepper, inv.ID),
-		Email:     inv.Email,
-		Role:      inv.Role,
-		SentAt:    timestamppb.New(inv.SentAt),
-		ExpiresAt: timestamppb.New(inv.ExpiresAt),
-		Status:    st,
-		Name:      inv.Name,
+	out := &pb_admin.TeamInvite{
+		InviteRef:   InviteRef(pepper, inv.ID),
+		Email:       inv.Email,
+		Role:        inv.Role,
+		SentAt:      timestamppb.New(inv.SentAt),
+		ExpiresAt:   timestamppb.New(inv.ExpiresAt),
+		Status:      st,
+		Name:        inv.Name,
+		Permissions: []*pb_admin.AdminPermission{},
 	}
+	if inv.Role != roleOwner {
+		// Stored by this server as JSON rows; unknown sections and levels are dropped as on accept.
+		if _, perms, err := platformauth.InvitePermissions(inv.Permissions, inv.Role); err == nil {
+			out.Permissions = grantsPB(sections, perms)
+		}
+	}
+	return out
 }
 
 // accountsReadAccess is the gate ListTeamMembers had at the edge while it was rd(accounts), kept
@@ -370,7 +382,7 @@ func (s *Server) ListTeamMembers(ctx context.Context, _ *pb_admin.ListTeamMember
 		out.Members = append(out.Members, tm)
 	}
 	for _, inv := range invites {
-		out.Invites = append(out.Invites, invitePB(s.platform.cfg.TokenPepper, inv, now))
+		out.Invites = append(out.Invites, invitePB(s.platform.cfg.TokenPepper, sections, inv, now))
 	}
 	for _, req := range requests {
 		out.JoinRequests = append(out.JoinRequests, &pb_admin.TeamJoinRequest{
@@ -624,7 +636,7 @@ func (s *Server) InviteTeamMember(ctx context.Context, req *pb_admin.InviteTeamM
 		detail["grants"] = grantsDetail(grants)
 	}
 	s.peopleAudit(ctx, p, "member_invite", detail)
-	return &pb_admin.InviteTeamMemberResponse{Invite: invitePB(s.platform.cfg.TokenPepper, inv, now)}, nil
+	return &pb_admin.InviteTeamMemberResponse{Invite: invitePB(s.platform.cfg.TokenPepper, teamSections(p.w.Features), inv, now)}, nil
 }
 
 // openInvite resolves an invite_ref against the team's open invites.
@@ -663,6 +675,56 @@ func (s *Server) RevokeTeamInvite(ctx context.Context, req *pb_admin.RevokeTeamI
 	}
 	s.peopleAudit(ctx, p, "member_invite_revoke", map[string]string{"email": inv.Email})
 	return &pb_admin.RevokeTeamInviteResponse{}, nil
+}
+
+// SetTeamInviteAccess changes a pending invite's role and rights without a letter: the link, its
+// expiry, the sender and the name stay. InviteTeamMember's rules: an owner or an entered operator,
+// rights inside the team's grantable sections. The request is the whole new access: the role (""
+// = member) and, for a member, the full set of rights (none = no section); an owner invite takes no
+// rights (owner_full). Pending only: accepted or revoked → invite_not_found, expired →
+// invite_expired (resend it first). A join already under way finishes with what is saved here: the
+// accept stages the member's row again when the invite changed after it staged (AcceptInvite).
+func (s *Server) SetTeamInviteAccess(ctx context.Context, req *pb_admin.SetTeamInviteAccessRequest) (*pb_admin.SetTeamInviteAccessResponse, error) {
+	if !s.teamsOn() {
+		return nil, errTeamsOff()
+	}
+	p, err := s.changer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	role := strings.ToLower(strings.TrimSpace(req.GetRole()))
+	if role == "" {
+		role = roleMember
+	}
+	if role != roleOwner && role != roleMember {
+		return nil, status.Error(codes.InvalidArgument, "bad_role")
+	}
+	sections := teamSections(p.w.Features)
+	var grants []entity.AdminPermission
+	if role == roleOwner {
+		if len(req.GetPermissions()) > 0 {
+			return nil, status.Error(codes.InvalidArgument, "owner_full")
+		}
+	} else if grants, err = teamGrants(sections, req.GetPermissions()); err != nil {
+		return nil, err
+	}
+	perms, err := permissionsJSON(grants)
+	if err != nil {
+		return nil, peopleErr(ctx, "permissions", err)
+	}
+	inv, err := s.openInvite(ctx, p, req.GetInviteRef())
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	out, err := s.platform.store.SetInviteAccess(ctx, platformstore.InviteAccessParams{
+		TeamID: p.w.Team.ID, InviteID: inv.ID, Role: role, Permissions: perms, Actor: p.actor(), Now: now,
+	})
+	if err != nil {
+		return nil, peopleErr(ctx, "invite access", err)
+	}
+	s.peopleAudit(ctx, p, "member_invite_access", map[string]string{"email": inv.Email, "role": role, "grants": grantsDetail(grants)})
+	return &pb_admin.SetTeamInviteAccessResponse{Invite: invitePB(s.platform.cfg.TokenPepper, sections, out, now)}, nil
 }
 
 // ResendTeamInvite sends an open invite again with a new link (the old one dies) and a new expiry.

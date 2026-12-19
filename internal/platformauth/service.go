@@ -1311,6 +1311,9 @@ func (s *Service) AcceptInvite(ctx context.Context, req *auth.AcceptInviteReques
 		return nil, errTerms()
 	case errors.Is(err, platformstore.ErrAlreadyMember):
 		return nil, status.Error(codes.FailedPrecondition, "already_member")
+	case errors.Is(err, platformstore.ErrInviteChanged):
+		// The owner kept changing the invite's access during the join; nothing consumed, send again.
+		return nil, status.Error(codes.Aborted, "invite_changed")
 	case errors.Is(err, platformstore.ErrAccountDeleted):
 		// The right password of a deleted account that can still come back: restore first.
 		return nil, errAccountDeleted()

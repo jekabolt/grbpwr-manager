@@ -127,7 +127,8 @@ func (s *Service) AcceptInviteWithProvider(ctx context.Context, inviteHash, term
 		return s.CompleteProviderSignIn(ctx, in)
 	case errors.Is(err, platformstore.ErrTokenInvalid):
 		return "", KeyExpired
-	case errors.Is(err, platformstore.ErrTeamReadOnly), errors.Is(err, platformstore.ErrTermsRequired):
+	case errors.Is(err, platformstore.ErrTeamReadOnly), errors.Is(err, platformstore.ErrTermsRequired),
+		errors.Is(err, platformstore.ErrInviteChanged):
 		return "", KeyTryAgain
 	case err != nil:
 		s.log(ctx, "accept invite with a provider", err)

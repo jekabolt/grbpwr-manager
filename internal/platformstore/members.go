@@ -105,6 +105,9 @@ type TeamInvite struct {
 	ExpiresAt time.Time `db:"expires_at"`
 	// Name is the person's name as the inviter typed it ("" = none).
 	Name string `db:"name"`
+	// Permissions are the rights the person gets on joining, JSON as stored (an owner invite's are
+	// not used).
+	Permissions []byte `db:"permissions"`
 	// Bounced: this invite's own latest letter (written at its last send) never reached the inbox:
 	// it bounced permanently, drew a spam complaint, the provider reported it failed, or the worker
 	// gave up on it (suppressed address, provider refusal, retries used up, team unavailable; X6).
@@ -113,15 +116,18 @@ type TeamInvite struct {
 	Bounced bool `db:"bounced"`
 }
 
+// openInviteSelect reads a team's open invites (team id the first argument).
+const openInviteSelect = `SELECT i.id, i.email, i.role, i.created_at, i.expires_at, i.name, i.permissions,
+  EXISTS (SELECT 1 FROM platform_email e WHERE e.invite_id = i.id AND e.created_at >= i.created_at
+    AND (e.delivery IN ('bounced', 'complained', 'failed') OR e.status = 'failed')) AS bounced
+FROM team_invite i
+WHERE i.team_id = ? AND i.accepted_at IS NULL AND i.revoked_at IS NULL`
+
 // OpenInvites lists the team's invites that were neither accepted nor revoked (an expired one
 // included: the screen offers to resend it), newest first.
 func (s *Store) OpenInvites(ctx context.Context, teamID int64) ([]TeamInvite, error) {
 	var out []TeamInvite
-	if err := s.db.SelectContext(ctx, &out, `SELECT i.id, i.email, i.role, i.created_at, i.expires_at, i.name,
-  EXISTS (SELECT 1 FROM platform_email e WHERE e.invite_id = i.id AND e.created_at >= i.created_at
-    AND (e.delivery IN ('bounced', 'complained', 'failed') OR e.status = 'failed')) AS bounced
-FROM team_invite i
-WHERE i.team_id = ? AND i.accepted_at IS NULL AND i.revoked_at IS NULL ORDER BY i.created_at DESC, i.id DESC`, teamID); err != nil {
+	if err := s.db.SelectContext(ctx, &out, openInviteSelect+` ORDER BY i.created_at DESC, i.id DESC`, teamID); err != nil {
 		return nil, fmt.Errorf("platformstore: open invites: %w", err)
 	}
 	return out, nil
@@ -214,13 +220,16 @@ expires_at = ?, created_at = ?, name = COALESCE(NULLIF(?, ''), name) WHERE id = 
 		if err := insertLetterTx(ctx, tx, l, p.Now); err != nil {
 			return err
 		}
-		name := p.Name
-		if name == "" {
-			if err := tx.GetContext(ctx, &name, `SELECT name FROM team_invite WHERE id = ?`, id); err != nil {
-				return fmt.Errorf("platformstore: invite name: %w", err)
-			}
+		// The name and rights as stored: a re-invite may have kept either.
+		var kept struct {
+			Name        string `db:"name"`
+			Permissions []byte `db:"permissions"`
 		}
-		out = TeamInvite{ID: id, Email: p.Email, Role: p.Role, SentAt: p.Now, ExpiresAt: p.ExpiresAt, Name: name}
+		if err := tx.GetContext(ctx, &kept, `SELECT name, permissions FROM team_invite WHERE id = ?`, id); err != nil {
+			return fmt.Errorf("platformstore: invite name: %w", err)
+		}
+		out = TeamInvite{ID: id, Email: p.Email, Role: p.Role, SentAt: p.Now, ExpiresAt: p.ExpiresAt, Name: kept.Name,
+			Permissions: kept.Permissions}
 		return nil
 	})
 	return out, err

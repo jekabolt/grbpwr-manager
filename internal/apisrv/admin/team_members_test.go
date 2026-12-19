@@ -258,6 +258,54 @@ func TestTeamMembersFlow(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, st.DB().Get(&after, `SELECT token_hash FROM team_invite WHERE email = 'new@x.io'`))
 	require.NotEqual(t, before, after, "resend kills the old token")
+
+	// The invite's access changes in place: no letter, the link and its expiry stay; the list shows
+	// the rights. The request is the whole new access, owner only, inside the team's sections.
+	ref := inv.Invite.InviteRef
+	letters := func() int {
+		var n int
+		require.NoError(t, st.DB().Get(&n, `SELECT COUNT(*) FROM platform_email WHERE to_email = 'new@x.io'`))
+		return n
+	}
+	sent := letters()
+	var expBefore, expAfter, tokAfter string
+	require.NoError(t, st.DB().Get(&expBefore, `SELECT CAST(expires_at AS CHAR) FROM team_invite WHERE email = 'new@x.io'`))
+	readProducts := []*pb_admin.AdminPermission{{Section: rbac.SectionProducts, Access: pb_admin.AccessLevel_ACCESS_LEVEL_READ}}
+	_, err = s.SetTeamInviteAccess(bob, &pb_admin.SetTeamInviteAccessRequest{InviteRef: ref, Permissions: readProducts})
+	require.Equal(t, "PermissionDenied owner_only", msg(err))
+	_, err = s.SetTeamInviteAccess(ann, &pb_admin.SetTeamInviteAccessRequest{InviteRef: ref, Role: "owner", Permissions: readProducts})
+	require.Equal(t, "InvalidArgument owner_full", msg(err))
+	_, err = s.SetTeamInviteAccess(ann, &pb_admin.SetTeamInviteAccessRequest{InviteRef: ref, Role: "boss"})
+	require.Equal(t, "InvalidArgument bad_role", msg(err))
+	_, err = s.SetTeamInviteAccess(ann, &pb_admin.SetTeamInviteAccessRequest{InviteRef: ref,
+		Permissions: []*pb_admin.AdminPermission{{Section: rbac.SectionAccounts, Access: pb_admin.AccessLevel_ACCESS_LEVEL_WRITE}}})
+	require.Equal(t, "InvalidArgument "+errKeyBadSect, msg(err))
+	_, err = s.SetTeamInviteAccess(ann, &pb_admin.SetTeamInviteAccessRequest{InviteRef: "nope", Permissions: readProducts})
+	require.Equal(t, "NotFound invite_not_found", msg(err))
+	changed, err := s.SetTeamInviteAccess(ann, &pb_admin.SetTeamInviteAccessRequest{InviteRef: ref, Permissions: readProducts})
+	require.NoError(t, err)
+	require.Equal(t, "member", changed.Invite.Role)
+	require.Equal(t, ref, changed.Invite.InviteRef)
+	require.Len(t, changed.Invite.Permissions, 1)
+	require.Equal(t, rbac.SectionProducts, changed.Invite.Permissions[0].Section)
+	require.Equal(t, pb_admin.AccessLevel_ACCESS_LEVEL_READ, changed.Invite.Permissions[0].Access)
+	list, err = s.ListTeamMembers(ann, &pb_admin.ListTeamMembersRequest{})
+	require.NoError(t, err)
+	require.Len(t, list.Invites, 1)
+	require.Equal(t, changed.Invite.Permissions, list.Invites[0].Permissions)
+	require.Equal(t, sent, letters(), "an access change sends no letter")
+	require.NoError(t, st.DB().Get(&expAfter, `SELECT CAST(expires_at AS CHAR) FROM team_invite WHERE email = 'new@x.io'`))
+	require.NoError(t, st.DB().Get(&tokAfter, `SELECT token_hash FROM team_invite WHERE email = 'new@x.io'`))
+	require.Equal(t, expBefore, expAfter, "an access change keeps the expiry")
+	require.Equal(t, after, tokAfter, "an access change keeps the link")
+	// An owner invite carries no rights; the audit has one line per change.
+	owner, err := s.SetTeamInviteAccess(ann, &pb_admin.SetTeamInviteAccessRequest{InviteRef: ref, Role: "owner"})
+	require.NoError(t, err)
+	require.Equal(t, "owner", owner.Invite.Role)
+	require.Empty(t, owner.Invite.Permissions)
+	var accessAudits int
+	require.NoError(t, st.DB().Get(&accessAudits, `SELECT COUNT(*) FROM platform_audit WHERE team_id = 2 AND action = 'member_invite_access'`))
+	require.Equal(t, 2, accessAudits)
 	// Every people change is owner only: a member with accounts rights still cannot invite, resend,
 	// revoke or remove.
 	_, err = s.InviteTeamMember(bob, &pb_admin.InviteTeamMemberRequest{Email: "y@x.io", Role: "member"})
@@ -326,5 +374,5 @@ func TestTeamMembersFlow(t *testing.T) {
 
 	var audits int
 	require.NoError(t, st.DB().Get(&audits, `SELECT COUNT(*) FROM platform_audit WHERE team_id = 2 AND action LIKE 'member_%'`))
-	require.Equal(t, 8, audits) // invite ×2, resend, revoke ×2, remove, role ×2 (the repair is not a change)
+	require.Equal(t, 10, audits) // invite ×2, resend, invite access ×2, revoke ×2, remove, role ×2 (the repair is not a change)
 }

@@ -11,7 +11,7 @@ import (
 
 var _ = context.Background
 
-// ---- admin (529 rpc) ----
+// ---- admin (530 rpc) ----
 
 func (c *Client) AccrueCorporationTax(ctx context.Context, in *admin.AccrueCorporationTaxRequest) (*admin.AccrueCorporationTaxResponse, error) {
 	out := new(admin.AccrueCorporationTaxResponse)
@@ -3544,6 +3544,14 @@ func (c *Client) SetTaskParent(ctx context.Context, in *admin.SetTaskParentReque
 func (c *Client) SetTeamBrand(ctx context.Context, in *admin.SetTeamBrandRequest) (*admin.SetTeamBrandResponse, error) {
 	out := new(admin.SetTeamBrandResponse)
 	if err := c.call(ctx, "POST", "/api/admin/team/brand", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) SetTeamInviteAccess(ctx context.Context, in *admin.SetTeamInviteAccessRequest) (*admin.SetTeamInviteAccessResponse, error) {
+	out := new(admin.SetTeamInviteAccessResponse)
+	if err := c.call(ctx, "POST", "/api/admin/team/invites/{invite_ref}/access", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil
