@@ -4928,6 +4928,25 @@ service AdminService {
     };
   }
 
+  // SendTeamMemberPasswordReset sends a member of the calling team the reset letter of «forgot
+  // password» (owner only; the member needs an email). Nothing changes until the member uses it.
+  rpc SendTeamMemberPasswordReset(SendTeamMemberPasswordResetRequest) returns (SendTeamMemberPasswordResetResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/team/members/{username}/password-reset"
+      body: "*"
+    };
+  }
+
+  // SetTeamMemberPassword sets a member's password at once (owner only): every session of the
+  // member ends and the member gets a letter naming who changed it. Only for a member who is in no
+  // other team and is not a platform operator; otherwise refused with other_team.
+  rpc SetTeamMemberPassword(SetTeamMemberPasswordRequest) returns (SetTeamMemberPasswordResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/team/members/{username}/password"
+      body: "*"
+    };
+  }
+
   // SetTeamBrand replaces the calling team's brand data and answers the stored (normalised) values.
   rpc SetTeamBrand(SetTeamBrandRequest) returns (SetTeamBrandResponse) {
     option (google.api.http) = {
@@ -16764,6 +16783,12 @@ message TeamMember {
   string public_username = 8;
   // avatar_url is the absolute URL of the member's avatar; empty when there is none.
   string avatar_url = 9;
+  // can_reset_password: the caller may send this member the reset letter (SendTeamMemberPasswordReset):
+  // the caller is an owner, the member has an email and is not the caller.
+  bool can_reset_password = 10;
+  // can_set_password: the caller may set this member's password (SetTeamMemberPassword): the caller
+  // is an owner, the member is in no other team, is not a platform operator and is not the caller.
+  bool can_set_password = 11;
 }
 
 // TeamInvite is one invite of the calling team.
@@ -16862,6 +16887,20 @@ message SetTeamMemberRoleRequest {
 }
 
 message SetTeamMemberRoleResponse {}
+
+message SendTeamMemberPasswordResetRequest {
+  string username = 1;
+}
+
+message SendTeamMemberPasswordResetResponse {}
+
+message SetTeamMemberPasswordRequest {
+  string username = 1;
+  // new_password is 8 to 256 characters.
+  string new_password = 2;
+}
+
+message SetTeamMemberPasswordResponse {}
 
 message SetTeamBrandRequest {
   string brand_name = 1;
