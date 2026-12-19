@@ -94,20 +94,7 @@ func (s *Service) IssueRootSignInCode(ctx context.Context, token string, req *au
 }
 
 // isChallenge: 64 lowercase hex, a sha256 written the way the store compares it.
-func isChallenge(v string) bool {
-	if len(v) != 64 {
-		return false
-	}
-	for i := 0; i < len(v); i++ {
-		if c := v[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
-// maxVerifier bounds the verifier a page sends back (PKCE allows 43–128 characters).
-const maxVerifier = 128
+func isChallenge(v string) bool { return platformstore.ValidChallenge(v) }
 
 // chainDeadline is when the head of a device chain stops being live (SessionLiveness): a root
 // session RootSessionTTL after it was opened, a team session TeamTTL after.

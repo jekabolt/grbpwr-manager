@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"strings"
 	"testing"
 	"time"
 
@@ -195,32 +196,39 @@ func TestRootBridgeFlow(t *testing.T) {
 	if lt, err := f.svc.ListMyTeams(ctxFrom("10.9.0.1", ""), root, &auth.ListMyTeamsRequest{}); err != nil || len(lt.GetTeams()) != 2 {
 		t.Fatalf("list with the bridged root = %v, %v", lt, err)
 	}
-	// A hand-off bound to the browser is spent only with its verifier (break the lock: the code
-	// alone, as a link carries it, is refused and stays spendable); one without a challenge, as an
-	// older page asks, works as before.
+	// Every hand-off is bound to the browser that asked: none is issued without a challenge (an
+	// older page) or with a bad one, and a bound code is spent only with its verifier (break the
+	// lock: the code alone, as a link carries it, is refused and stays spendable).
 	hv, hch := pkce(t)
-	_, err = f.svc.IssueHandoff(ctxFrom("10.9.0.1", ""), root, &auth.IssueHandoffRequest{TeamSlug: "prof-beta", Challenge: "nothex"})
-	wantKey(t, err, codes.InvalidArgument, "bad_challenge", "a hand-off with a bad challenge")
+	for _, bad := range []string{"", "nothex", strings.ToUpper(hch)} {
+		_, err = f.svc.IssueHandoff(ctxFrom("10.9.0.1", ""), root, &auth.IssueHandoffRequest{TeamSlug: "prof-beta", Challenge: bad})
+		wantKey(t, err, codes.InvalidArgument, "bad_challenge", "a hand-off with challenge "+bad)
+	}
 	bound, err := f.svc.IssueHandoff(ctxFrom("10.9.0.1", ""), root, &auth.IssueHandoffRequest{TeamSlug: "prof-beta", Challenge: hch})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, wrong := range []string{"", other, hch} {
+	for _, wrong := range []string{"", hv[:42], hv + "!", other, hch} {
 		_, err = f.svc.ExchangeHandoff(ctxFrom("10.9.0.1", "prof-beta"), &auth.ExchangeHandoffRequest{Code: bound.GetCode(), Verifier: wrong})
 		wantCode(t, err, codes.InvalidArgument, "a bound hand-off with verifier "+wrong)
 	}
 	if ex, err := f.svc.ExchangeHandoff(ctxFrom("10.9.0.1", "prof-beta"), &auth.ExchangeHandoffRequest{Code: bound.GetCode(), Verifier: hv}); err != nil || ex.GetToken() == "" {
 		t.Fatalf("bound hand-off with its verifier = %v, %v", ex, err)
 	}
-	unbound, err := f.svc.IssueHandoff(ctxFrom("10.9.0.1", ""), root, &auth.IssueHandoffRequest{TeamSlug: "prof-beta"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ex, err := f.svc.ExchangeHandoff(ctxFrom("10.9.0.1", "prof-beta"), &auth.ExchangeHandoffRequest{Code: unbound.GetCode()}); err != nil || ex.GetToken() == "" {
-		t.Fatalf("hand-off of an older page = %v, %v", ex, err)
-	}
+	// Ending a session that is not the chain's head (here the second team's, as a removal from that
+	// team does) leaves its siblings alone: the head and the bridged root stay live and usable until
+	// the device itself signs out (below).
 	if _, err := f.st.DB().Exec(`UPDATE user_session SET revoked_at = NOW(3) WHERE user_id = 301 AND team_id = 31`); err != nil {
 		t.Fatal(err)
+	}
+	if f.revokedSIDs(profAnnaTeamSID, rootSID) != 0 {
+		t.Fatal("ending a non-head session of the chain ended its head or the bridged root")
+	}
+	if lt, err := f.svc.ListMyTeams(ctxFrom("10.9.0.1", ""), root, &auth.ListMyTeamsRequest{}); err != nil || len(lt.GetTeams()) != 2 {
+		t.Fatalf("bridged root after a non-head session ended = %v, %v", lt, err)
+	}
+	if _, err := f.svc.IssueRootSignInCode(alpha, anna, &auth.IssueRootSignInCodeRequest{Challenge: ch}); err != nil {
+		t.Fatalf("the head team session after a non-head session ended: %v", err)
 	}
 	beta := f.enter(root, "prof-beta")
 	var betaSID string
@@ -360,7 +368,7 @@ func TestRootBridgeKeepsTheDeviceDeadline(t *testing.T) {
 		t.Fatalf("second bridged root expires %v, after the device's deadline %v", exp, deadline)
 	}
 	// A root handed off at the last moment: the team session is refused past the deadline.
-	ih, err := f.svc.IssueHandoff(ctxFrom("10.9.0.1", ""), root2, &auth.IssueHandoffRequest{TeamSlug: "prof-alpha"})
+	ih, err := f.svc.IssueHandoff(ctxFrom("10.9.0.1", ""), root2, &auth.IssueHandoffRequest{TeamSlug: "prof-alpha", Challenge: hsChallenge})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +378,7 @@ func TestRootBridgeKeepsTheDeviceDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.clock = deadline.Add(time.Second)
-	_, err = f.svc.ExchangeHandoff(ctxFrom("10.9.0.1", "prof-alpha"), &auth.ExchangeHandoffRequest{Code: ih.GetCode()})
+	_, err = f.svc.ExchangeHandoff(ctxFrom("10.9.0.1", "prof-alpha"), &auth.ExchangeHandoffRequest{Code: ih.GetCode(), Verifier: hsVerifier})
 	wantCode(t, err, codes.InvalidArgument, "a hand-off past the device's deadline")
 	// Past the deadline the bridge gives nothing, even to a team token still in hand: a code issued
 	// just before is refused, and no new one is issued (the root's own sign-in is the way).

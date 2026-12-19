@@ -299,12 +299,12 @@ WHERE u.email = ? AND i.provider = 'google' AND i.subject = 'g-o3-new'`, newEmai
 	if my, err := j.svc.ListMyTeams(ctx, root, &auth.ListMyTeamsRequest{}); err != nil || len(my.GetTeams()) != 1 || my.GetTeams()[0].GetSlug() != slug {
 		t.Fatalf("owner's teams = %v, %v", my, err)
 	}
-	ih, err := j.svc.IssueHandoff(ctx, root, &auth.IssueHandoffRequest{TeamSlug: slug})
+	ih, err := j.svc.IssueHandoff(ctx, root, &auth.IssueHandoffRequest{TeamSlug: slug, Challenge: hsChallenge})
 	if err != nil || ih.GetCode() == "" {
 		t.Fatalf("hand-off: %v", err)
 	}
 	tctx := ctxFrom("10.9.0.1", slug)
-	hx, err := j.svc.ExchangeHandoff(tctx, &auth.ExchangeHandoffRequest{Code: ih.GetCode()})
+	hx, err := j.svc.ExchangeHandoff(tctx, &auth.ExchangeHandoffRequest{Code: ih.GetCode(), Verifier: hsVerifier})
 	if err != nil || hx.GetToken() == "" {
 		t.Fatalf("hand-off exchange: %v", err)
 	}

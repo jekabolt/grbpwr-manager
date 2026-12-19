@@ -222,16 +222,30 @@ func TestPlatformTeamSwitches(t *testing.T) {
 		t.Fatalf("rename %+v %v", rn, err)
 	}
 
-	en, err := s.EnterTeam(ctx, &pb_admin.EnterTeamRequest{TeamSlug: "acme"})
+	for _, bad := range []string{"", "nothex"} {
+		if c, m := code(func() error {
+			_, err := s.EnterTeam(ctx, &pb_admin.EnterTeamRequest{TeamSlug: "acme", Challenge: bad})
+			return err
+		}()); c != codes.InvalidArgument || m != "bad_challenge" {
+			t.Fatalf("enter with challenge %q: %v %s", bad, c, m)
+		}
+	}
+	en, err := s.EnterTeam(ctx, &pb_admin.EnterTeamRequest{TeamSlug: "acme", Challenge: hsChallenge})
 	if err != nil || !strings.HasPrefix(en.HandoffCode, platformauth.OperatorCodePrefix) {
 		t.Fatalf("enter %+v %v", en, err)
 	}
-	if c, _ := code(func() error { _, err := s.EnterTeam(ctx, &pb_admin.EnterTeamRequest{TeamSlug: "wait"}); return err }()); c != codes.FailedPrecondition {
+	if c, _ := code(func() error {
+		_, err := s.EnterTeam(ctx, &pb_admin.EnterTeamRequest{TeamSlug: "wait", Challenge: hsChallenge})
+		return err
+	}()); c != codes.FailedPrecondition {
 		t.Fatalf("enter a review team: %v", c)
 	}
 	// A console session revoked since (password change) issues no entry code.
 	exec(t, st, `UPDATE user_session SET revoked_at = NOW() WHERE sid = ?`, opSID)
-	if c, _ := code(func() error { _, err := s.EnterTeam(ctx, &pb_admin.EnterTeamRequest{TeamSlug: "acme"}); return err }()); c != codes.Unauthenticated {
+	if c, _ := code(func() error {
+		_, err := s.EnterTeam(ctx, &pb_admin.EnterTeamRequest{TeamSlug: "acme", Challenge: hsChallenge})
+		return err
+	}()); c != codes.Unauthenticated {
 		t.Fatalf("enter on a revoked console session: %v", c)
 	}
 	if _, err := s.ListTeams(context.Background(), &pb_admin.ListTeamsRequest{}); status.Code(err) != codes.Unauthenticated {

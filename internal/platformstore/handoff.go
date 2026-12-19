@@ -228,12 +228,12 @@ WHERE m.user_id = ? AND m.team_id = ? AND m.status = 'active' AND t.status IN ('
 // team session it opens (ExchangeHandoff, ExchangeOperatorHandoff): logging that device out ends the
 // team session and expires the code if it is still unused. A bridged root (one with a parent_sid,
 // see bridge.go) is carried the same way; ExchangeHandoff re-reads it and opens the team session in
-// its chain. t.CodeHash, when set, is the browser's challenge (64 hex) and binds the code to the
+// its chain. t.CodeHash is the browser's challenge (64 hex, required) and binds the code to the
 // browser that asked: ExchangeHandoff then needs its verifier.
 func (s *Store) IssueHandoff(ctx context.Context, userID int64, rootSID string, t NewToken, now time.Time) error {
 	t.Purpose = "handoff"
-	if t.CodeHash != "" && len(t.CodeHash) != 64 {
-		return errors.New("platformstore: a hand-off challenge is 64 hex")
+	if !ValidChallenge(t.CodeHash) {
+		return errors.New("platformstore: a hand-off needs the browser's challenge (64 hex)")
 	}
 	if t.TeamID <= 0 {
 		return errors.New("platformstore: a hand-off needs a team")
@@ -278,17 +278,12 @@ type HandoffResult struct {
 // row (FOR SHARE) and the account come first (lock order at DeleteTeam): a delete either commits
 // before (status deleted: refused) or waits for this commit and revokes the session. A team still
 // being provisioned answers ErrTeamNotReady and leaves the hand-off alive (the page retries);
-// everything else wrong is ErrTokenInvalid. A code issued with a challenge is spent only with its
-// verifier (a wrong one leaves it for its own browser). A hand-off whose parent is a bridged root
+// everything else wrong is ErrTokenInvalid. The code is spent only with the verifier of its
+// challenge (a wrong or missing one leaves it for its own browser; a code without a challenge, as
+// none is issued any more, is never spent). A hand-off whose parent is a bridged root
 // needs that root unrevoked and its chain's head unrevoked and live within l; the team session joins
 // the chain.
-func (s *Store) ExchangeHandoff(ctx context.Context, tokenHash string, teamID int64, sid string, l SessionLiveness, now time.Time) (HandoffResult, error) {
-	return s.ExchangeHandoffFor(ctx, tokenHash, "", teamID, sid, l, now)
-}
-
-// ExchangeHandoffFor is ExchangeHandoff with the browser's verifier ("" = none: a bound code is
-// refused).
-func (s *Store) ExchangeHandoffFor(ctx context.Context, tokenHash, verifier string, teamID int64, sid string, l SessionLiveness, now time.Time) (HandoffResult, error) {
+func (s *Store) ExchangeHandoff(ctx context.Context, tokenHash, verifier string, teamID int64, sid string, l SessionLiveness, now time.Time) (HandoffResult, error) {
 	uid, err := s.handoffUser(ctx, tokenHash)
 	if err != nil {
 		return HandoffResult{}, err
@@ -317,8 +312,8 @@ WHERE token_hash = ? AND purpose = 'handoff' FOR UPDATE`, tokenHash); err != nil
 		if t.UsedAt.Valid || !t.ExpiresAt.After(now) || !t.TeamID.Valid || t.TeamID.Int64 != teamID || t.UserID != u.ID {
 			return ErrTokenInvalid
 		}
-		if t.CodeHash.Valid && !VerifierMatches(t.CodeHash.String, verifier) {
-			return ErrTokenInvalid // bound to another browser
+		if !VerifierMatches(t.CodeHash.String, verifier) {
+			return ErrTokenInvalid // bound to another browser, or to none
 		}
 		parent := t.ParentSID.String
 		var bridge *BridgeHead
