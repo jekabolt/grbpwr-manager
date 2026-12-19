@@ -21,8 +21,8 @@ func hasFusingBase(p TechCardPiece) bool {
 	return p.FusingBaseSizeId.Valid && p.FusingBaseSignature.Valid
 }
 
-// The key lives exactly as long as the markup it describes, as far as this write can tell. A markup
-// the write omitted is kept by the store, so its key is kept here too.
+// The key lives exactly as long as the piece is fused, whatever the mode or markup: only unfusing
+// clears it.
 func TestNormalizeFusingFusingBase(t *testing.T) {
 	zone := &TechCardPieceFusingZone{DxfPieceKey: "FUSE-1"}
 	edges := []TechCardPieceFusingEdge{{Edge: 1, StartMm: decimal.Zero, EndMm: decimal.Zero}}
@@ -42,14 +42,15 @@ func TestNormalizeFusingFusingBase(t *testing.T) {
 			p.Fused = false
 			p.FusingBaseOmitted = true
 		}, false},
-		{"full mode clears", func(p *TechCardPiece) {
+		{"full mode keeps", func(p *TechCardPiece) {
 			p.FusingMode = sql.NullString{String: string(PieceFusingModeFull), Valid: true}
 			p.FusingZone = zone // residue the mode switch drops
-		}, false},
-		{"zone explicitly cleared", func(p *TechCardPiece) {}, false},
-		{"strip edges explicitly cleared", func(p *TechCardPiece) {
+		}, true},
+		{"unset mode keeps", func(p *TechCardPiece) { p.FusingMode = sql.NullString{} }, true},
+		{"zone explicitly cleared keeps", func(p *TechCardPiece) {}, true},
+		{"strip edges explicitly cleared keeps", func(p *TechCardPiece) {
 			p.FusingMode = sql.NullString{String: string(PieceFusingModeStrip), Valid: true}
-		}, false},
+		}, true},
 		{"zone omitted keeps", func(p *TechCardPiece) { p.FusingZoneOmitted = true }, true},
 		{"strip edges omitted keeps", func(p *TechCardPiece) {
 			p.FusingMode = sql.NullString{String: string(PieceFusingModeStrip), Valid: true}

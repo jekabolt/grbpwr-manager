@@ -114,7 +114,7 @@ var (
 	// or a .md uploaded as plain text); for them the file name's extension decides.
 	FileTypeGenericContentTypes = []string{"", "application/octet-stream", "binary/octet-stream", "text/plain"}
 
-	FileTypeDxfExts     = []string{"dxf"}
+	FileTypeDxfExts     = []string{"dxf", "rul"}
 	FileTypePdfExts     = []string{"pdf"}
 	FileTypeNoteExts    = []string{"md", "markdown"}
 	FileTypeTableExts   = []string{"xlsx", "xls", "csv", "ods", "numbers"}
