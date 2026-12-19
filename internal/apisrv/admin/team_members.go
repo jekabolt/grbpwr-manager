@@ -153,10 +153,22 @@ func (s *Server) inviterName(ctx context.Context, p peopleCtx) string {
 	return p.handle
 }
 
+// creatorGuard: other owners never change the team's creator (role, rights or membership); the
+// creator themself and an entered operator may. The store re-checks role and removal in its
+// transaction; rights are refused here, before anything is staged.
+func creatorGuard(p peopleCtx, m platformstore.ConsoleMember) error {
+	if m.Creator && m.UserID != p.userID && !p.w.Operator {
+		return status.Error(codes.PermissionDenied, "creator")
+	}
+	return nil
+}
+
 func peopleErr(ctx context.Context, op string, err error) error {
 	switch {
 	case errors.Is(err, platformstore.ErrLastOwner):
 		return status.Error(codes.FailedPrecondition, "last_owner")
+	case errors.Is(err, platformstore.ErrCreatorTarget):
+		return status.Error(codes.PermissionDenied, "creator")
 	case errors.Is(err, platformstore.ErrNotOwner):
 		return status.Error(codes.PermissionDenied, "owner_only")
 	case errors.Is(err, platformstore.ErrNotMember), errors.Is(err, platformstore.ErrUserNotFound):
@@ -738,6 +750,9 @@ func (s *Server) RemoveTeamMember(ctx context.Context, req *pb_admin.RemoveTeamM
 	if err != nil {
 		return nil, err
 	}
+	if err := creatorGuard(p, m); err != nil {
+		return nil, err
+	}
 	params, err := s.change(ctx, p, m)
 	if err != nil {
 		return nil, err
@@ -774,6 +789,9 @@ func (s *Server) SetTeamMemberRole(ctx context.Context, req *pb_admin.SetTeamMem
 	}
 	m, err := s.member(ctx, p, req.GetUsername())
 	if err != nil {
+		return nil, err
+	}
+	if err := creatorGuard(p, m); err != nil {
 		return nil, err
 	}
 	params, err := s.change(ctx, p, m)

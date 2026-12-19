@@ -25,7 +25,29 @@ var (
 	// ErrNotOwner: the actor of a people change is not (or no longer) an active owner of the team,
 	// or not an active operator.
 	ErrNotOwner = errors.New("platformstore: actor is not an active owner")
+	// ErrCreatorTarget: another owner tried to change the team's creator (role or removal). Only the
+	// creator changes their own membership; an entered operator still may.
+	ErrCreatorTarget = errors.New("platformstore: target is the team's creator")
 )
+
+// checkCreatorTx refuses a change of the team's creator made by anyone but the creator or an
+// operator. team.created_by never changes after the team is created, so a plain read is enough.
+func checkCreatorTx(ctx context.Context, tx *sqlx.Tx, teamID, userID int64, a Actor) error {
+	if a.Operator || a.UserID == userID {
+		return nil
+	}
+	var by int64
+	if err := tx.GetContext(ctx, &by, `SELECT COALESCE(created_by, 0) FROM team WHERE id = ?`, teamID); err != nil {
+		if isNoRows(err) {
+			return ErrTeamNotFound
+		}
+		return fmt.Errorf("platformstore: read team creator: %w", err)
+	}
+	if by == userID {
+		return ErrCreatorTarget
+	}
+	return nil
+}
 
 // Actor is who makes a people change. Every change re-checks it inside its own transaction, under
 // lock: a member must still be an active owner of the team (an owner demoted or removed a moment
@@ -332,14 +354,16 @@ type MemberChangeParams struct {
 }
 
 // RemoveMember marks an active member removed and revokes their sessions in the team, in one
-// transaction. ErrNotOwner, ErrNotMember; ErrLastOwner when no other working owner is left.
+// transaction. ErrNotOwner, ErrNotMember; ErrLastOwner when no other working owner is left;
+// ErrCreatorTarget when another owner removes the team's creator.
 func (s *Store) RemoveMember(ctx context.Context, p MemberChangeParams) (MemberChange, error) {
 	return s.changeMember(ctx, p, "")
 }
 
 // SetMemberRole changes an active member's role and revokes their sessions in the team so the new
 // claims apply, in one transaction. Same role = no change, no revoke (the actor is still checked).
-// ErrNotOwner, ErrNotMember; ErrLastOwner when no other working owner would be left.
+// ErrNotOwner, ErrNotMember; ErrLastOwner when no other working owner would be left;
+// ErrCreatorTarget when another owner changes the team creator's role.
 func (s *Store) SetMemberRole(ctx context.Context, p MemberChangeParams, role string) (MemberChange, error) {
 	if role != "owner" && role != "member" {
 		return MemberChange{}, fmt.Errorf("platformstore: bad role %q", role)
@@ -376,6 +400,9 @@ WHERE m.team_id = ? AND m.user_id = ? AND m.status = 'active' FOR UPDATE`, teamI
 			return fmt.Errorf("platformstore: lock member: %w", err)
 		}
 		out.Handle, out.WasOwner = m.Handle, m.Role == "owner"
+		if err := checkCreatorTx(ctx, tx, teamID, userID, p.Actor); err != nil {
+			return err
+		}
 		if role == m.Role {
 			return nil
 		}

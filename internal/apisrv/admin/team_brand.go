@@ -297,6 +297,9 @@ func (s *Server) SetTeamMemberAccess(ctx context.Context, req *pb_admin.SetTeamM
 	if err != nil {
 		return nil, err
 	}
+	if err := creatorGuard(p, m); err != nil {
+		return nil, err
+	}
 	if m.Role == roleOwner {
 		return nil, status.Error(codes.FailedPrecondition, "owner_full")
 	}
