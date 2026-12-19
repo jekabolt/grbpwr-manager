@@ -32,8 +32,9 @@ import (
 const (
 	memberPasswordWindow = time.Hour
 	// memberPasswordCalls caps one caller's password actions (both kinds together) in one team per
-	// hour. A reset letter is also under the address's own hourly cap (letter_cap), one place below
-	// it (platformauth.MaxOwnerResetLettersHr): the person's own «forgot password» always goes.
+	// hour. A reset letter is also under the address's own hourly cap of reset letters (letter_cap),
+	// one place below it (platformauth.MaxOwnerResetLettersHr): the person's own «forgot password»
+	// always goes, and invites to the address use up neither.
 	memberPasswordCalls = 20
 )
 

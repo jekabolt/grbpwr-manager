@@ -3,7 +3,6 @@ package auth
 import (
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
@@ -56,22 +55,33 @@ func (f *fakeCreds) change(u *planeUser, hash string) platformstore.CredentialCh
 	return platformstore.CredentialChange{Gen: u.gen, SIDs: sids}
 }
 
-func (f *fakeCreds) SetPasswordAndRevokeSessions(_ context.Context, handle, hash string, verify func(string) error, _ time.Time) (platformstore.CredentialChange, error) {
+// SetPasswordAndRevokeSessions judges as the store does: Prove on the account's own hash; the own
+// password changes it, the master password alone goes as a guarded set (recorded in sets, refused
+// by refuse), nothing else changes anything.
+func (f *fakeCreds) SetPasswordAndRevokeSessions(_ context.Context, p platformstore.TeamOneChange) (platformstore.TeamOneChanged, error) {
 	f.calls++
 	if f.err != nil {
-		return platformstore.CredentialChange{}, f.err
+		return platformstore.TeamOneChanged{}, f.err
 	}
-	u := f.users[handle]
+	u := f.users[p.Handle]
 	if u == nil || !u.teamOne {
-		return platformstore.CredentialChange{}, platformstore.ErrUserNotFound
+		return platformstore.TeamOneChanged{}, platformstore.ErrUserNotFound
 	}
-	if verify == nil {
-		return platformstore.CredentialChange{}, errors.New("a change without the current password")
+	if p.Prove == nil {
+		return platformstore.TeamOneChanged{}, errors.New("a change without the current password")
 	}
-	if err := verify(u.hash); err != nil {
-		return platformstore.CredentialChange{}, fmt.Errorf("%w: %w", platformstore.ErrPasswordMismatch, err)
+	switch p.Prove(u.hash) {
+	case platformstore.TeamOneProofOwn:
+		return platformstore.TeamOneChanged{CredentialChange: f.change(u, p.Hash)}, nil
+	case platformstore.TeamOneProofMaster:
+		f.sets = append(f.sets, p.Master)
+		if f.refuse != nil {
+			return platformstore.TeamOneChanged{}, f.refuse
+		}
+		return platformstore.TeamOneChanged{CredentialChange: f.change(u, p.Hash), Master: true}, nil
+	default:
+		return platformstore.TeamOneChanged{}, platformstore.ErrPasswordMismatch
 	}
-	return f.change(u, hash), nil
 }
 
 func (f *fakeCreds) ResetTeamOneByAdmin(_ context.Context, handle, hash string, by platformstore.TeamOneSet, _ time.Time) (platformstore.CredentialChange, error) {
@@ -269,13 +279,51 @@ func TestChangePasswordTeamsMode(t *testing.T) {
 		require.NoError(t, err)
 	})
 
-	t.Run("master password still accepted in teams mode", func(t *testing.T) {
-		srv, as, _, _ := passwordServer(t)
+	t.Run("master password: someone else's set, guarded, refusals answered", func(t *testing.T) {
+		srv, as, _, creds := passwordServer(t)
 		as.EXPECT().ChangePassword(mock.Anything, "u", mock.Anything).Return(nil).Once()
 		_, err := srv.ChangePassword(context.Background(), &pb_auth.ChangePasswordRequest{
 			Username: "u", CurrentPassword: masterPassword, NewPassword: "third-password-1",
 		})
 		require.NoError(t, err)
+		require.Equal(t, []platformstore.TeamOneSet{{IP: "unknown", Via: viaMasterPassword}}, creds.sets,
+			"the master password is a guarded set naming no one")
+		require.EqualValues(t, 1, creds.users["u"].gen)
+
+		for _, c := range []struct {
+			refuse error
+			code   codes.Code
+			msg    string
+		}{
+			{platformstore.ErrMemberElsewhere, codes.FailedPrecondition, "other_team"},
+			{platformstore.ErrMemberPasswordCap, codes.ResourceExhausted, "rate_limited"},
+		} {
+			creds.refuse = c.refuse
+			_, err := srv.ChangePassword(context.Background(), &pb_auth.ChangePasswordRequest{
+				Username: "u", CurrentPassword: masterPassword, NewPassword: "fourth-password-1",
+			})
+			require.Equal(t, c.code, status.Code(err))
+			require.Equal(t, c.msg, status.Convert(err).Message())
+			require.EqualValues(t, 1, creds.users["u"].gen, "a refused set changes nothing")
+		}
+		as.AssertNotCalled(t, "ChangePassword", mock.Anything, "u", mock.MatchedBy(func(h string) bool {
+			return srv.pwhash.Validate("fourth-password-1", h) == nil
+		}))
+	})
+
+	t.Run("own password that is the master password too: an own change, no guarded set", func(t *testing.T) {
+		srv, as, _, creds := passwordServer(t)
+		mine, err := srv.pwhash.HashPassword(masterPassword)
+		require.NoError(t, err)
+		creds.users["u"].hash = mine
+		creds.refuse = platformstore.ErrMemberElsewhere
+		as.EXPECT().ChangePassword(mock.Anything, "u", mock.Anything).Return(nil).Once()
+		_, err = srv.ChangePassword(context.Background(), &pb_auth.ChangePasswordRequest{
+			Username: "u", CurrentPassword: masterPassword, NewPassword: "third-password-1",
+		})
+		require.NoError(t, err)
+		require.Empty(t, creds.sets)
+		require.EqualValues(t, 1, creds.users["u"].gen)
 	})
 
 	t.Run("no linked platform user: refused, no tenant-only change", func(t *testing.T) {

@@ -111,7 +111,8 @@ type InviteParams struct {
 	Actor  Actor
 	Letter Letter
 	Now    time.Time
-	// MaxPerHour caps letters to one address per hour (verify, invite and reset together).
+	// MaxPerHour caps letters to one address per hour (every kind counts here, resets included; the
+	// reset paths count reset letters only, resetLettersSinceTx).
 	MaxPerHour int
 	// TeamCap caps the team's invite letters (X6; zero fields = no cap).
 	TeamCap TeamLetterCap

@@ -64,7 +64,7 @@ func TestTeamSessionRevokeAndPassword(t *testing.T) {
 		t.Fatalf("hand-off from a live root session: %v", err)
 	}
 
-	c, err := st.SetPasswordAndRevokeSessions(ctx, "boss", "h-boss-2", sameHash("h-boss"), now)
+	c, err := st.SetPasswordAndRevokeSessions(ctx, teamOneChange("boss", "h-boss-2", sameHash("h-boss"), now))
 	if err != nil || len(c.SIDs) != 3 || c.Gen != 1 {
 		t.Fatalf("SetPasswordAndRevokeSessions: %+v %v", c, err)
 	}
@@ -101,15 +101,15 @@ func TestTeamSessionRevokeAndPassword(t *testing.T) {
 		t.Fatalf("admin reset: %+v %v", c, err)
 	}
 	// A change without the current password is never the old write's.
-	if _, err := st.SetPasswordAndRevokeSessions(ctx, "boss", "h-boss-x", nil, now); err == nil {
+	if _, err := st.SetPasswordAndRevokeSessions(ctx, teamOneChange("boss", "h-boss-x", nil, now)); err == nil {
 		t.Fatal("a change without verify went through")
 	}
 
-	if _, err := st.SetPasswordAndRevokeSessions(ctx, "nobody", "h", sameHash("h"), now); !errors.Is(err, platformstore.ErrUserNotFound) {
+	if _, err := st.SetPasswordAndRevokeSessions(ctx, teamOneChange("nobody", "h", sameHash("h"), now)); !errors.Is(err, platformstore.ErrUserNotFound) {
 		t.Fatalf("unknown handle: %v", err)
 	}
-	// verify runs against the locked row's hash: the old one is refused and nothing changes.
-	if _, err := st.SetPasswordAndRevokeSessions(ctx, "boss", "h-boss-3", sameHash("h-boss"), now); !errors.Is(err, platformstore.ErrPasswordMismatch) {
+	// Prove runs against the locked row's hash: the old one is refused and nothing changes.
+	if _, err := st.SetPasswordAndRevokeSessions(ctx, teamOneChange("boss", "h-boss-3", sameHash("h-boss"), now)); !errors.Is(err, platformstore.ErrPasswordMismatch) {
 		t.Fatalf("stale current hash: %v", err)
 	}
 	if err := st.DB().Get(&hash, `SELECT password_hash FROM platform_user WHERE id = ?`, boss); err != nil || hash != "h-boss-r" {
@@ -201,12 +201,17 @@ WHERE u.handle = ? AND m.team_id = 1`, handle); err != nil || r != role {
 	}
 }
 
-// sameHash is a verify that accepts only the given stored hash.
-func sameHash(want string) func(string) error {
-	return func(cur string) error {
+// sameHash is a Prove that takes only the given stored hash for the account's own password.
+func sameHash(want string) func(string) platformstore.TeamOneProof {
+	return func(cur string) platformstore.TeamOneProof {
 		if cur != want {
-			return errors.New("mismatch")
+			return platformstore.TeamOneProofNone
 		}
-		return nil
+		return platformstore.TeamOneProofOwn
 	}
+}
+
+// teamOneChange is the old team #1 change of handle to hash, proved by prove.
+func teamOneChange(handle, hash string, prove func(string) platformstore.TeamOneProof, now time.Time) platformstore.TeamOneChange {
+	return platformstore.TeamOneChange{Handle: handle, Hash: hash, Prove: prove, Now: now}
 }
