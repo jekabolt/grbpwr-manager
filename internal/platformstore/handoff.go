@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
+
+	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 )
 
 // Session audiences (user_session.aud).
@@ -213,11 +215,10 @@ WHERE m.user_id = ? AND m.team_id = ? AND m.status = 'active' FOR UPDATE OF m`, 
 			return fmt.Errorf("platformstore: hand-off membership: %w", err)
 		}
 		m.Status = st // as locked above
-		switch st {
-		case "provisioning":
+		if st == string(tenant.StatusProvisioning) {
 			return ErrTeamNotReady
-		case "active", "suspended":
-		default:
+		}
+		if !tenant.Status(st).Enterable() {
 			return ErrTokenInvalid
 		}
 		if u.Status != UserActive {

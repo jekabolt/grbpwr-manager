@@ -198,7 +198,7 @@ func (s *Service) enterableSlug(ctx context.Context, u platformstore.User, teamI
 		s.log(ctx, "membership", err)
 		return ""
 	}
-	if !ok || (m.Status != string(tenant.StatusActive) && m.Status != string(tenant.StatusSuspended)) {
+	if !ok || !tenant.Status(m.Status).Enterable() {
 		return ""
 	}
 	dir := s.d.Store.Directory()

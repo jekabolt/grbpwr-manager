@@ -28,6 +28,12 @@ const (
 	StatusDeleted   Status = "deleted"
 )
 
+// Enterable reports whether a person may enter a team in this status: active, or suspended
+// (read-only). The one set every way in shares — the hand-off exchange (platformstore), the code a
+// provider sign-in carries (platformauth.enterableSlug) and the start of a provider flow on the
+// team's address (platformauth.Service.OAuthTeam). A team in any other status answers as no team.
+func (s Status) Enterable() bool { return s == StatusActive || s == StatusSuspended }
+
 // Team is one workspace: its own database, its own file prefix, its own members.
 type Team struct {
 	ID                                   int64

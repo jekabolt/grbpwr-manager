@@ -432,11 +432,10 @@ WHERE token_hash = ? AND purpose = 'handoff' FOR UPDATE`, tokenHash); err != nil
 		if t.UsedAt.Valid || !t.ExpiresAt.After(now) || !t.TeamID.Valid || t.TeamID.Int64 != teamID || t.UserID != u.ID {
 			return ErrTokenInvalid
 		}
-		switch tr.Status {
-		case "provisioning":
+		if tr.Status == string(tenant.StatusProvisioning) {
 			return ErrTeamNotReady
-		case "active", "suspended":
-		default:
+		}
+		if !tenant.Status(tr.Status).Enterable() {
 			return ErrTokenInvalid
 		}
 		if u.Status != UserActive || !u.IsOperator {

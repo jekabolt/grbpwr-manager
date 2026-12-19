@@ -194,11 +194,41 @@ func TestOAuthTeamSignIn(t *testing.T) {
 	}
 	j.setAccount("s4mem", true, false)
 
-	// A team not ready yet (review): no address either.
-	j.setStatus("review")
-	code, _, _ = e.runTeam(form, teamOrigin, nil)
-	if ex := e.exchange(code); ex.GetEnterTeamSlug() != "" {
-		t.Fatalf("team in review: enter %q", ex.GetEnterTeamSlug())
+	// A team nobody may enter (the hand-off's own set: active and suspended only) is not started
+	// on: the same 403, the same body, no state and no cookie as an address that is not there.
+	unknown, _ := e.start("google", url.Values{"target": {"signin"}, "team": {"nobody-here"}},
+		"https://nobody-here.beta.lekalo.studio")
+	asUnknown := func(what string) {
+		t.Helper()
+		rec, cookie := e.start("google", form, teamOrigin)
+		if rec.Code != unknown.Code || rec.Body.String() != unknown.Body.String() || cookie != nil ||
+			rec.Header().Get("Content-Type") != unknown.Header().Get("Content-Type") ||
+			rec.Header().Get("Location") != "" || len(rec.Result().Cookies()) != 0 {
+			t.Errorf("%s: start answered %d %q (cookie set: %t), an unknown address %d %q",
+				what, rec.Code, rec.Body.String(), cookie != nil, unknown.Code, unknown.Body.String())
+		}
+	}
+	if unknown.Code != http.StatusForbidden {
+		t.Fatalf("unknown address: %d", unknown.Code)
+	}
+	states := func() int { return j.count(`SELECT COUNT(*) FROM oauth_state`) }
+	statesBefore := states()
+	for _, st := range []string{"pending", "review", "provisioning"} {
+		j.setStatus(st)
+		asUnknown("team in " + st)
+	}
+	j.setStatus("active")
+	// Deleted a moment ago, the directory's copy still warm: refused from the row, not the cache.
+	if rec, _ := e.start("google", form, teamOrigin); rec.Code != http.StatusSeeOther {
+		t.Fatalf("active team: start %d", rec.Code)
+	}
+	statesBefore++
+	if _, err := j.st.DB().Exec(`UPDATE team SET status = 'deleted' WHERE id = ?`, j.teamID); err != nil {
+		t.Fatal(err)
+	}
+	asUnknown("team just deleted")
+	if n := states(); n != statesBefore {
+		t.Errorf("refused starts left %d state rows", n-statesBefore)
 	}
 	j.setStatus("active")
 

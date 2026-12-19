@@ -26,8 +26,11 @@ const (
 	KeyConfirmEmail  = "confirm_email"
 )
 
-// OAuthTeam is the team a provider flow is started on, by its address. tenant.ErrNotFound when no
-// live team answers it (deleted teams are never found by slug).
+// OAuthTeam is the team a provider flow is started on, by its address: only a team a person may
+// enter now (tenant.Status.Enterable — the hand-off's own set). Any other — pending, review,
+// provisioning, deleted, never there — is tenant.ErrNotFound, so the start answers it exactly as an
+// unknown address. Fresh: the directory's cached copy is dropped and the row read again, so a team
+// deleted or sent back a moment ago is not started on from a cache.
 func (s *Service) OAuthTeam(ctx context.Context, slug string) (tenant.Team, error) {
 	if err := s.usable(); err != nil {
 		return tenant.Team{}, err
@@ -36,7 +39,19 @@ func (s *Service) OAuthTeam(ctx context.Context, slug string) (tenant.Team, erro
 	if slug == "" || len(slug) > 63 {
 		return tenant.Team{}, tenant.ErrNotFound
 	}
-	return s.d.Store.Directory().BySlug(ctx, slug)
+	dir := s.d.Store.Directory()
+	team, err := dir.BySlug(ctx, slug)
+	if err != nil {
+		return tenant.Team{}, err // a miss is never cached: already fresh
+	}
+	dir.Invalidate(team.ID)
+	if team, err = dir.BySlug(ctx, slug); err != nil {
+		return tenant.Team{}, err
+	}
+	if !team.Status.Enterable() {
+		return tenant.Team{}, tenant.ErrNotFound
+	}
+	return team, nil
 }
 
 // OAuthJoinLink checks a join link at the start of its provider flow, before anyone leaves for
