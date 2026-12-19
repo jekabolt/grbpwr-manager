@@ -72,7 +72,7 @@ func TestHandlerServesTheAvatar(t *testing.T) {
 	for k, want := range map[string]string{
 		"ETag":                   `"` + testSHA + `"`,
 		"Content-Type":           "image/png",
-		"Cache-Control":          "public, max-age=31536000, immutable",
+		"Cache-Control":          "public, max-age=86400, s-maxage=300",
 		"X-Content-Type-Options": "nosniff",
 		"Last-Modified":          "Thu, 19 Nov 2026 12:00:00 GMT",
 	} {
@@ -94,6 +94,10 @@ func TestHandlerServesTheAvatar(t *testing.T) {
 	w = serve(h, http.MethodGet, Path+testSHA, map[string]string{"If-None-Match": `W/"` + testSHA + `"`})
 	if w.Code != http.StatusNotModified || contentCalls != 0 {
 		t.Fatalf("If-None-Match = %d, content %d", w.Code, contentCalls)
+	}
+	// a CDN revalidating after its five minutes gets the same short lifetime back, never a year
+	if got := w.Header().Get("Cache-Control"); got != "public, max-age=86400, s-maxage=300" {
+		t.Errorf("304 Cache-Control = %q", got)
 	}
 	w = serve(h, http.MethodGet, Path+testSHA, map[string]string{"If-Modified-Since": "Thu, 19 Nov 2026 12:00:00 GMT"})
 	if w.Code != http.StatusNotModified {

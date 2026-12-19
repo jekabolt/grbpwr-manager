@@ -159,7 +159,8 @@ func (s *Service) processAvatar(ctx context.Context, raw []byte) (*platformstore
 }
 
 // SetMyAvatar sets the avatar (PNG or JPEG up to 1 MB, fitted into 256x256; bad_avatar otherwise) or
-// removes it (empty bytes; its old URL then answers 404). One avatar per account, in every team.
+// removes it (empty bytes; its old URL then answers 404, through a CDN within five minutes). One
+// avatar per account, in every team.
 func (s *Service) SetMyAvatar(ctx context.Context, token string, req *auth.SetMyAvatarRequest) (*auth.SetMyAvatarResponse, error) {
 	c, err := s.me(ctx, token)
 	if err != nil {

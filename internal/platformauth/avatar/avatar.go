@@ -1,8 +1,9 @@
 // Package avatar serves account photos (P0 §3.2). The picture itself is processed as a team logo
 // (teamlogo.Process: PNG or JPEG up to 1 MB, fitted into 256x256, re-encoded as PNG); this package
 // only names and serves it. The URL is content-addressed: /api/auth/avatar/<sha256 of the PNG>, so it
-// carries no id or handle, nothing can be enumerated, and a URL never changes meaning, which lets it
-// be cached for a year as immutable.
+// carries no id or handle, nothing can be enumerated, and a URL never changes meaning. It is still not
+// cached as immutable: a photo the person removes (or an erased account's) must leave shared caches
+// soon, so a CDN revalidates it by its ETag after five minutes and a browser keeps it for a day.
 package avatar
 
 import (
@@ -19,9 +20,11 @@ import (
 const Path = "/api/auth/avatar/"
 
 const (
-	cacheImmutable = "public, max-age=31536000, immutable"
-	cacheNone      = "public, max-age=60"
-	shaLen         = 64
+	// cacheServed: a browser keeps the photo a day, a shared cache (the CDN) five minutes, then asks
+	// again with the ETag (a 304 after metadata only, or the 404 of a removed photo).
+	cacheServed = "public, max-age=86400, s-maxage=300"
+	cacheNone   = "public, max-age=60"
+	shaLen      = 64
 )
 
 // URL is the public address of the avatar with this sha256; "" when either part is empty.
@@ -40,9 +43,9 @@ type MetadataReader func(ctx context.Context, sha string) (size int64, updated t
 // ContentReader returns the PNG with this sha256; found=false when no account has it any more.
 type ContentReader func(ctx context.Context, sha string) (png []byte, found bool, err error)
 
-// Handler serves GET / HEAD Path+{sha256}: the PNG with ETag = "<sha256>", Last-Modified and an
-// immutable year-long Cache-Control; If-None-Match / If-Modified-Since answer 304. HEAD and a
-// matching ETag stop after metadata. A malformed sha, an unknown one, or bytes that are not that
+// Handler serves GET / HEAD Path+{sha256}: the PNG with ETag = "<sha256>", Last-Modified and
+// cacheServed (a day in a browser, five minutes in a CDN); If-None-Match / If-Modified-Since answer
+// 304. HEAD and a matching ETag stop after metadata. A malformed sha, an unknown one, or bytes that are not that
 // sha's any more: the same bodyless 404, cached for a minute.
 func Handler(meta MetadataReader, content ContentReader) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -69,7 +72,7 @@ func Handler(meta MetadataReader, content ContentReader) http.Handler {
 		if !updated.IsZero() {
 			h.Set("Last-Modified", updated.UTC().Format(http.TimeFormat))
 		}
-		h.Set("Cache-Control", cacheImmutable)
+		h.Set("Cache-Control", cacheServed)
 		if etagMatches(r.Header.Get("If-None-Match"), etag) {
 			w.WriteHeader(http.StatusNotModified)
 			return
