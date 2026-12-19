@@ -342,6 +342,7 @@ func (s *Server) SetTeamMemberAccess(ctx context.Context, req *pb_admin.SetTeamM
 		Role:        roleMember,
 		You:         m.Handle == authsrv.GetAdminUsername(ctx) && !p.w.Operator,
 		Permissions: grantsPB(sections, grants),
+		Creator:     m.Creator,
 	}
 	if m.LastSeenAt.Valid {
 		tm.LastSeenAt = timestamppb.New(m.LastSeenAt.Time)

@@ -238,7 +238,18 @@ func TestTeamMembersFlow(t *testing.T) {
 	require.Equal(t, inv.Invite.InviteRef, list.Invites[0].InviteRef)
 	for _, m := range list.Members {
 		require.Equal(t, m.Username == "ann", m.You)
+		require.False(t, m.Creator, "a team with no recorded creator marks nobody")
 	}
+	// The creator is marked in the list, for every viewer.
+	_, err = st.DB().Exec(`UPDATE team SET created_by = 101 WHERE id = 2`)
+	require.NoError(t, err)
+	list, err = s.ListTeamMembers(ann, &pb_admin.ListTeamMembersRequest{})
+	require.NoError(t, err)
+	for _, m := range list.Members {
+		require.Equal(t, m.Username == "ann", m.Creator, m.Username)
+	}
+	_, err = st.DB().Exec(`UPDATE team SET created_by = NULL WHERE id = 2`)
+	require.NoError(t, err)
 
 	var before, after string
 	require.NoError(t, st.DB().Get(&before, `SELECT token_hash FROM team_invite WHERE email = 'new@x.io'`))

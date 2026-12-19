@@ -16764,6 +16764,9 @@ message TeamMember {
   string public_username = 8;
   // avatar_url is the absolute URL of the member's avatar; empty when there is none.
   string avatar_url = 9;
+  // creator is true for the person who created the team: other owners cannot change or remove them;
+  // they themselves and a platform operator can.
+  bool creator = 10;
 }
 
 // TeamInvite is one invite of the calling team.

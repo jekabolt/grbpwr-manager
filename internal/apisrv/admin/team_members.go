@@ -349,6 +349,7 @@ func (s *Server) ListTeamMembers(ctx context.Context, _ *pb_admin.ListTeamMember
 			Name:           platformstore.DisplayName(m.FirstName, m.LastName),
 			PublicUsername: m.Username(),
 			AvatarUrl:      s.avatarURL(m.AvatarSHA.String),
+			Creator:        m.Creator,
 		}
 		if m.Role != roleOwner {
 			tm.Permissions = grantsPB(sections, grants[strings.ToLower(m.Handle)])
