@@ -11,7 +11,7 @@ import (
 
 var _ = context.Background
 
-// ---- admin (529 rpc) ----
+// ---- admin (531 rpc) ----
 
 func (c *Client) AccrueCorporationTax(ctx context.Context, in *admin.AccrueCorporationTaxRequest) (*admin.AccrueCorporationTaxResponse, error) {
 	out := new(admin.AccrueCorporationTaxResponse)
@@ -3237,6 +3237,14 @@ func (c *Client) SendMemberEmail(ctx context.Context, in *admin.SendMemberEmailR
 	return out, nil
 }
 
+func (c *Client) SendTeamMemberPasswordReset(ctx context.Context, in *admin.SendTeamMemberPasswordResetRequest) (*admin.SendTeamMemberPasswordResetResponse, error) {
+	out := new(admin.SendTeamMemberPasswordResetResponse)
+	if err := c.call(ctx, "POST", "/api/admin/team/members/{username}/password-reset", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *Client) SendTestEmail(ctx context.Context, in *admin.SendTestEmailRequest) (*admin.SendTestEmailResponse, error) {
 	out := new(admin.SendTestEmailResponse)
 	if err := c.call(ctx, "POST", "/api/admin/email-campaigns/test-send", in, out); err != nil {
@@ -3552,6 +3560,14 @@ func (c *Client) SetTeamBrand(ctx context.Context, in *admin.SetTeamBrandRequest
 func (c *Client) SetTeamMemberAccess(ctx context.Context, in *admin.SetTeamMemberAccessRequest) (*admin.SetTeamMemberAccessResponse, error) {
 	out := new(admin.SetTeamMemberAccessResponse)
 	if err := c.call(ctx, "POST", "/api/admin/team/members/{username}/access", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) SetTeamMemberPassword(ctx context.Context, in *admin.SetTeamMemberPasswordRequest) (*admin.SetTeamMemberPasswordResponse, error) {
+	out := new(admin.SetTeamMemberPasswordResponse)
+	if err := c.call(ctx, "POST", "/api/admin/team/members/{username}/password", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil
