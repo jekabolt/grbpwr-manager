@@ -18,7 +18,7 @@ func TestRedactVoiceDecodeError(t *testing.T) {
 	run := func(path string, err error) string {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, path, nil)
-		redactVoiceDecodeError(context.Background(), runtime.NewServeMux(), &runtime.JSONPb{}, rec, req, err)
+		redactBodyDecodeError(context.Background(), runtime.NewServeMux(), &runtime.JSONPb{}, rec, req, err)
 		return rec.Body.String()
 	}
 	if body := run(voiceGatewayPath, decode); strings.Contains(body, secret) || !strings.Contains(body, "recording could not be read") {
