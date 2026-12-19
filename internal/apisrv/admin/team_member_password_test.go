@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -115,6 +116,14 @@ func TestTeamMemberPasswordFlow(t *testing.T) {
 		s.memberPasswordRuns.hourly = nil
 		s.memberPasswordRuns.mu.Unlock()
 	}
+	linkOf := func(payload string) string {
+		t.Helper()
+		var l struct {
+			Link string `json:"link"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(payload), &l))
+		return l.Link
+	}
 	hashOf := func(uid int64) string {
 		t.Helper()
 		var h string
@@ -214,8 +223,11 @@ func TestTeamMemberPasswordFlow(t *testing.T) {
 	carlHash := hashOf(103)
 	require.Equal(t, "OK", msg(reset(ann, "carl")))
 	require.NoError(t, st.DB().Get(&payload, `SELECT payload FROM platform_email WHERE to_email = 'carl@x.io' AND template = 'reset' ORDER BY id DESC LIMIT 1`))
-	require.Contains(t, payload, "https://beta.lekalo.studio/reset#token=")
+	require.Regexp(t, `^https://beta\.lekalo\.studio/reset#token=[A-Za-z0-9_-]+&team=acme$`, linkOf(payload),
+		"the reset page sends the member back to this team's address")
 	require.Contains(t, payload, `"code"`)
+	require.Zero(t, count(`SELECT COUNT(*) FROM email_token WHERE user_id = 103 AND purpose = 'reset' AND team_id IS NOT NULL`),
+		"the token itself carries no team")
 	require.Equal(t, 1, count(`SELECT COUNT(*) FROM email_token WHERE user_id = 103 AND purpose = 'reset' AND used_at IS NULL`))
 	require.Equal(t, carlHash, hashOf(103))
 	require.Equal(t, 1, count(`SELECT COUNT(*) FROM platform_audit WHERE action = 'member_password_reset' AND actor_user_id = 101`))
@@ -249,6 +261,9 @@ func TestTeamMemberPasswordFlow(t *testing.T) {
 	last := hooks.calls[len(hooks.calls)-1]
 	require.Equal(t, "eve", last.handle)
 	require.True(t, last.teamOne)
+	require.Equal(t, "OK", msg(reset(boss, "eve")))
+	require.NoError(t, st.DB().Get(&payload, `SELECT payload FROM platform_email WHERE to_email = 'eve@x.io' AND template = 'reset'`))
+	require.Regexp(t, `&team=grbpwr$`, linkOf(payload), "team #1's reserved address still comes back")
 
 	// One caller's hourly window, as the client sees it.
 	freshWindow()

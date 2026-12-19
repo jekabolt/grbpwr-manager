@@ -96,8 +96,9 @@ func (s *Server) memberPasswordTarget(ctx context.Context, username string) (peo
 }
 
 // SendTeamMemberPasswordReset sends a member the «forgot password» letter: the same token, link
-// and code as RequestPasswordReset (platformauth.ResetLetter). Nothing changes until the member
-// uses it; the member's sessions stay until then.
+// and code as RequestPasswordReset (platformauth.ResetLetter), its link carrying this team's
+// address (#token=…&team=<slug>) so the reset page sends the member back here. Nothing changes
+// until the member uses it; the member's sessions stay until then.
 func (s *Server) SendTeamMemberPasswordReset(ctx context.Context, req *pb_admin.SendTeamMemberPasswordResetRequest) (*pb_admin.SendTeamMemberPasswordResetResponse, error) {
 	p, m, err := s.memberPasswordTarget(ctx, req.GetUsername())
 	if err != nil {
@@ -107,7 +108,7 @@ func (s *Server) SendTeamMemberPasswordReset(ctx context.Context, req *pb_admin.
 	handle, err := s.platform.store.SendMemberReset(ctx, platformstore.MemberPasswordParams{
 		TeamID: p.w.Team.ID, UserID: m.UserID, Actor: p.actor(), Now: now,
 		MaxPerHour: platformauth.MaxLettersPerEmailHr,
-		Letter:     platformauth.ResetLetter(s.platform.cfg, m.Email.String, now),
+		Letter:     platformauth.ResetLetter(s.platform.cfg, m.Email.String, p.w.Team.Slug, now),
 	})
 	if err != nil {
 		return nil, memberPasswordErr(ctx, "send reset", err)
