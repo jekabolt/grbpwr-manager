@@ -106,6 +106,32 @@ func TestClientIPLocalRunNoProxy(t *testing.T) {
 	}
 }
 
+// No proxy and a client that writes X-Forwarded-For itself: at 0 hops (the
+// setting for a local run) the header is never read, the peer is the client. At
+// the default 1 with no proxy in front the header IS believed — why a local run
+// sets SECURITY_TRUST_PROXY_HOPS=0.
+func TestClientIPNoProxyForgedHeader(t *testing.T) {
+	t.Cleanup(func() { SetTrustedProxyHops(defaultTrustedProxyHops) })
+	forged := func() *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/api/p/x", nil)
+		r.RemoteAddr = testLAN + testOwnPort
+		r.Header.Add("X-Forwarded-For", testForged+", "+testForged2)
+		r.Header.Add("X-Forwarded-For", testForged)
+		return r
+	}
+	SetTrustedProxyHops(0)
+	if got := ClientIPFromRequest(forged()); got != testLAN {
+		t.Errorf("hops=0: ClientIPFromRequest = %q, want the peer %q", got, testLAN)
+	}
+	if got := throughMiddleware(forged()); got != testLAN {
+		t.Errorf("hops=0: GetClientIP = %q, want the peer %q", got, testLAN)
+	}
+	SetTrustedProxyHops(1)
+	if got := ClientIPFromRequest(forged()); got != testForged {
+		t.Errorf("hops=1 without a proxy believes the header: got %q", got)
+	}
+}
+
 func TestGetClientIPHopMath(t *testing.T) {
 	t.Cleanup(func() { SetTrustedProxyHops(defaultTrustedProxyHops) })
 	SetTrustedProxyHops(1)
@@ -132,6 +158,20 @@ func TestGetClientIPHopMath(t *testing.T) {
 			remoteAddr: "[::ffff:" + testIngress + "]:5000", want: testClient},
 		{name: "IPv6 ingress peer is appended", xff: testForged + ", " + testClient,
 			remoteAddr: "[2001:db8::17]:5000", want: testClient},
+		{name: "empty RemoteAddr: the header is not read", xff: testForged + ", " + testClient,
+			remoteAddr: "", want: ""},
+		{name: "malformed RemoteAddr: the header is not read", xff: testForged + ", " + testClient,
+			remoteAddr: "nonsense", want: "nonsense"},
+		{name: "IPv6 peer with a zone is appended without it", xff: testForged + ", " + testClient,
+			remoteAddr: "[fe80::17%en0]:5000", want: testClient},
+		{name: "IPv6 peer with a zone, no header: the peer without it",
+			remoteAddr: "[fe80::17%en0]:5000", want: "fe80::17"},
+		{name: "a zone in the selected entry is dropped", xff: testForged + ", fe80::7%eth0",
+			remoteAddr: testIngress + ":5000", want: "fe80::7"},
+		{name: "a port in the selected entry: the peer", xff: testForged + ", " + testClient + ":443",
+			remoteAddr: testIngress + ":5000", want: testIngress},
+		{name: "a bracketed IPv6 with a port in the selected entry: the peer", xff: testForged + ", [2001:db8::7]:443",
+			remoteAddr: testIngress + ":5000", want: testIngress},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -147,22 +187,22 @@ func TestGetClientIPHopMath(t *testing.T) {
 	}
 }
 
-// TestSetTrustedProxyHopsIgnoresNonPositive locks the anti-footgun: a zero/negative
-// configuration must not disable spoofing protection by selecting the left-most entry.
-func TestSetTrustedProxyHopsIgnoresNonPositive(t *testing.T) {
+// A negative value restores the secure default (one hop): it never selects the
+// left-most (attacker-controllable) entry. 0 is kept: no proxy.
+func TestSetTrustedProxyHopsNegativeIsTheDefault(t *testing.T) {
 	t.Cleanup(func() { SetTrustedProxyHops(defaultTrustedProxyHops) })
 	SetTrustedProxyHops(2)
-	SetTrustedProxyHops(0)
 	SetTrustedProxyHops(-3)
 
 	r := httptest.NewRequest(http.MethodGet, "/api/p/x", nil)
 	r.RemoteAddr = testIngress + ":5000"
 	r.Header.Set("X-Forwarded-For", testForged+", "+testClient)
-	// A non-positive value does not merely fail to apply — it restores the secure
-	// DEFAULT (one hop), so the entry one from the right wins, never the left-most
-	// (attacker-controllable) one.
 	if got := ClientIPFromRequest(r); got != testClient {
-		t.Fatalf("non-positive hops must fall back to the default, got %q", got)
+		t.Fatalf("negative hops must fall back to the default, got %q", got)
+	}
+	SetTrustedProxyHops(0)
+	if got := ClientIPFromRequest(r); got != testIngress {
+		t.Fatalf("hops=0 is no proxy, the peer; got %q", got)
 	}
 }
 

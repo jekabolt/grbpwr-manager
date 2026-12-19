@@ -89,7 +89,8 @@ type SecurityConfig struct {
 }
 
 // defaultTrustProxyHops is the secure default applied when trust_proxy_hops is
-// unset: one trusted edge proxy, as on DigitalOcean App Platform.
+// unset: one trusted edge proxy, as on DigitalOcean App Platform. An explicit 0
+// (SECURITY_TRUST_PROXY_HOPS=0) is no proxy, for a local run.
 const defaultTrustProxyHops = 1
 
 // Config represents the global configuration for the service.
@@ -454,7 +455,9 @@ func loadConfig(cfgFile string, validate func(*Config) error) (*Config, error) {
 	// Apply a secure default for trusted proxy hops when unset, then configure
 	// the client-IP middleware. This keeps X-Forwarded-For spoofing protection
 	// on by default (left-most/attacker-controlled entries are not trusted).
-	if config.Security.TrustProxyHops <= 0 {
+	// Unset (no variable, an empty one, no file key) is 1, as on DO; an explicit
+	// 0 is "no proxy" for a local run; a negative value is 1 too.
+	if !viper.IsSet("security.trust_proxy_hops") || config.Security.TrustProxyHops < 0 {
 		config.Security.TrustProxyHops = defaultTrustProxyHops
 	}
 	middleware.SetTrustedProxyHops(config.Security.TrustProxyHops)

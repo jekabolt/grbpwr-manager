@@ -24,6 +24,8 @@ const (
 	gwIngress = "10.244.3.17"   // the DO ingress, the app's peer
 	gwForged  = "198.51.100.9"  // a value the client wrote itself
 	gwForged2 = "198.51.100.10" // a second one
+	gwLAN     = "192.168.1.20"  // a browser on the LAN of a local run, no proxy
+	gwProxy1  = "10.0.0.2"      // the first of two trusted proxies
 )
 
 // heroIP is a FrontendService whose GetHero writes down the client IP its context carries.
@@ -177,5 +179,45 @@ func TestClientIPGatewayAndRawOnTheRealServer(t *testing.T) {
 				t.Errorf("local run: %v, want loopback", got)
 			}
 		})
+	}
+}
+
+// The other hop counts on the same real server. 0 (a local run, no proxy): a
+// browser on the LAN that writes X-Forwarded-For itself is still itself, on both
+// paths — the gateway appends its own peer and that is what is read. 2 (two
+// trusted proxies): two entries from the right on both paths.
+func TestClientIPGatewayAndRawOtherHops(t *testing.T) {
+	t.Cleanup(func() { middleware.SetTrustedProxyHops(1) })
+	a := startApp(t, "tcp4", "127.0.0.1:0")
+	send := func(path, remote string, xff ...string) string {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.RemoteAddr = remote
+		for _, v := range xff {
+			r.Header.Add("X-Forwarded-For", v)
+		}
+		w := httptest.NewRecorder()
+		a.handler.ServeHTTP(w, r)
+		if path == "/api/frontend/hero" {
+			if w.Code != http.StatusOK {
+				t.Fatalf("GET %s = %d", path, w.Code)
+			}
+			return a.hero.last(t)
+		}
+		return a.raw.fromRequest
+	}
+	for _, path := range []string{"/api/frontend/hero", "/api/p/x"} {
+		middleware.SetTrustedProxyHops(0)
+		for _, xff := range [][]string{nil, {gwForged}, {gwForged + ", " + gwForged2}, {gwForged, gwForged2}} {
+			if got := send(path, gwLAN+":52000", xff...); got != gwLAN {
+				t.Errorf("hops=0 %s, header %q: %q, want the LAN peer", path, xff, got)
+			}
+		}
+		middleware.SetTrustedProxyHops(2)
+		if got := send(path, gwIngress+":5000", gwForged+", "+gwClient+", "+gwProxy1); got != gwClient {
+			t.Errorf("hops=2 %s: %q, want the client", path, got)
+		}
+		if got := send(path, gwIngress+":5000", gwForged+", "+gwClient, gwProxy1); got != gwClient {
+			t.Errorf("hops=2 %s, two lines: %q, want the client", path, got)
+		}
 	}
 }
