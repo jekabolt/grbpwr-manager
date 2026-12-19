@@ -297,8 +297,8 @@ WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION`, t
 		t.Fatalf("open after 0009: %v", err)
 	}
 	defer st.Close()
-	if n := count(`SELECT COUNT(*) FROM platform_migrations`); n != 23 { // + 0010 (X3), 0011 (X6), 0012 (X4), 0014 (X11), 0015 (X7), 0016 (X6 join), 0017 (D3), 0018 (X18 shop), 0019 (X18-L7), 0020 (auth attempts), 0021 (team ai cap), 0022 (task letters), 0024 (link session), 0026 (S4 oauth join link)
-		t.Fatalf("platform_migrations rows = %d, want 23", n)
+	if n := count(`SELECT COUNT(*) FROM platform_migrations`); n != 24 { // + 0010 (X3), 0011 (X6), 0012 (X4), 0014 (X11), 0015 (X7), 0016 (X6 join), 0017 (D3), 0018 (X18 shop), 0019 (X18-L7), 0020 (auth attempts), 0021 (team ai cap), 0022 (task letters), 0023 (password set letter), 0024 (link session), 0026 (S4 oauth join link)
+		t.Fatalf("platform_migrations rows = %d, want 24", n)
 	}
 }
 

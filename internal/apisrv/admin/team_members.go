@@ -323,6 +323,7 @@ func (s *Server) ListTeamMembers(ctx context.Context, _ *pb_admin.ListTeamMember
 		}
 		out.Members = append(out.Members, tm)
 	}
+	s.setPasswordFlags(ctx, p, members, out.Members)
 	for _, inv := range invites {
 		out.Invites = append(out.Invites, invitePB(s.platform.cfg.TokenPepper, inv, now))
 	}

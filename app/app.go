@@ -1201,6 +1201,7 @@ func (a *App) Start(ctx context.Context) error {
 		adminS.SetPlatform(a.platform, a.c.Platform)
 		a.startShopPay(ctx) // after SetPlatform: its changes redraw shops through adminS
 		adminS.SetTeamOneCredentials(authS)
+		adminS.SetMemberPasswordHooks(authS)
 		a.hs.SetTeamLogoHandler(authS.TeamLogoHandler())
 		a.hs.SetAvatarHandler(authS.AvatarHandler())
 		if err := authS.OAuthConfigErr(); err != nil {
