@@ -202,52 +202,104 @@ func TestConsolePanelOverHTTPModeOff(t *testing.T) {
 	}
 }
 
-// consoleRoutes is exactly the google.api.http rules of the rbac.ConsoleOnly methods.
+// aiPanelPrefix is where the AI providers panel lives. The path is the independent sign of a panel
+// method (PR #172 review): a seventh one added under it without rbac.ConsoleOnly fails here, not on a
+// list that would have to be edited by the same hand.
+const aiPanelPrefix = "/api/admin/ai/"
+
+// aiTools are the designers' AI tools that share the prefix: a team calls them, they are not the
+// panel. A new method under the prefix is one or the other, and whoever adds it says which.
+var aiTools = map[consoleRoute]bool{
+	{http.MethodPost, "/api/admin/ai/voice"}:            true,
+	{http.MethodPost, "/api/admin/ai/enhance-text"}:     true,
+	{http.MethodPost, "/api/admin/ai/translate"}:        true,
+	{http.MethodPost, "/api/admin/ai/suggest-prompts"}:  true,
+	{http.MethodPost, "/api/admin/ai/suggest-callouts"}: true,
+}
+
+func httpRoutes(t *testing.T, name string, rule *annotations.HttpRule) []consoleRoute {
+	t.Helper()
+	if rule == nil {
+		return nil
+	}
+	var out []consoleRoute
+	switch p := rule.GetPattern().(type) {
+	case *annotations.HttpRule_Get:
+		out = append(out, consoleRoute{http.MethodGet, p.Get})
+	case *annotations.HttpRule_Put:
+		out = append(out, consoleRoute{http.MethodPut, p.Put})
+	case *annotations.HttpRule_Post:
+		out = append(out, consoleRoute{http.MethodPost, p.Post})
+	case *annotations.HttpRule_Patch:
+		out = append(out, consoleRoute{http.MethodPatch, p.Patch})
+	case *annotations.HttpRule_Delete:
+		out = append(out, consoleRoute{http.MethodDelete, p.Delete})
+	case *annotations.HttpRule_Custom:
+		out = append(out, consoleRoute{p.Custom.GetKind(), p.Custom.GetPath()})
+	case nil:
+	default:
+		t.Fatalf("%s: rule %v", name, rule)
+	}
+	for _, b := range rule.GetAdditionalBindings() {
+		out = append(out, httpRoutes(t, name, b)...)
+	}
+	return out
+}
+
+// Every AdminService method, by its REST paths: one under the AI panel prefix (and not a designers'
+// tool) is rbac.ConsoleOnly and every one of its paths is in consoleRoutes; a ConsoleOnly method has
+// all its paths there; consoleRoutes holds nothing else.
 func TestConsoleRoutesAreTheProtoRules(t *testing.T) {
 	sd := pb_admin.File_admin_admin_proto.Services().ByName("AdminService")
 	if sd == nil {
 		t.Fatal("no AdminService descriptor")
 	}
+	inConsole := func(r consoleRoute) bool {
+		for _, c := range consoleRoutes {
+			if c == r {
+				return true
+			}
+		}
+		return false
+	}
 	var got []consoleRoute
+	tools := 0
 	ms := sd.Methods()
 	for i := 0; i < ms.Len(); i++ {
 		m := ms.Get(i)
-		if !rbac.ConsoleOnly("/admin.AdminService/" + string(m.Name())) {
-			continue
-		}
+		name := string(m.Name())
+		consoleOnly := rbac.ConsoleOnly("/admin.AdminService/" + name)
 		rule, _ := proto.GetExtension(m.Options(), annotations.E_Http).(*annotations.HttpRule)
-		if rule == nil {
-			t.Fatalf("%s: no http rule", m.Name())
+		routes := httpRoutes(t, name, rule)
+		if consoleOnly && len(routes) == 0 {
+			t.Errorf("%s is ConsoleOnly but has no REST path", name)
 		}
-		switch p := rule.GetPattern().(type) {
-		case *annotations.HttpRule_Get:
-			got = append(got, consoleRoute{http.MethodGet, p.Get})
-		case *annotations.HttpRule_Put:
-			got = append(got, consoleRoute{http.MethodPut, p.Put})
-		case *annotations.HttpRule_Post:
-			got = append(got, consoleRoute{http.MethodPost, p.Post})
-		case *annotations.HttpRule_Patch:
-			got = append(got, consoleRoute{http.MethodPatch, p.Patch})
-		case *annotations.HttpRule_Delete:
-			got = append(got, consoleRoute{http.MethodDelete, p.Delete})
-		default:
-			t.Fatalf("%s: rule %v", m.Name(), rule)
+		for _, r := range routes {
+			panel := strings.HasPrefix(r.template, aiPanelPrefix)
+			switch {
+			case panel && aiTools[r]:
+				tools++
+				if consoleOnly {
+					t.Errorf("%s (%v) is a designers' tool, yet ConsoleOnly", name, r)
+				}
+			case panel && !consoleOnly:
+				t.Errorf("%s (%v) sits under %s but is not rbac.ConsoleOnly", name, r, aiPanelPrefix)
+			case consoleOnly && !panel:
+				t.Errorf("%s is ConsoleOnly but %v is outside %s", name, r, aiPanelPrefix)
+			}
+			if consoleOnly {
+				got = append(got, r)
+				if !inConsole(r) {
+					t.Errorf("%s: %v is not in consoleRoutes", name, r)
+				}
+			}
 		}
-		if len(rule.GetAdditionalBindings()) != 0 {
-			t.Fatalf("%s: additional bindings are not in consoleRoutes", m.Name())
-		}
+	}
+	if tools != len(aiTools) {
+		t.Errorf("aiTools lists %d paths, the proto has %d of them", len(aiTools), tools)
 	}
 	if len(got) != len(consoleRoutes) {
-		t.Fatalf("proto rules %v, consoleRoutes %v", got, consoleRoutes)
-	}
-	for _, g := range got {
-		found := false
-		for _, c := range consoleRoutes {
-			found = found || c == g
-		}
-		if !found {
-			t.Errorf("proto rule %v is not in consoleRoutes", g)
-		}
+		t.Errorf("ConsoleOnly paths %v, consoleRoutes %v", got, consoleRoutes)
 	}
 }
 
