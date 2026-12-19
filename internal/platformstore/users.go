@@ -68,6 +68,9 @@ type User struct {
 	// moment it can be restored.
 	DeletedAt sql.NullTime `db:"deleted_at"`
 	PurgeAt   sql.NullTime `db:"purge_at"`
+	// PasswordSetTeam is the team whose owner set this password (SetMemberPassword), until a reset
+	// by letter or code clears it: see teamSetElsewhere.
+	PasswordSetTeam sql.NullInt64 `db:"password_set_team"`
 }
 
 // RestoreUntil is the end of a deleted account's restore window; ok=false for any other account or
@@ -80,7 +83,7 @@ func (u User) RestoreUntil(now time.Time) (time.Time, bool) {
 }
 
 const userColumns = `id, email, handle, public_username, password_hash, email_verified_at, is_operator, status, code_failures,
-code_failures_since, code_locked_until, credential_gen, deleted_at, purge_at`
+code_failures_since, code_locked_until, credential_gen, deleted_at, purge_at, password_set_team`
 
 // Counters is a user's code-failure state as the code path reads and writes it.
 func (u User) Counters() CodeCounters {
@@ -602,6 +605,11 @@ terms_version = COALESCE(?, terms_version), terms_accepted_at = COALESCE(?, term
 		case u.Status == UserActive:
 			if !matches {
 				res.Reason = "existing_account"
+				return nil
+			}
+			if teamSetElsewhere(u, 0) != nil {
+				// The typed password is the one a team owner set and knows: no new team for it.
+				res.Reason = "password_set_by_team"
 				return nil
 			}
 			uid = u.ID

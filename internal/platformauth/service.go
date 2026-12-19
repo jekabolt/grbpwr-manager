@@ -547,6 +547,9 @@ func (s *Service) VerifyEmail(ctx context.Context, req *auth.VerifyEmailRequest)
 	if errors.Is(err, platformstore.ErrTokenInvalid) {
 		return nil, errCode()
 	}
+	if errors.Is(err, platformstore.ErrResetPasswordFirst) {
+		return nil, errResetPasswordFirst()
+	}
 	if err != nil {
 		s.log(ctx, "verify email", err)
 		return nil, errInternal()
@@ -1311,6 +1314,8 @@ func (s *Service) AcceptInvite(ctx context.Context, req *auth.AcceptInviteReques
 		return nil, errTerms()
 	case errors.Is(err, platformstore.ErrAlreadyMember):
 		return nil, status.Error(codes.FailedPrecondition, "already_member")
+	case errors.Is(err, platformstore.ErrResetPasswordFirst):
+		return nil, errResetPasswordFirst()
 	case errors.Is(err, platformstore.ErrAccountDeleted):
 		// The right password of a deleted account that can still come back: restore first.
 		return nil, errAccountDeleted()

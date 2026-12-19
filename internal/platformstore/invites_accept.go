@@ -301,6 +301,9 @@ WHERE team_id = ? AND user_id = ? AND status = 'active'`, inv.TeamID, u.ID); err
 				if active > 0 {
 					return ErrAlreadyMember
 				}
+				if err := teamSetElsewhere(u, inv.TeamID); err != nil {
+					return err
+				}
 				res.UserID, res.Handle = u.ID, u.Handle
 			case u.Status == UserPending:
 				// Claimed in step 3, in the commit that consumes the invite (claimInvitedPendingTx): a
@@ -387,6 +390,9 @@ WHERE team_id = ? AND user_id = ? AND status = 'active'`, inv.TeamID, u.ID); err
 		}
 		if active > 0 {
 			return AcceptResult{}, false, ErrAlreadyMember
+		}
+		if err := teamSetElsewhere(u, inv.TeamID); err != nil {
+			return AcceptResult{}, false, err
 		}
 		res = AcceptResult{UserID: u.ID, Handle: u.Handle}
 	case u.Status == UserPending:

@@ -169,6 +169,8 @@ func TestTeamMemberPasswordFlow(t *testing.T) {
 	require.Contains(t, payload, `"team_name": "Acme"`)
 	require.Contains(t, payload, `"link": "https://acme.beta.lekalo.studio/"`)
 	require.NotContains(t, payload, "carl-new-password")
+	require.Equal(t, 1, count(`SELECT COUNT(*) FROM platform_email WHERE to_email = 'carl@x.io' AND template = 'password_set' AND team_id IS NULL`),
+		"a letter about the account's own security goes whatever becomes of the team")
 	require.Equal(t, 1, count(`SELECT COUNT(*) FROM platform_audit WHERE action = 'member_password_set' AND actor_user_id = 101 AND team_id = 2
  AND JSON_UNQUOTE(JSON_EXTRACT(detail, '$.handle')) = 'carl'`))
 
@@ -273,4 +275,10 @@ func TestTeamMemberPasswordFlow(t *testing.T) {
 	require.Equal(t, "ResourceExhausted rate_limited", msg(reset(ann, "dan")))
 	require.Equal(t, "ResourceExhausted rate_limited", msg(set(ann, "dan", "dan-other-password")))
 	require.Equal(t, "OK", msg(set(boss, "eve", "eve-other-password")), "another caller is not limited")
+
+	// The team's cap on one member, kept in the control plane: a fresh caller window does not
+	// reset it.
+	freshWindow()
+	require.Equal(t, "OK", msg(set(boss, "eve", "eve-third-password")))
+	require.Equal(t, "ResourceExhausted rate_limited", msg(set(boss, "eve", "eve-fourth-password")))
 }

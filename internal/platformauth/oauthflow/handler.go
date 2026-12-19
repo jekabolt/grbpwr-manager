@@ -31,7 +31,8 @@ import (
 // #code=<one-time sign-in code> or #error=<key>; there is no return-URL parameter. A Google connect
 // from the profile (target=link, Google only, P0 §3.7) ends on the profile of the host its ticket was
 // issued on — https://<slug>.<base>/profile, or https://<base>/profile for a root token — with
-// ?google=<key>: linked, taken, already_linked, unverified, cancelled, expired or try_again.
+// ?google=<key>: linked, taken, already_linked, unverified, cancelled, expired, reset_password_first
+// or try_again.
 const (
 	// CookieName is the browser binder of a started flow: 32 random bytes, the state row keeps only
 	// their sha256.
@@ -66,6 +67,9 @@ const (
 	KeyUsePassword    = "use_password"
 	// KeyAccountDeleted: the account is deleted and can still be restored (RequestAccountRestore).
 	KeyAccountDeleted = "account_deleted"
+	// KeyResetPasswordFirst: a team owner set the account's password; it joins or links nothing
+	// more until a reset by letter (an invite's #error= and a Google connect's ?google=).
+	KeyResetPasswordFirst = "reset_password_first"
 	// A Google connect's ?google= keys besides cancelled, expired, unverified and try_again
 	// (platformauth's link completion answers with the same strings).
 	KeyLinked        = "linked"
@@ -76,7 +80,7 @@ const (
 // linkKey is the ?google= value of a link completion's key; a key outside the set is try_again.
 func linkKey(key string) string {
 	switch key {
-	case KeyLinked, KeyTaken, KeyAlreadyLinked, KeyUnverified, KeyExpired, KeyCancelled, KeyTryAgain:
+	case KeyLinked, KeyTaken, KeyAlreadyLinked, KeyUnverified, KeyExpired, KeyCancelled, KeyTryAgain, KeyResetPasswordFirst:
 		return key
 	default:
 		return KeyTryAgain
@@ -98,6 +102,7 @@ const (
 	outDisabled                               // the account is disabled
 	outUsePassword                            // an operator's account: password only
 	outAccountDeleted                         // the account is deleted, its restore window still runs
+	outResetPasswordFirst                     // a team owner set the password: reset it by letter first
 	outLimited                                // the per-IP limiter
 	outInternal                               // anything else
 )
@@ -118,6 +123,8 @@ func (o outcome) key() string {
 		return KeyUsePassword
 	case outAccountDeleted:
 		return KeyAccountDeleted
+	case outResetPasswordFirst:
+		return KeyResetPasswordFirst
 	default: // outTokenInvalid, outProviderUnreachable, outLimited, outInternal
 		return KeyTryAgain
 	}
@@ -138,6 +145,8 @@ func completionOutcome(key string) outcome {
 		return outUsePassword
 	case KeyAccountDeleted:
 		return outAccountDeleted
+	case KeyResetPasswordFirst:
+		return outResetPasswordFirst
 	default:
 		return outInternal
 	}

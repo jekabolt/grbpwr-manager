@@ -83,7 +83,8 @@ WHERE u.handle = ?`
 // for a usable one, NULL for an unusable one), credential_gen + 1, every live session revoked, every
 // unused hand-off, provider sign-in code and verify letter expired (a verify letter signs in: one
 // held from before the change must not open a session on the new generation; a pending team still
-// waiting gets a fresh letter by ResendVerification), and every Google connect in flight ended.
+// waiting gets a fresh letter by ResendVerification), with a hash every unused reset letter too, and
+// every Google connect in flight ended.
 // Inside the caller's transaction.
 func changeCredentialsTx(ctx context.Context, tx *sqlx.Tx, userID int64, hash string, now time.Time) (CredentialChange, error) {
 	now = now.UTC()
@@ -116,9 +117,16 @@ password_changed_at = ? WHERE id = ?`, hash, changed, userID); err != nil {
 			return CredentialChange{}, fmt.Errorf("platformstore: revoke sessions: %w", err)
 		}
 	}
+	// A written password also expires every unused reset letter (link and code): one sent before the
+	// change must not change the password again. A bump with no new hash (sign-out everywhere) keeps
+	// them: the letter in the account's own inbox is the way back from a stolen session.
+	purposes := `'handoff', 'signin', 'verify', 'verify_join'`
+	if hash != "" {
+		purposes += `, 'reset'`
+	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE email_token SET used_at = ? WHERE user_id = ? AND purpose IN ('handoff', 'signin', 'verify', 'verify_join') AND used_at IS NULL`, now, userID); err != nil {
-		return CredentialChange{}, fmt.Errorf("platformstore: expire hand-offs, sign-in codes and verify letters: %w", err)
+		`UPDATE email_token SET used_at = ? WHERE user_id = ? AND purpose IN (`+purposes+`) AND used_at IS NULL`, now, userID); err != nil {
+		return CredentialChange{}, fmt.Errorf("platformstore: expire hand-offs, sign-in codes, verify and reset letters: %w", err)
 	}
 	return c, nil
 }

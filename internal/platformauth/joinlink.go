@@ -162,6 +162,8 @@ func (s *Service) joinError(ctx context.Context, op string, err error) error {
 		return status.Error(codes.FailedPrecondition, "team_read_only")
 	case errors.Is(err, platformstore.ErrJoinConfirmEmail):
 		return status.Error(codes.FailedPrecondition, "confirm_email")
+	case errors.Is(err, platformstore.ErrResetPasswordFirst):
+		return errResetPasswordFirst()
 	case errors.Is(err, platformstore.ErrJoinQueueFull):
 		return status.Error(codes.ResourceExhausted, "join_queue_full")
 	case errors.Is(err, platformstore.ErrJoinRateLimited):

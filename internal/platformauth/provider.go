@@ -44,6 +44,9 @@ const (
 	KeyTryAgain    = "try_again"    // anything else (a race, the store, the service unusable)
 	// KeyAccountDeleted: the account is deleted and can still be restored (RequestAccountRestore).
 	KeyAccountDeleted = "account_deleted"
+	// KeyResetPasswordFirst: a team owner set the account's password (platformstore
+	// ErrResetPasswordFirst); an invite or a Google connect waits for a reset by letter.
+	KeyResetPasswordFirst = "reset_password_first"
 )
 
 // GetSignInOptions tells the sign-in page which provider buttons to show (public, no lookup).

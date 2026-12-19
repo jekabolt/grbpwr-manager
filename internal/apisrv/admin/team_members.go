@@ -178,6 +178,8 @@ func peopleErr(ctx context.Context, op string, err error) error {
 	case errors.Is(err, platformstore.ErrJoinConfirmEmail), errors.Is(err, platformstore.ErrJoinDisabled),
 		errors.Is(err, platformstore.ErrJoinOperator):
 		return status.Error(codes.FailedPrecondition, "request_unavailable")
+	case errors.Is(err, platformstore.ErrResetPasswordFirst):
+		return status.Error(codes.FailedPrecondition, "reset_password_first")
 	case errors.Is(err, platformstore.ErrTeamReadOnly):
 		return status.Error(codes.FailedPrecondition, "team_read_only")
 	case errors.Is(err, platformstore.ErrOwnerTarget):

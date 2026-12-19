@@ -307,6 +307,7 @@ func TestKeyTable(t *testing.T) {
 		{outDisabled, "disabled"},
 		{outUsePassword, "use_password"},
 		{outAccountDeleted, "account_deleted"},
+		{outResetPasswordFirst, "reset_password_first"},
 		{outLimited, "try_again"},
 		{outInternal, "try_again"},
 	}
@@ -320,8 +321,8 @@ func TestKeyTable(t *testing.T) {
 		}
 		keys[r.o.key()] = true
 	}
-	if len(keys) != 8 {
-		t.Errorf("the table reaches %d keys, want the eight: %v", len(keys), keys)
+	if len(keys) != 9 {
+		t.Errorf("the table reaches %d keys, want the nine: %v", len(keys), keys)
 	}
 	if got := outcome(0).key(); got != KeyTryAgain {
 		t.Errorf("an unset outcome answers %q", got)
@@ -329,7 +330,7 @@ func TestKeyTable(t *testing.T) {
 	completions := map[string]string{
 		KeyUnverified: "unverified", KeyInviteMismatch: "invite_mismatch", KeyExpired: "expired",
 		KeyDisabled: "disabled", KeyUsePassword: "use_password", KeyTryAgain: "try_again",
-		KeyAccountDeleted: "account_deleted", KeyCancelled: "try_again", "": "try_again", "something_new": "try_again",
+		KeyAccountDeleted: "account_deleted", KeyResetPasswordFirst: "reset_password_first", KeyCancelled: "try_again", "": "try_again", "something_new": "try_again",
 	}
 	for k, want := range completions {
 		if got := completionOutcome(k).key(); got != want {

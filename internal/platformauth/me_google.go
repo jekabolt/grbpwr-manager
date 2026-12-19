@@ -160,6 +160,8 @@ func (s *Service) CompleteGoogleLink(ctx context.Context, userID int64, sid stri
 		return KeyAlreadyLinked
 	case errors.Is(err, platformstore.ErrProviderUnverified):
 		return KeyUnverified
+	case errors.Is(err, platformstore.ErrResetPasswordFirst):
+		return KeyResetPasswordFirst
 	case errors.Is(err, platformstore.ErrTokenInvalid):
 		return KeyExpired
 	default:
