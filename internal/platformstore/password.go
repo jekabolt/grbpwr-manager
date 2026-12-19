@@ -61,6 +61,33 @@ func wellFormedHash(stored string) bool {
 	return strings.HasPrefix(stored, "PBKDF2$") && strings.Count(stored, "$") == 4
 }
 
+// ownChangeLifts reports whether the account's own change of its password lifts a team owner's
+// mark: an account with no email (no letter to reset by), marked, changing a password it has
+// (set: the caller checked the current one). Its two doors — the profile (ChangePassword) and the
+// old team #1 change (SetPasswordAndRevokeSessions) — both end every other device with it.
+func ownChangeLifts(u User, set bool) bool {
+	return !u.Email.Valid && u.PasswordSetTeam.Valid && set
+}
+
+// liftOwnMarkTx lifts the mark when ownChangeLifts holds, in the change's own transaction (u locked
+// FOR UPDATE): only password_set_team goes, password_set_by / _at stay as the set's trail
+// (CompleteGoogleLink). Reports whether it lifted one.
+func liftOwnMarkTx(ctx context.Context, tx *sqlx.Tx, u User, set bool) (bool, error) {
+	if !ownChangeLifts(u, set) {
+		return false, nil
+	}
+	r, err := tx.ExecContext(ctx, `UPDATE platform_user SET password_set_team = NULL
+WHERE id = ? AND email IS NULL AND password_set_team IS NOT NULL`, u.ID)
+	if err != nil {
+		return false, fmt.Errorf("platformstore: lift password mark: %w", err)
+	}
+	n, err := r.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("platformstore: lift password mark: %w", err)
+	}
+	return n == 1, nil
+}
+
 // passwordSet reports whether the account has a password its owner can type: a well-formed hash
 // that is not unusable, and not a provider sign-up from before the unusable mark (an identity made
 // with the account and no password written since). q is the caller's transaction or the pool.
@@ -148,23 +175,14 @@ func (s *Store) ChangePassword(ctx context.Context, p PasswordChange) (PasswordC
 		if err := p.Verify(u.PasswordHash, set); err != nil {
 			return fmt.Errorf("%w: %w", ErrPasswordMismatch, err)
 		}
-		lift := !u.Email.Valid && u.PasswordSetTeam.Valid && set
+		lift := ownChangeLifts(u, set)
 		c, err := changeCredentialsKeepChainTx(ctx, tx, u.ID, p.Hash, p.KeepChain, p.SignOutOthers || lift, p.Live, p.Now)
 		if err != nil {
 			return err
 		}
-		unmarked := false
-		if lift {
-			r, err := tx.ExecContext(ctx, `UPDATE platform_user SET password_set_team = NULL
-WHERE id = ? AND email IS NULL AND password_set_team IS NOT NULL`, u.ID)
-			if err != nil {
-				return fmt.Errorf("platformstore: lift password mark: %w", err)
-			}
-			n, err := r.RowsAffected()
-			if err != nil {
-				return fmt.Errorf("platformstore: lift password mark: %w", err)
-			}
-			unmarked = n == 1
+		unmarked, err := liftOwnMarkTx(ctx, tx, u, set)
+		if err != nil {
+			return err
 		}
 		var n int
 		if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) FROM team_member WHERE team_id = 1 AND user_id = ? AND status = 'active'`,

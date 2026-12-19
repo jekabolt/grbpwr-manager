@@ -50,7 +50,7 @@ func (s *Server) SetPlatform(st *platformstore.Store, cfg platformstore.Config) 
 // teams mode): authoritative for every team #1 admin linked to a platform user through team #1
 // membership. nil = teams mode off (no control-plane call anywhere).
 type credentialPlane interface {
-	SetPasswordAndRevokeSessions(ctx context.Context, handle, hash string, verify func(current string) error, now time.Time) (platformstore.CredentialChange, error)
+	SetPasswordAndRevokeSessions(ctx context.Context, p platformstore.TeamOneChange) (platformstore.TeamOneChanged, error)
 	ResetTeamOneByAdmin(ctx context.Context, handle, hash string, by platformstore.TeamOneSet, now time.Time) (platformstore.CredentialChange, error)
 	TeamOneCredentials(ctx context.Context, handle string) (platformstore.TeamOneCred, bool, error)
 	LinkTeamOneAdmin(ctx context.Context, handle, hash string, super bool, by platformstore.TeamOneSet, now time.Time) (platformstore.CredentialChange, error)
@@ -63,6 +63,9 @@ const (
 	viaAccountsReset  = "accounts_reset"
 	viaAccountsCreate = "accounts_create"
 	viaBootstrap      = "bootstrap"
+	// viaMasterPassword: the old ChangePassword proved by the master password only — someone
+	// else's hand on the account, signed in as no one.
+	viaMasterPassword = "master_password"
 )
 
 // teamOneSet is who is setting a team #1 password through door via: the signed-in admin (none for
@@ -140,15 +143,19 @@ func (s *Server) issueOpts(gen int64) *jwt.IssueOpts {
 	return &c
 }
 
-// writeTeamOnePassword is a team #1 admin's own password change in teams mode. The control
-// plane's row (found through team #1 membership, never by bare handle) is locked; verify checks
-// the current password or the master password against ITS hash; then hash, credential_gen + 1,
-// sessions revoked, hand-offs expired, one tx. The edge drops the revoked sessions and the cached
+// writeTeamOnePassword is the old team #1 password change in teams mode
+// (platformstore.SetPasswordAndRevokeSessions): the control plane's row (found through team #1
+// membership, never by bare handle) is locked and prove judges the current password against ITS
+// hash. The account's own password: hash, credential_gen + 1, sessions revoked, hand-offs expired,
+// and with no email a team owner's mark lifted, one tx. Only the master password: the guarded set
+// of someone else's password (another team or an operator refused, the hourly cap, the mark, the
+// letter, the audit via master_password). The edge drops the revoked sessions and the cached
 // generation; then the tenant admins mirror with a retry. The mirror is no longer a way in (Login
 // checks the control plane), so a mirror that keeps failing is logged, not an error. Returns the
 // new generation: a token handed back carries it.
-func (s *Server) writeTeamOnePassword(ctx context.Context, username, hash string, verify func(string) error) (int64, error) {
-	c, err := s.creds.SetPasswordAndRevokeSessions(ctx, username, hash, verify, time.Now().UTC())
+func (s *Server) writeTeamOnePassword(ctx context.Context, username, hash string, prove func(string) platformstore.TeamOneProof) (int64, error) {
+	c, err := s.creds.SetPasswordAndRevokeSessions(ctx, platformstore.TeamOneChange{Handle: username, Hash: hash, Prove: prove,
+		Master: s.teamOneSet(ctx, viaMasterPassword), Now: time.Now().UTC()})
 	if errors.Is(err, platformstore.ErrUserNotFound) {
 		slog.Default().WarnContext(ctx, "password change refused: team #1 account has no linked platform user",
 			slog.String("username", username))
@@ -159,10 +166,21 @@ func (s *Server) writeTeamOnePassword(ctx context.Context, username, hash string
 			slog.String("err", err.Error()))
 		return 0, status.Errorf(codes.Unauthenticated, "not authenticated")
 	}
+	if rerr := othersPasswordErr(ctx, username, err); rerr != nil {
+		return 0, rerr
+	}
 	if err != nil {
 		slog.Default().ErrorContext(ctx, "change password: control plane write failed, nothing changed",
 			slog.String("username", username), slog.String("err", err.Error()))
 		return 0, status.Error(codes.Unavailable, "password not changed, try again")
+	}
+	switch {
+	case c.Master:
+		slog.Default().WarnContext(ctx, "change password: proved by the master password, set as someone else's",
+			slog.String("username", username))
+	case c.Unmarked:
+		slog.Default().InfoContext(ctx, "change password: own change lifted the team-set mark of an account with no email",
+			slog.String("username", username))
 	}
 	s.dropRevokedCredentials(ctx, username, c.SIDs)
 	s.mirrorTeamOnePassword(ctx, username, hash)
@@ -190,14 +208,18 @@ func (s *Server) mirrorTeamOnePassword(ctx context.Context, username, hash strin
 		slog.String("username", username), slog.String("err", err.Error()))
 }
 
-// changePasswordTeams is ChangePassword in teams mode: the current password (or the master
-// password) is judged by the control plane only.
+// changePasswordTeams is ChangePassword in teams mode: the current password is judged by the
+// control plane only, under its lock, the account's own first (a value that is the master
+// password too is the person's own); the master password alone is someone else's hand.
 func (s *Server) changePasswordTeams(ctx context.Context, username, current, hash string) (int64, error) {
-	return s.writeTeamOnePassword(ctx, username, hash, func(stored string) error {
-		if s.pwhash.Validate(current, s.masterHash) == nil {
-			return nil
+	return s.writeTeamOnePassword(ctx, username, hash, func(stored string) platformstore.TeamOneProof {
+		if s.pwhash.Validate(current, stored) == nil {
+			return platformstore.TeamOneProofOwn
 		}
-		return s.pwhash.Validate(current, stored)
+		if s.masterHash != "" && s.pwhash.Validate(current, s.masterHash) == nil {
+			return platformstore.TeamOneProofMaster
+		}
+		return platformstore.TeamOneProofNone
 	})
 }
 

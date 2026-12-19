@@ -34,7 +34,8 @@ const (
 	roleMember = "member"
 	// InviteTTL: an invite link is good for 7 days.
 	InviteTTL = 7 * 24 * time.Hour
-	// inviteLettersPerHour caps letters to one address (verify, invite and reset together).
+	// inviteLettersPerHour caps letters to one address (every kind counts, resets included; a reset
+	// counts reset letters only).
 	inviteLettersPerHour = 3
 	inviteRefLen         = 22
 )
