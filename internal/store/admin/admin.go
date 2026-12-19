@@ -73,19 +73,25 @@ func (s *Store) SetAccountPermissions(ctx context.Context, username string, isSu
 // SetAccountDisabled toggles whether an account may authenticate or use existing tokens. It also
 // clears join_pending in the same write: an explicit decision about the row ends any unfinished
 // team join, so that join can never enable it later.
+//
+// Existence is read by a locking SELECT, never by RowsAffected: the DSN carries no clientFoundRows,
+// so the driver counts rows CHANGED and a row already in the asked state reports 0. Two owners
+// writing a person's rights at once both disable the row; the second write is a no-op, not a
+// missing account (it answered 500 and logged "admin not found").
 func (s *Store) SetAccountDisabled(ctx context.Context, username string, disabled bool) error {
 	return s.txFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
-		res, err := rep.DB().ExecContext(ctx,
-			`UPDATE admins SET disabled = ?, join_pending = FALSE WHERE username = ?`, disabled, username)
-		if err != nil {
-			return fmt.Errorf("failed to set admin disabled flag: %w", err)
-		}
-		ra, err := res.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("failed to get affected rows: %w", err)
-		}
-		if ra == 0 {
+		var id int
+		err := rep.DB().QueryRowxContext(ctx,
+			`SELECT id FROM admins WHERE username = ? FOR UPDATE`, username).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("admin not found")
+		}
+		if err != nil {
+			return fmt.Errorf("failed to read admin row: %w", err)
+		}
+		if _, err := rep.DB().ExecContext(ctx,
+			`UPDATE admins SET disabled = ?, join_pending = FALSE WHERE id = ?`, disabled, id); err != nil {
+			return fmt.Errorf("failed to set admin disabled flag: %w", err)
 		}
 		return nil
 	})
