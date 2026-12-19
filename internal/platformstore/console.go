@@ -438,7 +438,7 @@ WHERE token_hash = ? AND purpose = 'handoff' FOR UPDATE`, tokenHash); err != nil
 		if !tenant.Status(tr.Status).Enterable() {
 			return ErrTokenInvalid
 		}
-		if u.Status != UserActive || !u.IsOperator {
+		if u.Status != UserActive || !u.IsOperator || u.PasswordSetTeam.Valid {
 			return ErrTokenInvalid
 		}
 		if err := consumeTx(ctx, tx, t.ID, now); err != nil {

@@ -29,12 +29,19 @@ func (a *App) startTeamsMail(ctx context.Context) (stop func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	created, err := a.platform.SyncOperators(ctx, emails, time.Now().UTC().Truncate(time.Millisecond),
+	synced, err := a.platform.SyncOperators(ctx, emails, time.Now().UTC().Truncate(time.Millisecond),
 		platformauth.UnusableHash(ph), platformauth.HandleBase)
 	if err != nil {
 		return nil, err
 	}
-	slog.Default().InfoContext(ctx, "teams: operators synced", slog.Int("listed", len(emails)), slog.Int("created", created))
+	// A listed account whose password a team owner set stays a plain account until a reset by
+	// letter or code (platformstore.SyncOperators, platformauth.ResetPassword).
+	for _, h := range synced.Held {
+		slog.Default().WarnContext(ctx, "teams: listed operator held back: a team owner set this password; a reset by letter or code makes it an operator",
+			slog.String("handle", h))
+	}
+	slog.Default().InfoContext(ctx, "teams: operators synced", slog.Int("listed", len(emails)),
+		slog.Int("created", synced.Created), slog.Int("held", len(synced.Held)))
 
 	var sender platformmail.Sender
 	if a.c.Platform.MailerEnabled {

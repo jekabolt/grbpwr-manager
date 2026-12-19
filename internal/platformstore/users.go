@@ -733,15 +733,25 @@ func (s *Store) RequestPasswordReset(ctx context.Context, email string, now time
 	return sent, err
 }
 
+// OperatorSync is what SyncOperators did: how many accounts it created, and the handles of listed
+// accounts it held back from operator (a team owner set the password: the mark, teamSetElsewhere)
+// until a reset by letter or code (PromoteListedOperator).
+type OperatorSync struct {
+	Created int
+	Held    []string
+}
+
 // SyncOperators makes is_operator match the list: a listed email without an account gets an active
-// user with an unusable password (the owner sets it through reset) and no team; everyone else is 0,
-// and an account no longer listed loses its authenticator app, so re-listing it later sets one up anew.
-// It returns how many accounts it created.
+// user with an unusable password (the owner sets it through reset) and no team; a listed account
+// whose password a team owner set (password_set_team) is not made an operator — that owner knows the
+// password, and an operator's password opens the console — until a reset by letter or code clears
+// the mark (PromoteListedOperator); everyone else is 0, and an account no longer listed (or held)
+// loses its authenticator app, so re-listing it later sets one up anew.
 func (s *Store) SyncOperators(ctx context.Context, emails []string, now time.Time, unusable func() (string, error),
-	handleBase func(email string) string) (int, error) {
-	created := 0
+	handleBase func(email string) string) (OperatorSync, error) {
+	var out OperatorSync
 	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
-		created = 0
+		out = OperatorSync{}
 		for _, e := range emails {
 			_, err := lockUserByEmail(ctx, tx, e)
 			if err == nil {
@@ -757,7 +767,7 @@ func (s *Store) SyncOperators(ctx context.Context, emails []string, now time.Tim
 			if _, _, err := insertUserTx(ctx, tx, e, h, UserActive, nil, true, handleBase(e), false, "", "", "", now); err != nil {
 				return fmt.Errorf("platformstore: operator account: %w", err)
 			}
-			created++
+			out.Created++
 		}
 		if len(emails) == 0 {
 			if _, err := tx.ExecContext(ctx, `UPDATE platform_user SET is_operator = 0 WHERE is_operator <> 0`); err != nil {
@@ -765,8 +775,16 @@ func (s *Store) SyncOperators(ctx context.Context, emails []string, now time.Tim
 			}
 			return dropRemovedOperatorAppsTx(ctx, tx, now)
 		}
-		q, args, err := sqlx.In(`UPDATE platform_user
-SET is_operator = CASE WHEN email IS NOT NULL AND email IN (?) THEN 1 ELSE 0 END`, emails)
+		q, args, err := sqlx.In(`SELECT handle FROM platform_user
+WHERE email IS NOT NULL AND email IN (?) AND password_set_team IS NOT NULL ORDER BY id`, emails)
+		if err != nil {
+			return fmt.Errorf("platformstore: held operators: %w", err)
+		}
+		if err := tx.SelectContext(ctx, &out.Held, q, args...); err != nil {
+			return fmt.Errorf("platformstore: held operators: %w", err)
+		}
+		q, args, err = sqlx.In(`UPDATE platform_user
+SET is_operator = CASE WHEN email IS NOT NULL AND email IN (?) AND password_set_team IS NULL THEN 1 ELSE 0 END`, emails)
 		if err != nil {
 			return fmt.Errorf("platformstore: sync operators: %w", err)
 		}
@@ -775,7 +793,23 @@ SET is_operator = CASE WHEN email IS NOT NULL AND email IN (?) THEN 1 ELSE 0 END
 		}
 		return dropRemovedOperatorAppsTx(ctx, tx, now)
 	})
-	return created, err
+	return out, err
+}
+
+// PromoteListedOperator makes the account an operator after a reset by letter or code cleared the
+// mark SyncOperators held it back for. The caller checked that email is on the operator list; the
+// account must still have that email, be active and carry no mark. Answers whether it changed.
+func (s *Store) PromoteListedOperator(ctx context.Context, userID int64, email string) (bool, error) {
+	r, err := s.db.ExecContext(ctx, `UPDATE platform_user SET is_operator = 1
+WHERE id = ? AND email = ? AND status = 'active' AND password_set_team IS NULL AND is_operator = 0`, userID, email)
+	if err != nil {
+		return false, fmt.Errorf("platformstore: promote operator: %w", err)
+	}
+	n, err := r.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("platformstore: promote operator: %w", err)
+	}
+	return n == 1, nil
 }
 
 // AuditAuth records one identity event. detail must never carry a code, a token or a password.

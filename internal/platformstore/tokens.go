@@ -451,6 +451,10 @@ type ResetResult struct {
 	SIDs []string
 	// Gen is the account's new credential generation.
 	Gen int64
+	// Unmarked: the reset cleared the mark of a password a team owner set; Email is the account's
+	// (the caller makes a listed operator an operator again: PromoteListedOperator).
+	Unmarked bool
+	Email    string
 }
 
 func resetTx(ctx context.Context, tx *sqlx.Tx, u User, newHash string, now time.Time) (ResetResult, error) {
@@ -479,7 +483,8 @@ WHERE id = ? AND password_set_team IS NOT NULL`, u.ID); err != nil {
 	if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) FROM team_member WHERE team_id = 1 AND user_id = ? AND status = 'active'`, u.ID); err != nil {
 		return ResetResult{}, fmt.Errorf("platformstore: team one membership: %w", err)
 	}
-	return ResetResult{UserID: u.ID, Handle: u.Handle, TeamOneMem: n > 0, Revoked: revoked, SIDs: c.SIDs, Gen: c.Gen}, nil
+	return ResetResult{UserID: u.ID, Handle: u.Handle, TeamOneMem: n > 0, Revoked: revoked, SIDs: c.SIDs, Gen: c.Gen,
+		Unmarked: u.PasswordSetTeam.Valid, Email: u.Email.String}, nil
 }
 
 // ResetLinkLive is a read-only check that tokenHash is a live reset link of an account that is not

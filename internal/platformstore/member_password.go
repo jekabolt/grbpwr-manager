@@ -19,7 +19,9 @@ var (
 	// ErrMemberElsewhere: SetMemberPassword refused — the member is in another team or is a
 	// platform operator (passwordSetAllowed).
 	ErrMemberElsewhere = errors.New("platformstore: member is in another team")
-	// ErrNoEmail: SendMemberReset refused — the member's account has no email.
+	// ErrNoEmail: SendMemberReset or SetMemberPassword refused — the member's account has no
+	// email. A set password marks the account until a reset by letter or code, and with no address
+	// none can come: the mark would never lift (memberPasswordSettable).
 	ErrNoEmail = errors.New("platformstore: member has no email")
 	// ErrSelfTarget: an owner's password action names the owner's own account (that password lives
 	// in the profile).
@@ -75,14 +77,23 @@ func passwordSetAllowed(operator bool, otherTeams int) bool {
 	return !operator && otherTeams == 0
 }
 
-// PasswordSettable answers, for each account id, whether passwordSetAllowed holds in the team: the
+// memberPasswordSettable is the people list's set (SetMemberPassword, can_set_password):
+// passwordSetAllowed, and the account has an email — the mark a set leaves lifts only by a reset
+// by letter or code, which needs one. The team #1 accounts screen (ResetTeamOneByAdmin,
+// LinkTeamOneAdmin) keeps setting the password of an account with no email (every admin of the old
+// panel has none, and that screen is its only way back in); the mark stands there.
+func memberPasswordSettable(operator, hasEmail bool, otherTeams int) bool {
+	return hasEmail && passwordSetAllowed(operator, otherTeams)
+}
+
+// PasswordSettable answers, for each account id, whether memberPasswordSettable holds in the team: the
 // people list's can_set_password (the owner and self parts of the flag are the caller's). A plain
 // read; SetMemberPassword re-checks under lock.
 func (s *Store) PasswordSettable(ctx context.Context, teamID int64, userIDs []int64) (map[int64]bool, error) {
 	out := make(map[int64]bool, len(userIDs))
 	for start := 0; start < len(userIDs); start += maxPeopleBatch {
 		batch := userIDs[start:min(start+maxPeopleBatch, len(userIDs))]
-		q, args, err := sqlx.In(`SELECT u.id, u.is_operator,
+		q, args, err := sqlx.In(`SELECT u.id, u.is_operator, COALESCE(u.email, '') <> '' AS has_email,
  (SELECT COUNT(*) FROM team_member o WHERE o.user_id = u.id AND `+otherTeamWhere+`) AS other_teams
 FROM platform_user u WHERE u.id IN (?)`, teamID, batch)
 		if err != nil {
@@ -91,13 +102,14 @@ FROM platform_user u WHERE u.id IN (?)`, teamID, batch)
 		var rows []struct {
 			ID         int64 `db:"id"`
 			Operator   bool  `db:"is_operator"`
+			HasEmail   bool  `db:"has_email"`
 			OtherTeams int   `db:"other_teams"`
 		}
 		if err := s.db.SelectContext(ctx, &rows, s.db.Rebind(q), args...); err != nil {
 			return nil, fmt.Errorf("platformstore: password settable: %w", err)
 		}
 		for _, r := range rows {
-			out[r.ID] = passwordSetAllowed(r.Operator, r.OtherTeams)
+			out[r.ID] = memberPasswordSettable(r.Operator, r.HasEmail, r.OtherTeams)
 		}
 	}
 	return out, nil
@@ -182,14 +194,33 @@ func memberPasswordTargetTx(ctx context.Context, tx *sqlx.Tx, p MemberPasswordPa
 	return u, team, nil
 }
 
+// passwordAction is who takes an owner-side password action on an account and where: the team, the
+// person acting, the request's IP, whether that person is an entered operator, and which door
+// (Via, written to the audit; "" is the team's people screen). It feeds the cap and the audit of
+// both actions and the whole of setOthersPasswordTx.
+type passwordAction struct {
+	TeamID, ActorID int64
+	IP              string
+	Operator        bool
+	Via             string
+	Now             time.Time
+	// The set: the new hash, the letter's "by" name and its sign-in link.
+	Hash, From, Link string
+}
+
+func (p MemberPasswordParams) action() passwordAction {
+	return passwordAction{TeamID: p.TeamID, ActorID: p.Actor.UserID, IP: p.IP, Operator: p.Operator, Now: p.Now,
+		Hash: p.Hash, From: p.From, Link: p.Link}
+}
+
 // memberPasswordCapTx refuses ErrMemberPasswordCap when the team already took MemberPasswordPairCap
-// actions of this kind on this account inside the window. Called with the account locked FOR
-// UPDATE, so two calls at once count one after the other.
-func memberPasswordCapTx(ctx context.Context, tx *sqlx.Tx, p MemberPasswordParams, action string) error {
+// actions of this kind on this account inside the window, through any door. Called with the
+// account locked FOR UPDATE, so two calls at once count one after the other.
+func memberPasswordCapTx(ctx context.Context, tx *sqlx.Tx, a passwordAction, userID int64, action string) error {
 	var n int
 	if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) FROM platform_audit
 WHERE team_id = ? AND action = ? AND created_at > ? AND JSON_UNQUOTE(JSON_EXTRACT(detail, '$.target_user')) = ?`,
-		p.TeamID, action, p.Now.UTC().Add(-memberPasswordPairWindow), strconv.FormatInt(p.UserID, 10)); err != nil {
+		a.TeamID, action, a.Now.UTC().Add(-memberPasswordPairWindow), strconv.FormatInt(userID, 10)); err != nil {
 		return fmt.Errorf("platformstore: count member password actions: %w", err)
 	}
 	if n >= MemberPasswordPairCap {
@@ -200,30 +231,90 @@ WHERE team_id = ? AND action = ? AND created_at > ? AND JSON_UNQUOTE(JSON_EXTRAC
 
 // memberPasswordAuditTx writes the action's audit row in the action's own transaction: a committed
 // set or letter always has its row, and the row is what memberPasswordCapTx counts.
-func memberPasswordAuditTx(ctx context.Context, tx *sqlx.Tx, p MemberPasswordParams, action string, u User, extra map[string]string) error {
+func memberPasswordAuditTx(ctx context.Context, tx *sqlx.Tx, a passwordAction, action string, u User, extra map[string]string) error {
 	detail := map[string]string{"handle": u.Handle, "target_user": strconv.FormatInt(u.ID, 10)}
 	for k, v := range extra {
 		detail[k] = v
 	}
-	if p.Operator {
+	if a.Operator {
 		detail["operator"] = "true"
+	}
+	if a.Via != "" {
+		detail["via"] = a.Via
 	}
 	b, err := json.Marshal(detail)
 	if err != nil {
 		return fmt.Errorf("platformstore: audit detail: %w", err)
 	}
 	var ip any
-	if p.IP != "" {
-		ip = p.IP
-		if len(p.IP) > 45 {
-			ip = p.IP[:45]
+	if a.IP != "" {
+		ip = a.IP
+		if len(a.IP) > 45 {
+			ip = a.IP[:45]
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO platform_audit (actor_user_id, team_id, action, detail, ip, created_at)
-VALUES (?, ?, ?, ?, ?, ?)`, nullID(p.Actor.UserID), p.TeamID, action, string(b), ip, p.Now.UTC()); err != nil {
+VALUES (?, ?, ?, ?, ?, ?)`, nullID(a.ActorID), a.TeamID, action, string(b), ip, a.Now.UTC()); err != nil {
 		return fmt.Errorf("platformstore: audit %s: %w", action, err)
 	}
 	return nil
+}
+
+// setOthersPasswordTx is the one way a person sets another account's password, whatever the door:
+// the team's people screen (SetMemberPassword), the team #1 accounts screen (ResetTeamOneByAdmin) and
+// the team #1 account re-created over a linked handle (LinkTeamOneAdmin). In order:
+// passwordSetAllowed under lock (the account's other memberships read FOR SHARE, so a join
+// committing at the same time is either seen or waits) else ErrMemberElsewhere; the team's hourly
+// cap on this account (memberPasswordCapTx); the one credential write (changeCredentialsTx: new
+// hash, credential_gen + 1, every live session revoked, hand-offs, sign-in codes, verify and reset
+// letters expired); the mark (teamSetElsewhere); the «password changed» letter naming the person and
+// the team when the account has an email; the audit row. The caller locked the team FOR SHARE, then
+// the account FOR UPDATE (lock order team, member rows, account: the joins' order), and decided who
+// may act through its door. A new rule about whose password may be set (the team creator's
+// protection included) goes here, and every door follows. Answers the change and whether the
+// letter was queued.
+func setOthersPasswordTx(ctx context.Context, tx *sqlx.Tx, u User, team TeamBrief, a passwordAction) (CredentialChange, bool, error) {
+	if a.Hash == "" || IsUnusableHash(a.Hash) {
+		return CredentialChange{}, false, errors.New("platformstore: a password set without a usable hash")
+	}
+	var others int
+	if err := tx.GetContext(ctx, &others, `SELECT COUNT(*) FROM team_member o WHERE o.user_id = ? AND `+otherTeamWhere+` FOR SHARE`,
+		u.ID, a.TeamID); err != nil {
+		return CredentialChange{}, false, fmt.Errorf("platformstore: other teams: %w", err)
+	}
+	if !passwordSetAllowed(u.IsOperator, others) {
+		return CredentialChange{}, false, ErrMemberElsewhere
+	}
+	if err := memberPasswordCapTx(ctx, tx, a, u.ID, auditMemberPasswordSet); err != nil {
+		return CredentialChange{}, false, err
+	}
+	c, err := changeCredentialsTx(ctx, tx, u.ID, a.Hash, a.Now)
+	if err != nil {
+		return CredentialChange{}, false, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE platform_user SET password_set_team = ?, password_set_by = ?, password_set_at = ?
+WHERE id = ?`, a.TeamID, nullID(a.ActorID), a.Now.UTC(), u.ID); err != nil {
+		return CredentialChange{}, false, fmt.Errorf("platformstore: mark team-set password: %w", err)
+	}
+	lettered := false
+	if u.Email.Valid && u.Email.String != "" {
+		from := a.From
+		if from == "" {
+			from = team.Name
+		}
+		// No team_id: a letter about the account's own security goes whatever becomes of the team
+		// (the outbox fails a queued team letter once its team is not active). The team's name
+		// and address stay in the payload, only as text.
+		if err := insertLetterTx(ctx, tx, Letter{To: u.Email.String, Template: "password_set", TeamName: team.Name,
+			Slug: team.Slug, From: from, Link: a.Link}, a.Now); err != nil {
+			return CredentialChange{}, false, err
+		}
+		lettered = true
+	}
+	if err := memberPasswordAuditTx(ctx, tx, a, auditMemberPasswordSet, u, map[string]string{"letter": strconv.FormatBool(lettered)}); err != nil {
+		return CredentialChange{}, false, err
+	}
+	return c, lettered, nil
 }
 
 // SendMemberReset queues the «forgot password» letter (the same token and letter as
@@ -248,26 +339,21 @@ func (s *Store) SendMemberReset(ctx context.Context, p MemberPasswordParams) (st
 		if err := letterCapTx(ctx, tx, u.Email.String, p.Now, p.MaxPerHour); err != nil {
 			return err
 		}
-		if err := memberPasswordCapTx(ctx, tx, p, auditMemberPasswordReset); err != nil {
+		if err := memberPasswordCapTx(ctx, tx, p.action(), u.ID, auditMemberPasswordReset); err != nil {
 			return err
 		}
 		if err := sendLetterTx(ctx, tx, u.ID, nil, u.Email.String, p.Letter, p.Now); err != nil {
 			return err
 		}
 		handle = u.Handle
-		return memberPasswordAuditTx(ctx, tx, p, auditMemberPasswordReset, u, nil)
+		return memberPasswordAuditTx(ctx, tx, p.action(), auditMemberPasswordReset, u, nil)
 	})
 	return handle, err
 }
 
 // SetMemberPassword sets a member's password on an owner's request, in one transaction: the
-// shared checks of memberPasswordTargetTx; passwordSetAllowed under lock (the account's other
-// memberships read FOR SHARE, so a join committing at the same time is either seen or waits) else
-// ErrMemberElsewhere; the team's hourly cap on this member (memberPasswordCapTx); then the one
-// credential write (changeCredentialsTx: new hash, credential_gen + 1, every live session revoked,
-// hand-offs, sign-in codes, verify and reset letters expired), the mark (teamSetElsewhere), the
-// «password changed» letter naming the owner and the team when the account has an email, and the
-// audit row.
+// shared checks of memberPasswordTargetTx, then setOthersPasswordTx (the one guarded set: other
+// teams, cap, credential write, mark, letter, audit).
 func (s *Store) SetMemberPassword(ctx context.Context, p MemberPasswordParams) (MemberPasswordChange, error) {
 	if p.Hash == "" || IsUnusableHash(p.Hash) {
 		return MemberPasswordChange{}, errors.New("platformstore: member password without a usable hash")
@@ -279,38 +365,16 @@ func (s *Store) SetMemberPassword(ctx context.Context, p MemberPasswordParams) (
 		if err != nil {
 			return err
 		}
-		var others int
-		if err := tx.GetContext(ctx, &others, `SELECT COUNT(*) FROM team_member o WHERE o.user_id = ? AND `+otherTeamWhere+` FOR SHARE`,
-			u.ID, p.TeamID); err != nil {
-			return fmt.Errorf("platformstore: other teams: %w", err)
+		if !u.Email.Valid || u.Email.String == "" {
+			return ErrNoEmail // memberPasswordSettable: the mark would never lift
 		}
-		if !passwordSetAllowed(u.IsOperator, others) {
-			return ErrMemberElsewhere
-		}
-		if err := memberPasswordCapTx(ctx, tx, p, auditMemberPasswordSet); err != nil {
-			return err
-		}
-		c, err := changeCredentialsTx(ctx, tx, u.ID, p.Hash, p.Now)
+		c, lettered, err := setOthersPasswordTx(ctx, tx, u, team, p.action())
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE platform_user SET password_set_team = ?, password_set_by = ?, password_set_at = ?
-WHERE id = ?`, p.TeamID, nullID(p.Actor.UserID), p.Now.UTC(), u.ID); err != nil {
-			return fmt.Errorf("platformstore: mark team-set password: %w", err)
-		}
-		out.Handle, out.SIDs, out.Gen = u.Handle, c.SIDs, c.Gen
+		out.Handle, out.SIDs, out.Gen, out.Lettered = u.Handle, c.SIDs, c.Gen, lettered
 		out.TeamOne = p.TeamID == tenant.TeamOneID
-		if u.Email.Valid && u.Email.String != "" {
-			// No team_id: a letter about the account's own security goes whatever becomes of the team
-			// (the outbox fails a queued team letter once its team is not active). The team's name
-			// and address stay in the payload, only as text.
-			if err := insertLetterTx(ctx, tx, Letter{To: u.Email.String, Template: "password_set", TeamName: team.Name,
-				Slug: team.Slug, From: p.From, Link: p.Link}, p.Now); err != nil {
-				return err
-			}
-			out.Lettered = true
-		}
-		return memberPasswordAuditTx(ctx, tx, p, auditMemberPasswordSet, u, map[string]string{"letter": strconv.FormatBool(out.Lettered)})
+		return nil
 	})
 	return out, err
 }
