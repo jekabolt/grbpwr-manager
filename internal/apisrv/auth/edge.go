@@ -110,6 +110,10 @@ const (
 	msgTeamReadOnly = "team_read_only"
 	msgFeatureOff   = "feature_off"
 	msgTeamMismatch = "team_mismatch"
+	// msgConsoleOnly: a team sign-in called a method only the operator console may call (rbac
+	// ConsoleOnly — the AI providers panel). PermissionDenied, not 401: the team session is fine,
+	// only this door is not its.
+	msgConsoleOnly = "console_only"
 )
 
 // adminCall is one admin request as the chain sees it.
@@ -145,6 +149,12 @@ func (s *Server) adminChain(ctx context.Context, call adminCall) (context.Contex
 		return ctx, status.Error(codes.Unauthenticated, "unauthorized")
 	}
 	teamsMode := s.teamsMode()
+	if teamsMode && call.grpcMethod != "" && rbac.ConsoleOnly(call.grpcMethod) {
+		// guard sends these to consoleAdminChain; this is the second lock, for any other way in.
+		slog.Default().WarnContext(ctx, "console-only method on the team chain",
+			slog.String("method", call.method), slog.String("sub", claims.Handle))
+		return ctx, status.Error(codes.PermissionDenied, msgConsoleOnly)
+	}
 	tid := claims.TeamID
 	if claims.Legacy {
 		tid = tenant.TeamOneID
@@ -435,31 +445,85 @@ func (s *Server) platformChain(ctx context.Context, method string) (context.Cont
 		}
 		return ctx, status.Error(codes.Unauthenticated, "unauthorized")
 	}
+	caller, err := s.consoleOperator(ctx, claims, method)
+	if err != nil {
+		return ctx, err
+	}
+	slog.Default().InfoContext(ctx, "platform call", slog.String("sub", claims.Handle), slog.String("method", method))
+	return context.WithValue(ctx, platformCallerKey, caller), nil
+}
+
+// consoleOperator is what every console call checks after its aud=console token verified: the
+// authenticator-app step when it is on, a live session, a user who is still an active operator.
+func (s *Server) consoleOperator(ctx context.Context, claims jwt.TeamClaims, method string) (PlatformCaller, error) {
 	// With PLATFORM_OPERATOR_SECOND_STEP on, a console token minted without the authenticator-app
 	// step (before the switch, or by a password alone) opens nothing.
 	if s.platform.cfg.SecondStepOn() && !claims.SecondStep {
-		return ctx, status.Error(codes.Unauthenticated, "unauthorized")
+		return PlatformCaller{}, status.Error(codes.Unauthenticated, "unauthorized")
 	}
 	ok, err := s.edge.SessionActive(ctx, claims.SessionID)
 	if err != nil {
-		return ctx, status.Error(codes.Unavailable, "session check unavailable")
+		return PlatformCaller{}, status.Error(codes.Unavailable, "session check unavailable")
 	}
 	if !ok {
-		return ctx, status.Error(codes.Unauthenticated, "unauthorized")
+		return PlatformCaller{}, status.Error(codes.Unauthenticated, "unauthorized")
 	}
 	op, err := s.edge.Operator(ctx, claims.UserID)
 	if err != nil {
-		return ctx, status.Error(codes.Unavailable, "operator check unavailable")
+		return PlatformCaller{}, status.Error(codes.Unavailable, "operator check unavailable")
 	}
 	if !op {
 		slog.Default().WarnContext(ctx, "platform call by a non-operator",
 			slog.String("sub", claims.Handle), slog.String("method", method))
-		return ctx, status.Error(codes.PermissionDenied, "operators only")
+		return PlatformCaller{}, status.Error(codes.PermissionDenied, "operators only")
 	}
-	slog.Default().InfoContext(ctx, "platform call", slog.String("sub", claims.Handle), slog.String("method", method))
-	return context.WithValue(ctx, platformCallerKey, PlatformCaller{
-		UserID: claims.UserID, Handle: claims.Handle, SessionID: claims.SessionID,
-	}), nil
+	return PlatformCaller{UserID: claims.UserID, Handle: claims.Handle, SessionID: claims.SessionID}, nil
+}
+
+// consoleAdminChain guards the AdminService methods only the operator console may call in teams
+// mode (rbac ConsoleOnly: the AI providers panel — the installation's keys, routes and spend, which
+// live in team #1's database). The caller is an aud=console token checked exactly as platformChain
+// checks it; any team sign-in, of any role in any team, a team #1 owner's super token and an
+// operator's team entry included, is refused with PermissionDenied console_only before anything
+// else. A team's feature switch plays no part: no team opens this door.
+//
+// The call then runs on team #1, bound here (the panel's tables are team #1's; the request's Host /
+// X-Team / Origin name nothing on this path), as a super with the operator's handle as the username
+// the writes record. Team #1 is the boot-time team, always active; statusGate still refuses while its
+// schema is behind.
+func (s *Server) consoleAdminChain(ctx context.Context, fullMethod string) (context.Context, error) {
+	token, err := GetTokenMetadata(ctx)
+	if err != nil {
+		return ctx, status.Error(codes.Unauthenticated, "unauthorized")
+	}
+	// No audience expectation: first tell a team sign-in (refused with its own code, so a team tab
+	// that still calls the panel is not signed out) from a bad token (401).
+	claims, err := jwt.VerifyTeamToken(s.JwtAuth, token, nil)
+	if err != nil {
+		slog.Default().WarnContext(ctx, "invalid console token", slog.String("method", fullMethod),
+			slog.String("err", err.Error()))
+		return ctx, status.Error(codes.Unauthenticated, "unauthorized")
+	}
+	if claims.Legacy || claims.Audience != jwt.AudConsole {
+		slog.Default().WarnContext(ctx, "console-only method with a team sign-in",
+			slog.String("method", fullMethod), slog.String("sub", claims.Handle),
+			slog.String("aud", claims.Audience), slog.Bool("legacy", claims.Legacy))
+		return ctx, status.Error(codes.PermissionDenied, msgConsoleOnly)
+	}
+	caller, err := s.consoleOperator(ctx, claims, fullMethod)
+	if err != nil {
+		return ctx, err
+	}
+	team := s.edge.TeamOne()
+	if err := s.statusGate(team, false); err != nil {
+		return ctx, err
+	}
+	ctx = tenant.With(ctx, team)
+	ctx = context.WithValue(ctx, platformCallerKey, caller)
+	slog.Default().InfoContext(ctx, "console admin call",
+		slog.Int64("tid", team.ID), slog.String("sub", caller.Handle), slog.String("method", fullMethod))
+	w := Workspace{Team: team, Role: roleOwner, Operator: true, UserID: caller.UserID}
+	return s.populateAdmin(ctx, caller.Handle, AdminAuthz{Super: true}, w), nil
 }
 
 const platformServicePrefix = "/admin.PlatformService/"
@@ -467,6 +531,8 @@ const platformServicePrefix = "/admin.PlatformService/"
 // guard runs the chain a gRPC full method needs; other services pass through untouched.
 func (s *Server) guard(ctx context.Context, fullMethod string) (context.Context, error) {
 	switch {
+	case strings.HasPrefix(fullMethod, adminServicePrefix) && s.teamsMode() && rbac.ConsoleOnly(fullMethod):
+		return s.consoleAdminChain(ctx, fullMethod)
 	case strings.HasPrefix(fullMethod, adminServicePrefix):
 		token, err := GetTokenMetadata(ctx)
 		if err != nil {
