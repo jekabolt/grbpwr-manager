@@ -53,6 +53,12 @@ func TestForeignTeamPresentation(t *testing.T) {
 	byOrigin := x.asA()
 	byOrigin.origin = "https://" + slugB + "." + baseDomain
 	for _, m := range adminMethods() {
+		if rbac.ConsoleOnly(m.full) {
+			// No team token runs these at all, whichever team the request names.
+			refusedNotReached(t, m.name+" A token, X-Team B", x.invoke(m, x.adm, byXTeam, true, ""), codes.PermissionDenied, "console_only")
+			refusedNotReached(t, m.name+" A token, B origin", x.invoke(m, x.adm, byOrigin, true, ""), codes.PermissionDenied, "console_only")
+			continue
+		}
 		refusedNotReached(t, m.name+" A token, X-Team B", x.invoke(m, x.adm, byXTeam, true, ""), codes.PermissionDenied, "team_mismatch")
 		refusedNotReached(t, m.name+" A token, B origin", x.invoke(m, x.adm, byOrigin, true, ""), codes.Unauthenticated, "")
 	}
@@ -65,6 +71,10 @@ func TestTokenForTeamWithoutMembership(t *testing.T) {
 	c := x.asA()
 	c.token = x.tokBAsOne
 	for _, m := range adminMethods() {
+		if rbac.ConsoleOnly(m.full) {
+			refusedNotReached(t, m.name, x.invoke(m, x.adm, c, true, ""), codes.PermissionDenied, "console_only")
+			continue
+		}
 		refusedNotReached(t, m.name, x.invoke(m, x.adm, c, true, ""), codes.Unauthenticated, "")
 	}
 }
@@ -80,6 +90,9 @@ func TestBoundTeamIsTokenTeam(t *testing.T) {
 	closedForB := 0
 	defer func() { t.Logf("%d methods closed for B by features it cannot have (team #1 only)", closedForB) }()
 	for _, m := range adminMethods() {
+		if rbac.ConsoleOnly(m.full) {
+			continue // TestConsoleOnlyPanel: no team token, only the console, always team #1
+		}
 		keys, _ := feature.ForMethod(m.full)
 		for _, tc := range []struct {
 			c  caller
@@ -118,6 +131,9 @@ func TestSuspendedTeamReadOnly(t *testing.T) {
 	})
 	writes, reads := 0, 0
 	for _, m := range adminMethods() {
+		if rbac.ConsoleOnly(m.full) {
+			continue // no team token opens these, suspended or not (TestConsoleOnlyPanel)
+		}
 		o := x.invoke(m, x.adm, x.asB(), true, "")
 		if m.read {
 			reads++
@@ -167,7 +183,7 @@ func TestTeamOneNeverSuspended(t *testing.T) {
 		x.b.InvalidateTeam(1)
 	})
 	for _, m := range adminMethods() {
-		if m.read {
+		if m.read || rbac.ConsoleOnly(m.full) {
 			continue
 		}
 		if oa := x.invoke(m, x.adm, x.asA(), true, ""); !oa.reached {
@@ -183,6 +199,9 @@ func TestFeatureOffRefusedPerTeam(t *testing.T) {
 	ctx := context.Background()
 	byKey := map[feature.Key][]method{}
 	for _, m := range adminMethods() {
+		if rbac.ConsoleOnly(m.full) {
+			continue // a team's switch plays no part on these (TestConsoleOnlyPanel)
+		}
 		keys, _ := feature.ForMethod(m.full)
 		for _, k := range keys {
 			if k != feature.Core {
@@ -207,4 +226,45 @@ func TestFeatureOffRefusedPerTeam(t *testing.T) {
 		x.b.InvalidateTeam(2)
 	}
 	t.Logf("%d features × their methods checked", len(byKey))
+}
+
+// TestConsoleOnlyPanel: the AI providers panel (rbac ConsoleOnly) on the production chain against
+// real MySQL. Every team token — team #1's super owner, team B's owner (B has every feature on,
+// ai_providers included), B's session naming team #1 — is refused with console_only before the
+// handler; the console operator reaches it on team #1 whatever team the request names; and the
+// real read answers from team #1's tables without a statement running teamless.
+func TestConsoleOnlyPanel(t *testing.T) {
+	x := setup(t)
+	op := caller{token: x.tokOp}
+	opAsB := caller{token: x.tokOp, xteam: slugB, origin: "https://" + slugB + "." + baseDomain}
+	bAsOne := x.asA()
+	bAsOne.token = x.tokBAsOne
+	n := 0
+	for _, m := range adminMethods() {
+		if !rbac.ConsoleOnly(m.full) {
+			continue
+		}
+		n++
+		for who, c := range map[string]caller{"A (team #1 super)": x.asA(), "B (all features on)": x.asB(), "B naming team #1": bAsOne} {
+			refusedNotReached(t, m.name+" as "+who, x.invoke(m, x.adm, c, true, ""), codes.PermissionDenied, "console_only")
+		}
+		for who, c := range map[string]caller{"operator": op, "operator presented as B": opAsB} {
+			o := x.invoke(m, x.adm, c, true, "")
+			if !o.reached || o.team.ID != tenant.TeamOneID {
+				t.Errorf("%s as %s: reached=%v team=%d %v", m.name, who, o.reached, o.team.ID, o.err)
+			}
+		}
+	}
+	if n != 6 {
+		t.Fatalf("%d console-only methods, want the six of the AI providers panel", n)
+	}
+
+	before := x.st.TenantStats().MissingCtx
+	o := x.adminCall("GetAiSpendReport", op, `{"fromDay":"2026-12-01","toDay":"2026-12-19"}`)
+	if o.panic != "" || o.err != nil || !o.reached || o.team.ID != tenant.TeamOneID {
+		t.Fatalf("GetAiSpendReport as the operator: team=%d err=%v panic=%s", o.team.ID, o.err, o.panic)
+	}
+	if after := x.st.TenantStats().MissingCtx; after != before {
+		t.Errorf("GetAiSpendReport ran %d statements without a team", after-before)
+	}
 }
