@@ -1,13 +1,9 @@
 package middleware
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
-	"google.golang.org/grpc/metadata"
 )
 
 // Measured on beta, 2026-12-19 (PR #174 review), before this fix: 20 requests to the
@@ -25,8 +21,9 @@ import (
 //     the client there, forged header or not.
 //
 // The fix appends a non-loopback peer to the chain, so both paths evaluate
-// "<…forged>, <client>, <ingress>". TestClientIPBehindTheEdge pins both paths with the
-// real gateway annotation; TestGetClientIPHopMath pins the arithmetic.
+// "<…forged>, <client>, <ingress>". TestClientIPGatewayAndRawOnTheRealServer
+// (clientid_gateway_test.go) runs both paths through a real gateway and gRPC server;
+// TestClientIPBehindTheEdge pins the raw shape; TestGetClientIPHopMath the arithmetic.
 
 const (
 	testClient  = "203.0.113.7"   // the real client the edge saw
@@ -54,23 +51,6 @@ func edgeRequest(clientXFF []string) *http.Request {
 		}
 	}
 	return r
-}
-
-// gatewayCall is the request the REST gateway makes on the client's behalf: grpc-gateway's
-// own annotation of the outer request, sent back to this server over loopback.
-func gatewayCall(t *testing.T, outer *http.Request, loopback string) *http.Request {
-	t.Helper()
-	ctx, err := runtime.AnnotateContext(context.Background(), runtime.NewServeMux(), outer, "/admin.AdminService/X")
-	if err != nil {
-		t.Fatal(err)
-	}
-	md, _ := metadata.FromOutgoingContext(ctx)
-	inner := httptest.NewRequest(http.MethodPost, "/admin.AdminService/X", nil)
-	inner.RemoteAddr = loopback
-	for _, v := range md.Get("x-forwarded-for") {
-		inner.Header.Add("X-Forwarded-For", v)
-	}
-	return inner
 }
 
 // throughMiddleware is what a handler reads: ClientIdentifier's context value.
@@ -106,18 +86,6 @@ func TestClientIPBehindTheEdge(t *testing.T) {
 				t.Errorf("GetClientIP = %q, want the client %q", got, testClient)
 			}
 		})
-		for _, lo := range []string{"127.0.0.1" + testOwnPort, "[::1]" + testOwnPort, "[::ffff:127.0.0.1]" + testOwnPort} {
-			t.Run("gateway "+lo+"/"+h.name, func(t *testing.T) {
-				// The outer REST request passes ClientIdentifier too: the gateway's own
-				// limiter and the gRPC method must see the same client.
-				if got := throughMiddleware(edgeRequest(h.xff)); got != testClient {
-					t.Errorf("outer GetClientIP = %q, want %q", got, testClient)
-				}
-				if got := throughMiddleware(gatewayCall(t, edgeRequest(h.xff), lo)); got != testClient {
-					t.Errorf("gRPC GetClientIP = %q, want the client %q", got, testClient)
-				}
-			})
-		}
 	}
 }
 
@@ -135,13 +103,6 @@ func TestClientIPLocalRunNoProxy(t *testing.T) {
 		if got := throughMiddleware(r); got != peer {
 			t.Errorf("raw from %s: %q", peer, got)
 		}
-	}
-	// Through the gateway on a local run the gRPC side sees the loopback dial, as it did
-	// before this fix (one bucket on a developer's machine).
-	outer := httptest.NewRequest(http.MethodPost, "/api/admin/x", nil)
-	outer.RemoteAddr = "127.0.0.1:52000"
-	if got := throughMiddleware(gatewayCall(t, outer, "127.0.0.1"+testOwnPort)); got != "127.0.0.1" {
-		t.Errorf("gateway on a local run: %q", got)
 	}
 }
 
