@@ -149,6 +149,17 @@ func TestAIRegistryOnlyBehindThePanel(t *testing.T) {
 			t.Errorf("%s: reads Server.aiWired outside the panel layer", where(id.Pos()))
 		}
 	}
+	// By what it can do, not by its name: no field, variable or parameter outside the panel whose
+	// type (or its pointer) has a KeyFunc or an AdminKey method, a local interface included.
+	for id, obj := range p.TypesInfo.Defs {
+		v, ok := obj.(*types.Var)
+		if !ok || inPanel(id.Pos()) {
+			continue
+		}
+		if m := opensKeys(v.Type()); m != "" {
+			t.Errorf("%s: %s has a %s method outside the panel layer", where(id.Pos()), v.Name(), m)
+		}
+	}
 	for sel, s := range p.TypesInfo.Selections {
 		f, ok := s.Obj().(*types.Func)
 		if !ok || f.Pkg() == nil {
@@ -158,6 +169,24 @@ func TestAIRegistryOnlyBehindThePanel(t *testing.T) {
 			t.Errorf("%s: calls %s.%s — a key read", where(sel.Pos()), f.Pkg().Name(), f.Name())
 		}
 	}
+}
+
+// opensKeys names the key-opening method (KeyFunc, AdminKey) in t's method set or *t's, "" if none.
+func opensKeys(t types.Type) string {
+	sets := []*types.MethodSet{types.NewMethodSet(t)}
+	if _, isPtr := t.(*types.Pointer); !isPtr && !types.IsInterface(t) {
+		sets = append(sets, types.NewMethodSet(types.NewPointer(t)))
+	}
+	for _, ms := range sets {
+		for _, m := range []string{"KeyFunc", "AdminKey"} {
+			for i := 0; i < ms.Len(); i++ {
+				if ms.At(i).Obj().Name() == m {
+					return m
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func isAIWiredDecl(p *packages.Package, typeExpr ast.Expr, aiWired types.Object) bool {
@@ -181,8 +210,9 @@ func isAIWiredDecl(p *packages.Package, typeExpr ast.Expr, aiWired types.Object)
 }
 
 // Inside ai_panel.go: every method of aiPanel, exported or not, takes (ctx, authsrv.ProviderAdmin,
-// …) and its first statement is `if err := <proof>.Check(); err != nil { return … }`. *Server's
-// methods there are only the constructor and the wiring setter. A free function there touches none
+// …) and its first statement is literally `if err := <proof>.Check(); err != nil { return …, err }`.
+// *Server's methods there are only the constructor and the wiring setter, whose body is exactly
+// `s.aiWired = w`. A free function there touches none
 // of the panel, the wiring, the registry, the ring, the store or the Server.
 func TestAIPanelEveryMethodChecksFirst(t *testing.T) {
 	p := loadAdminPkg(t)
@@ -228,6 +258,9 @@ func TestAIPanelEveryMethodChecksFirst(t *testing.T) {
 		case "Server":
 			if !serverMethods[fd.Name.Name] {
 				t.Errorf("%s: (*Server).%s in ai_panel.go: only the constructor and the setter live here", pos, fd.Name.Name)
+			}
+			if fd.Name.Name == "SetAIProviders" && !onlyStoresTheWiring(p, fd) {
+				t.Errorf("%s: SetAIProviders must be exactly `s.aiWired = w`: nothing else leaves the wiring", pos)
 			}
 			continue
 		case "aiPanel":
@@ -292,10 +325,36 @@ func checksFirst(p *packages.Package, fd *ast.FuncDecl, proof *types.Var) bool {
 	if x, ok := cond.X.(*ast.Ident); !ok || p.TypesInfo.Uses[x] != errVar {
 		return false
 	}
+	if y, ok := cond.Y.(*ast.Ident); !ok || y.Name != "nil" || p.TypesInfo.Uses[y] != types.Universe.Lookup("nil") {
+		return false
+	}
 	ret, ok := is.Body.List[0].(*ast.ReturnStmt)
 	if !ok || len(ret.Results) == 0 {
 		return false
 	}
 	last, ok := ret.Results[len(ret.Results)-1].(*ast.Ident)
 	return ok && p.TypesInfo.Uses[last] == errVar
+}
+
+// onlyStoresTheWiring: the body is the one statement `<recv>.aiWired = <param>`, the receiver's field
+// and the setter's own parameter, nothing computed.
+func onlyStoresTheWiring(p *packages.Package, fd *ast.FuncDecl) bool {
+	if fd.Body == nil || len(fd.Body.List) != 1 || len(fd.Recv.List[0].Names) != 1 || len(fd.Type.Params.List) != 1 ||
+		len(fd.Type.Params.List[0].Names) != 1 {
+		return false
+	}
+	as, ok := fd.Body.List[0].(*ast.AssignStmt)
+	if !ok || as.Tok != token.ASSIGN || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
+		return false
+	}
+	lhs, ok := as.Lhs[0].(*ast.SelectorExpr)
+	if !ok || lhs.Sel.Name != "aiWired" {
+		return false
+	}
+	recv, ok := lhs.X.(*ast.Ident)
+	if !ok || p.TypesInfo.Uses[recv] != p.TypesInfo.Defs[fd.Recv.List[0].Names[0]] {
+		return false
+	}
+	rhs, ok := as.Rhs[0].(*ast.Ident)
+	return ok && p.TypesInfo.Uses[rhs] == p.TypesInfo.Defs[fd.Type.Params.List[0].Names[0]]
 }
