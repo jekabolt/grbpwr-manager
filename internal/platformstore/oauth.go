@@ -452,6 +452,16 @@ func (s *Store) IssueSignInCode(ctx context.Context, userID, enterTeamID int64, 
 	})
 }
 
+// BurnSignInCode spends an unused sign-in code without opening anything: the provider flow that
+// made it was refused afterwards (a join link's join). Unknown or already spent: nothing changes.
+func (s *Store) BurnSignInCode(ctx context.Context, tokenHash string, now time.Time) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE email_token SET used_at = ?
+WHERE token_hash = ? AND purpose = 'signin' AND used_at IS NULL`, now.UTC(), tokenHash); err != nil {
+		return fmt.Errorf("platformstore: burn sign-in code: %w", err)
+	}
+	return nil
+}
+
 // SignInExchange is an exchanged sign-in code: the account (its root session is open) and, when the
 // code was issued after an invite, the team to enter (0 = none).
 type SignInExchange struct {

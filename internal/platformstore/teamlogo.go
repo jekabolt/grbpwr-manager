@@ -69,6 +69,30 @@ func deletePendingTeamsTx(ctx context.Context, tx *sqlx.Tx, where string, args .
 	return ids, nil
 }
 
+// TeamCard is a team's public card as the control plane holds it now: its name and its logo's
+// version ("" = no logo).
+type TeamCard struct {
+	Name    string `db:"name"`
+	LogoSHA string `db:"logo_sha"`
+}
+
+// TeamCardBySlug reads the public card of the team at this live address in one fresh query (no
+// directory cache: a team suspended or deleted a moment ago answers as it is now). ok=false for
+// every other outcome alike: no such address, a retired one, a team deleted, pending, awaiting
+// review or being set up.
+func (s *Store) TeamCardBySlug(ctx context.Context, slug string) (TeamCard, bool, error) {
+	var rows []TeamCard
+	if err := s.db.SelectContext(ctx, &rows, `SELECT t.name, COALESCE(l.sha256, '') AS logo_sha
+FROM team t LEFT JOIN team_logo l ON l.team_id = t.id
+WHERE t.slug = ? AND t.status IN ('active', 'suspended')`, slug); err != nil {
+		return TeamCard{}, false, fmt.Errorf("platformstore: team card: %w", err)
+	}
+	if len(rows) == 0 {
+		return TeamCard{}, false, nil
+	}
+	return rows[0], true, nil
+}
+
 // TeamLogoBySlug reads the logo of the team at this address for the public logo route. ok=false
 // when the team has no logo, does not exist, or is deleted or pending — one answer for all of them.
 func (s *Store) TeamLogoBySlug(ctx context.Context, slug string) (TeamLogo, time.Time, bool, error) {

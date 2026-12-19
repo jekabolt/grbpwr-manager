@@ -67,8 +67,9 @@ func (s *Service) CompleteProviderSignInOnTeam(ctx context.Context, slug string,
 // JoinWithProvider is a provider sign-in started on a team's join link: the link is checked
 // first (a dead one makes nothing, KeyExpired), the account is found or made by the provider's
 // word under CompleteProviderSignIn's rules (termsVersion stored on a new one), then the account
-// joins by the link under JoinTeam's rules and refusals. state is already_member, joined or pending;
-// the code carries the team, so a member enters it.
+// joins by the link under JoinTeam's rules and refusals (a refusal burns the code it made: no live
+// code is left). state is already_member, joined or pending; the code carries the team, so a member
+// enters it.
 func (s *Service) JoinWithProvider(ctx context.Context, slug, link, termsVersion string, in platformstore.ProviderSignIn) (code, state, key string) {
 	if s.usable() != nil {
 		return "", "", KeyTryAgain
@@ -108,12 +109,20 @@ func (s *Service) JoinWithProvider(ctx context.Context, slug, link, termsVersion
 	if key != "" {
 		return "", "", key
 	}
+	if h := s.testHooks.joinAccountMade; h != nil {
+		h()
+	}
 	res, err := s.d.Store.JoinTeam(ctx, platformstore.JoinDecisionParams{
 		TeamID: team.ID, UserID: userID, Token: link, Pepper: s.pepper,
 		IP: ip, Now: s.now(), RequestLink: s.joinRequestLink(team.Slug),
 		Stage: s.stageLinkJoin, Enable: s.enableLinkJoin,
 	})
 	if err != nil {
+		// The account stays (as after a Google sign-in on the site), its code does not: the join
+		// was refused, so nothing signs in on its strength.
+		if berr := s.d.Store.BurnSignInCode(ctx, HashToken(code), s.now()); berr != nil {
+			s.log(ctx, "join with a provider: burn the sign-in code", berr)
+		}
 		return "", "", s.joinKey(ctx, err)
 	}
 	if res.EnablePending {

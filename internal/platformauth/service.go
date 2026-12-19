@@ -115,6 +115,10 @@ type Service struct {
 	guard *signupGuard
 	// logoSlots bounds the logos decoded at once (memory: a 4096-px image is tens of MB decoded).
 	logoSlots chan struct{}
+	// testHooks: synchronization points the package's tests set; nil in production.
+	testHooks struct {
+		joinAccountMade func() // JoinWithProvider, after the account and its code, before the join
+	}
 }
 
 // Error answers. Built per call: the gate counts package-level values.

@@ -2,6 +2,7 @@ package platformauth
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/platformauth/oauthflow"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
 	"github.com/jekabolt/grbpwr-manager/proto/gen/auth"
@@ -64,6 +66,23 @@ func (j *joinTeam) addMember(email string) {
 SELECT ?, id, 'member', 'active' FROM platform_user WHERE email = ?`, j.teamID, email); err != nil {
 		j.t.Fatal(err)
 	}
+	var handle string
+	if err := j.st.DB().Get(&handle, `SELECT handle FROM platform_user WHERE email = ?`, email); err != nil {
+		j.t.Fatal(err)
+	}
+	j.setAccount(handle, true, false) // the team's base has the account, enabled
+}
+
+// setAccount puts the account into the team's base (or takes it out), enabled or disabled there.
+func (j *joinTeam) setAccount(handle string, there, disabled bool) {
+	j.teams.mu.Lock()
+	defer j.teams.mu.Unlock()
+	if !there {
+		delete(j.teams.ensured, handle)
+		return
+	}
+	j.teams.ensured[handle] = []entity.AdminPermission{}
+	j.teams.disabled[handle], j.teams.pending[handle] = disabled, false
 }
 
 func (j *joinTeam) setStatus(st string) {
@@ -155,6 +174,31 @@ func TestOAuthTeamSignIn(t *testing.T) {
 	}
 	if ex := e.exchange(code); ex.GetEnterTeamSlug() != slug {
 		t.Fatalf("suspended member: enter %q", ex.GetEnterTeamSlug())
+	}
+	j.setStatus("active")
+
+	// Disabled in the team's base, or not there at all: the membership row alone does not let the
+	// person in, so the code names no team (the hand-off would turn them away).
+	for _, c := range []struct {
+		what            string
+		there, disabled bool
+	}{{"disabled in the team", true, true}, {"no account in the team", false, false}} {
+		j.setAccount("s4mem", c.there, c.disabled)
+		code, _, key = e.runTeam(form, teamOrigin, nil)
+		if key != "" {
+			t.Fatalf("%s: %q", c.what, key)
+		}
+		if ex := e.exchange(code); ex.GetEnterTeamSlug() != "" {
+			t.Fatalf("%s: enter %q", c.what, ex.GetEnterTeamSlug())
+		}
+	}
+	j.setAccount("s4mem", true, false)
+
+	// A team not ready yet (review): no address either.
+	j.setStatus("review")
+	code, _, _ = e.runTeam(form, teamOrigin, nil)
+	if ex := e.exchange(code); ex.GetEnterTeamSlug() != "" {
+		t.Fatalf("team in review: enter %q", ex.GetEnterTeamSlug())
 	}
 	j.setStatus("active")
 
@@ -315,6 +359,59 @@ WHERE r.team_id = ? AND u.email = ?`, j.teamID, email)
 	}
 }
 
+// The race the pre-check cannot see (PR #174 review): the link rotated, or the team suspended,
+// after the account and its code were made and before the join. The callback refuses, nothing
+// joins, no request is made, and the code is spent: no live code is left. The account stays, as
+// after a Google sign-in on the site.
+func TestOAuthJoinLinkRaceBurnsCode(t *testing.T) {
+	j := newJoinTeam(t, "oauth-jr")
+	e := newOAuthE2E(t, j.flow, "10.9.5.1")
+	const slug, teamOrigin = "oauth-jr", "https://oauth-jr.beta.lekalo.studio"
+	form := func(l string) url.Values {
+		return url.Values{"target": {"join_link"}, "team": {slug}, "link": {l}, "terms_accepted": {"true"}}
+	}
+	t.Cleanup(func() { j.svc.testHooks.joinAccountMade = nil })
+	link := j.joinLink()
+	for i, c := range []struct {
+		what  string
+		race  func()
+		want  string
+		after func()
+	}{
+		{"link rotated", func() { link = j.rotateLink() }, oauthflow.KeyExpired, nil},
+		{"team suspended", func() { j.setStatus("suspended") }, oauthflow.KeyTeamReadOnly, func() { j.setStatus("active") }},
+	} {
+		email := fmt.Sprintf("delivered+s4race%d@resend.dev", i)
+		e.idp.SetClaims(googleID(fmt.Sprintf("g-s4-race-%d", i), email, "resend.dev"))
+		raced := 0
+		j.svc.testHooks.joinAccountMade = func() { raced++; c.race() }
+		code, join, key := e.runTeam(form(link), teamOrigin, nil)
+		j.svc.testHooks.joinAccountMade = nil
+		if raced != 1 || key != c.want || code != "" || join != "" {
+			t.Fatalf("%s: raced %d, key %q, code given %t, join %q", c.what, raced, key, code != "", join)
+		}
+		uid := j.count(`SELECT COALESCE(MAX(id), 0) FROM platform_user WHERE email = ?`, email)
+		if uid == 0 {
+			t.Fatalf("%s: the account was not made, the race was not reached", c.what)
+		}
+		if n := j.count(`SELECT COUNT(*) FROM email_token WHERE user_id = ? AND purpose = 'signin'`, uid); n != 1 {
+			t.Fatalf("%s: %d sign-in codes, want the one made", c.what, n)
+		}
+		if n := j.count(`SELECT COUNT(*) FROM email_token WHERE user_id = ? AND purpose = 'signin' AND used_at IS NULL`, uid); n != 0 {
+			t.Fatalf("%s: a live sign-in code is left", c.what)
+		}
+		if n := j.count(`SELECT COUNT(*) FROM team_member WHERE team_id = ? AND user_id = ?`, j.teamID, uid); n != 0 {
+			t.Fatalf("%s: a membership was made", c.what)
+		}
+		if n := j.count(`SELECT COUNT(*) FROM team_join_request WHERE team_id = ? AND user_id = ?`, j.teamID, uid); n != 0 {
+			t.Fatalf("%s: a join request was made", c.what)
+		}
+		if c.after != nil {
+			c.after()
+		}
+	}
+}
+
 // The callback's join-link refusals for an account that may not join: an operator is sent to the
 // password before anything; a disabled account is refused as at a password sign-in.
 func TestOAuthJoinLinkRefusedAccounts(t *testing.T) {
@@ -378,6 +475,25 @@ func TestGetTeamCard(t *testing.T) {
 	j.setStatus("suspended")
 	if got, err := card("card-team"); err != nil || got.GetLogoUrl() == "" {
 		t.Fatalf("suspended: %+v %v", got, err)
+	}
+	// A status change the directory cache has not heard of yet (another instance made it): the card
+	// answers the team as it is now, not as the cache last saw it.
+	j.setStatus("active")
+	if _, err := j.st.Directory().BySlug(ctx, "card-team"); err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range []string{"deleted", "review", "active"} {
+		if _, err := j.st.DB().Exec(`UPDATE team SET status = ? WHERE id = ?`, st, j.teamID); err != nil {
+			t.Fatal(err)
+		}
+		_, err := card("card-team")
+		if st == "active" {
+			if err != nil {
+				t.Fatalf("active again, cache not told: %v", err)
+			}
+			continue
+		}
+		wantCode(t, err, codes.NotFound, "card of a "+st+" team the cache still holds as active")
 	}
 	for _, st := range []string{"pending", "review", "provisioning", "deleted"} {
 		j.setStatus(st)

@@ -2,10 +2,8 @@ package platformauth
 
 import (
 	"context"
-	"errors"
 	"strings"
 
-	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	"github.com/jekabolt/grbpwr-manager/proto/gen/auth"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -15,7 +13,8 @@ import (
 // like the team logo route, on the caller's per-IP limit (apisrv). A team that has a host answers
 // — active or suspended, alike: the card does not say which (a suspended team's address, logo and
 // join page already answer as a live one's do). Everything else answers the one not_found: no such
-// address, a deleted team, one still pending, awaiting review or being set up.
+// address, a retired one, a deleted team, one still pending, awaiting review or being set up. One
+// fresh query, no directory cache: a team suspended or deleted a moment ago answers as it is now.
 func (s *Service) GetTeamCard(ctx context.Context, req *auth.GetTeamCardRequest) (*auth.GetTeamCardResponse, error) {
 	if err := s.usable(); err != nil {
 		return nil, err
@@ -26,25 +25,17 @@ func (s *Service) GetTeamCard(ctx context.Context, req *auth.GetTeamCardRequest)
 	if !cardSlug(slug) {
 		return nil, errNoTeamCard()
 	}
-	team, err := s.d.Store.Directory().BySlug(ctx, slug)
-	if errors.Is(err, tenant.ErrNotFound) {
-		return nil, errNoTeamCard()
-	}
+	team, ok, err := s.d.Store.TeamCardBySlug(ctx, slug)
 	if err != nil {
 		s.log(ctx, "team card", err)
 		return nil, errInternal()
 	}
-	if team.Status != tenant.StatusActive && team.Status != tenant.StatusSuspended {
+	if !ok {
 		return nil, errNoTeamCard()
 	}
 	resp := &auth.GetTeamCardResponse{Name: team.Name}
-	logo, ok, err := s.d.Store.TeamLogoMetaBySlug(ctx, team.Slug)
-	if err != nil {
-		s.log(ctx, "team card logo", err)
-		return nil, errInternal()
-	}
-	if ok {
-		resp.LogoUrl = s.LogoURL(team.Slug, logo.SHA256)
+	if team.LogoSHA != "" {
+		resp.LogoUrl = s.LogoURL(slug, team.LogoSHA)
 	}
 	return resp, nil
 }

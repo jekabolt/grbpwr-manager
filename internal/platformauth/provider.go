@@ -8,6 +8,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/auth/jwt"
 	"github.com/jekabolt/grbpwr-manager/internal/middleware"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	"github.com/jekabolt/grbpwr-manager/proto/gen/auth"
 )
 
@@ -179,15 +180,45 @@ func (s *Service) ExchangeSignInCode(ctx context.Context, req *auth.ExchangeSign
 	}
 	resp := &auth.ExchangeSignInCodeResponse{Token: tok, Teams: s.teamRefs(teams), Email: res.User.Email.String}
 	if res.EnterTeamID > 0 {
-		for _, t := range teams {
-			if t.TeamID == res.EnterTeamID {
-				resp.EnterTeamSlug = t.Slug
-				break
-			}
-		}
+		resp.EnterTeamSlug = s.enterableSlug(ctx, res.User, res.EnterTeamID)
 	}
 	s.audit(ctx, res.User.ID, 0, "signin", map[string]string{"target": "root", "by": "provider"})
 	return resp, nil
+}
+
+// enterableSlug is the team's address when the person can enter it now, "" otherwise: the same
+// conditions as a hand-off that ends in a team session (IssueHandoff, ExchangeHandoff) — an active
+// membership of a team that is active or suspended (read-only), and an account in the team's base
+// that is there and not disabled (a staged join counts: its exchange enables it). Read only, fresh:
+// the membership query reads the team's status itself. A miss or an error lands the person on the
+// site's team list instead, never in a team that would turn them away.
+func (s *Service) enterableSlug(ctx context.Context, u platformstore.User, teamID int64) string {
+	m, ok, err := s.d.Store.Membership(ctx, u.ID, teamID)
+	if err != nil {
+		s.log(ctx, "membership", err)
+		return ""
+	}
+	if !ok || (m.Status != string(tenant.StatusActive) && m.Status != string(tenant.StatusSuspended)) {
+		return ""
+	}
+	dir := s.d.Store.Directory()
+	dir.Invalidate(teamID)
+	team, err := dir.ByID(ctx, teamID)
+	if err != nil || team.DBName == "" || s.d.Hooks.TeamAccount == nil {
+		return ""
+	}
+	if s.schemaBehind(team) {
+		return m.Slug // the hand-off answers «updating», as it does from the site's list
+	}
+	acc, found, err := s.d.Hooks.TeamAccount(ctx, team, u.Handle)
+	if err != nil {
+		s.log(ctx, "team account", err)
+		return ""
+	}
+	if !found || (acc.Disabled && (!acc.JoinPending || s.d.Hooks.EnableMember == nil)) {
+		return ""
+	}
+	return m.Slug
 }
 
 // revoked hands sessions a transaction revoked to the edge (Hooks.SessionsRevoked), best effort:
