@@ -248,7 +248,9 @@ func (h *aiHarness) expectConfigRead(faults map[string]string) {
 	})).Return(faults, nil)
 }
 
-func aiCtx() context.Context { return authsrv.PutAdminUsername(context.Background(), aiTestUser) }
+func aiCtx() context.Context {
+	return authsrv.WithProviderAdminForTest(authsrv.PutAdminUsername(context.Background(), aiTestUser), aiTestUser)
+}
 
 func aiProvider(t *testing.T, cfg *pb_admin.GetAiProvidersConfigResponse, key string) *pb_admin.AiProviderInfo {
 	t.Helper()

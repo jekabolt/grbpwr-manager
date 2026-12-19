@@ -91,10 +91,14 @@ func (s *Server) aiPanelReady() error {
 
 // GetAiProvidersConfig returns the whole panel in one read.
 func (s *Server) GetAiProvidersConfig(ctx context.Context, _ *pb_admin.GetAiProvidersConfigRequest) (*pb_admin.GetAiProvidersConfigResponse, error) {
+	op, err := authsrv.ProviderAdminFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.aiPanelReady(); err != nil {
 		return nil, err
 	}
-	return s.aiProvidersConfig(ctx)
+	return s.aiProvidersConfig(ctx, op)
 }
 
 // aiProvidersConfig is THE config builder: GetAiProvidersConfig and every write answer with it.
@@ -112,8 +116,8 @@ func (s *Server) GetAiProvidersConfig(ctx context.Context, _ *pb_admin.GetAiProv
 // its own read of the same database fails — or a second write landing inside this one read; either
 // way the answer is the admin's «reload», and after a write the reloaded page shows the save. A
 // failed badge read degrades to no badge.
-func (s *Server) aiProvidersConfig(ctx context.Context) (*pb_admin.GetAiProvidersConfigResponse, error) {
-	cfg, err := s.aiReadConfig(ctx)
+func (s *Server) aiProvidersConfig(ctx context.Context, op authsrv.ProviderAdmin) (*pb_admin.GetAiProvidersConfigResponse, error) {
+	cfg, err := s.aiReadConfig(ctx, op)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +127,7 @@ func (s *Server) aiProvidersConfig(ctx context.Context) (*pb_admin.GetAiProvider
 			slog.Default().WarnContext(ctx, "ai registry: reload for the panel failed; key state may lag until the next poll",
 				slog.String("err", err.Error()))
 		}
-		if cfg, err = s.aiReadConfig(ctx); err != nil {
+		if cfg, err = s.aiReadConfig(ctx, op); err != nil {
 			return nil, err
 		}
 		states, regVersion = s.aiReg.ProvidersAt()
@@ -133,7 +137,7 @@ func (s *Server) aiProvidersConfig(ctx context.Context) (*pb_admin.GetAiProvider
 			return nil, status.Error(codes.Unavailable, "the AI configuration changed while it was being read; reload")
 		}
 	}
-	faults, err := s.repo.AI().RecentFaults(ctx, time.Now().Add(-aiFaultWindow))
+	faults, err := s.aiPanel().RecentFaults(ctx, op, time.Now().Add(-aiFaultWindow))
 	if err != nil {
 		slog.Default().WarnContext(ctx, "can't read the ai provider fault badges; the panel shows none",
 			slog.String("err", err.Error()))
@@ -147,8 +151,8 @@ func (s *Server) aiProvidersConfig(ctx context.Context) (*pb_admin.GetAiProvider
 }
 
 // aiReadConfig is the store's configuration, or the panel's read error.
-func (s *Server) aiReadConfig(ctx context.Context) (*entity.AIConfig, error) {
-	cfg, err := s.repo.AI().GetConfig(ctx)
+func (s *Server) aiReadConfig(ctx context.Context, op authsrv.ProviderAdmin) (*entity.AIConfig, error) {
+	cfg, err := s.aiPanel().ReadConfig(ctx, op)
 	if err == nil && cfg == nil {
 		err = errors.New("the store returned no configuration")
 	}
@@ -350,6 +354,10 @@ func aiModels(provider string, custom []entity.AIModel) []dto.AIModelView {
 
 // UpdateAiProvider switches one provider on or off.
 func (s *Server) UpdateAiProvider(ctx context.Context, req *pb_admin.UpdateAiProviderRequest) (*pb_admin.UpdateAiProviderResponse, error) {
+	op, err := authsrv.ProviderAdminFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.aiPanelReady(); err != nil {
 		return nil, err
 	}
@@ -358,13 +366,13 @@ func (s *Server) UpdateAiProvider(ctx context.Context, req *pb_admin.UpdateAiPro
 		return nil, aiUnknownProvider()
 	}
 	enabled := req.GetEnabled()
-	by := authsrv.GetAdminUsername(ctx)
-	if err := s.repo.AI().UpdateProvider(ctx, key, entity.AIProviderPatch{Enabled: &enabled}, req.GetExpectedVersion(), by); err != nil {
+	by := op.Handle()
+	if err := s.aiPanel().SwitchProvider(ctx, op, key, entity.AIProviderPatch{Enabled: &enabled}, req.GetExpectedVersion()); err != nil {
 		return nil, aiWriteError(ctx, "switch an ai provider", err)
 	}
 	slog.Default().InfoContext(ctx, "ai provider switched",
 		slog.String("provider", key), slog.Bool("enabled", enabled), slog.String("by", by))
-	cfg, err := s.aiAfterWrite(ctx)
+	cfg, err := s.aiAfterWrite(ctx, op)
 	if err != nil {
 		return nil, err
 	}
@@ -375,6 +383,10 @@ func (s *Server) UpdateAiProvider(ctx context.Context, req *pb_admin.UpdateAiPro
 // provider's free endpoint. See the file header: the value never leaves this function except sealed
 // into the store and into the probe's request to the provider's own constant host.
 func (s *Server) SetAiProviderKey(ctx context.Context, req *pb_admin.SetAiProviderKeyRequest) (*pb_admin.SetAiProviderKeyResponse, error) {
+	op, err := authsrv.ProviderAdminFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.aiPanelReady(); err != nil {
 		return nil, err
 	}
@@ -394,17 +406,17 @@ func (s *Server) SetAiProviderKey(ctx context.Context, req *pb_admin.SetAiProvid
 		return nil, apierr.Invalid(entity.NewFieldViolation("kind", "unknown_ai_key_kind", "", "name api or admin"))
 	}
 	value := strings.TrimSpace(req.GetValue())
-	by := authsrv.GetAdminUsername(ctx)
+	by := op.Handle()
 
 	// "" clears the slot: nothing is sealed (no master key needed) and nothing is probed.
 	if value == "" {
-		if err := s.repo.AI().SetProviderKey(ctx, key, kind, nil, "", by); err != nil {
+		if err := s.aiPanel().WriteKey(ctx, op, key, kind, nil, ""); err != nil {
 			return nil, aiWriteError(ctx, "clear an ai provider key", err)
 		}
 		slog.Default().InfoContext(ctx, "ai provider key cleared",
 			slog.String("provider", key), slog.String("kind", string(kind)), slog.String("by", by))
 		s.aiKeyWritten(ctx, key, kind)
-		cfg, err := s.aiProvidersConfig(ctx)
+		cfg, err := s.aiProvidersConfig(ctx, op)
 		if err != nil {
 			return nil, err
 		}
@@ -434,7 +446,7 @@ func (s *Server) SetAiProviderKey(ctx context.Context, req *pb_admin.SetAiProvid
 			slog.String("provider", key), slog.String("kind", string(kind)), slog.String("err", err.Error()))
 		return nil, status.Error(codes.Internal, "can't seal the key; try again")
 	}
-	if err := s.repo.AI().SetProviderKey(ctx, key, kind, enc, last4, by); err != nil {
+	if err := s.aiPanel().WriteKey(ctx, op, key, kind, enc, last4); err != nil {
 		return nil, aiWriteError(ctx, "store an ai provider key", err)
 	}
 	s.aiKeyWritten(ctx, key, kind)
@@ -456,7 +468,7 @@ func (s *Server) SetAiProviderKey(ctx context.Context, req *pb_admin.SetAiProvid
 		}()
 	}
 
-	cfg, err := s.aiProvidersConfig(ctx)
+	cfg, err := s.aiProvidersConfig(ctx, op)
 	if err != nil {
 		return nil, err
 	}
@@ -479,6 +491,10 @@ func (s *Server) aiKeyWritten(ctx context.Context, provider string, kind entity.
 
 // SetAiDefaults sets the default chat and/or image provider; "" leaves that one as it is.
 func (s *Server) SetAiDefaults(ctx context.Context, req *pb_admin.SetAiDefaultsRequest) (*pb_admin.SetAiDefaultsResponse, error) {
+	op, err := authsrv.ProviderAdminFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.aiPanelReady(); err != nil {
 		return nil, err
 	}
@@ -502,8 +518,8 @@ func (s *Server) SetAiDefaults(ctx context.Context, req *pb_admin.SetAiDefaultsR
 	// apply_to_routes: the routes of the named capability follow in the same checked transaction (the
 	// store's followDefault); the panel asks before sending it.
 	patch.ApplyToRoutes = req.GetApplyToRoutes()
-	by := authsrv.GetAdminUsername(ctx)
-	if err := s.repo.AI().SetDefaults(ctx, patch, req.GetExpectedVersion(), by); err != nil {
+	by := op.Handle()
+	if err := s.aiPanel().SetDefaults(ctx, op, patch, req.GetExpectedVersion()); err != nil {
 		return nil, aiWriteError(ctx, "set the ai default providers", err)
 	}
 	slog.Default().InfoContext(ctx, "ai default providers set",
@@ -511,7 +527,7 @@ func (s *Server) SetAiDefaults(ctx context.Context, req *pb_admin.SetAiDefaultsR
 		slog.String("image", derefOr(patch.ImageProviderKey, "(unchanged)")),
 		slog.Bool("apply_to_routes", patch.ApplyToRoutes),
 		slog.String("by", by))
-	cfg, err := s.aiAfterWrite(ctx)
+	cfg, err := s.aiAfterWrite(ctx, op)
 	if err != nil {
 		return nil, err
 	}
@@ -524,6 +540,10 @@ func (s *Server) SetAiDefaults(ctx context.Context, req *pb_admin.SetAiDefaultsR
 // at all, a stale page records nothing, and a "" provider's slug is filed under the default that
 // transaction read — the one the route follows.
 func (s *Server) SetAiRoute(ctx context.Context, req *pb_admin.SetAiRouteRequest) (*pb_admin.SetAiRouteResponse, error) {
+	op, err := authsrv.ProviderAdminFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.aiPanelReady(); err != nil {
 		return nil, err
 	}
@@ -546,7 +566,7 @@ func (s *Server) SetAiRoute(ctx context.Context, req *pb_admin.SetAiRouteRequest
 		if err != nil {
 			return nil, err
 		}
-		same, err := s.aiSameCandidate(ctx, purpose, primary, fallback, req.GetExpectedVersion())
+		same, err := s.aiSameCandidate(ctx, op, purpose, primary, fallback, req.GetExpectedVersion())
 		if err != nil {
 			return nil, err
 		}
@@ -557,13 +577,13 @@ func (s *Server) SetAiRoute(ctx context.Context, req *pb_admin.SetAiRouteRequest
 		fallback.Position = 2
 		cands = append(cands, fallback)
 	}
-	by := authsrv.GetAdminUsername(ctx)
-	if err := s.repo.AI().SetRoute(ctx, purpose.Key, cands, req.GetExpectedVersion(), by); err != nil {
+	by := op.Handle()
+	if err := s.aiPanel().SetRoute(ctx, op, purpose.Key, cands, req.GetExpectedVersion()); err != nil {
 		return nil, aiWriteError(ctx, "set an ai route", err)
 	}
 	slog.Default().InfoContext(ctx, "ai route set",
 		slog.String("purpose", purpose.Key), slog.Any("candidates", cands), slog.String("by", by))
-	cfg, err := s.aiAfterWrite(ctx)
+	cfg, err := s.aiAfterWrite(ctx, op)
 	if err != nil {
 		return nil, err
 	}
@@ -601,7 +621,7 @@ func aiRouteCandidate(field string, c *pb_admin.AiRouteCandidate, capability str
 // counts only when that read is the version the page saved against: the route write is a
 // compare-and-swap on expectedVersion, so at any other version the write is refused as stale anyway,
 // and a default read from another version is not the one the route would follow.
-func (s *Server) aiSameCandidate(ctx context.Context, purpose aiprov.Purpose, primary, fallback entity.AIRouteCandidate, expectedVersion uint64) (bool, error) {
+func (s *Server) aiSameCandidate(ctx context.Context, op authsrv.ProviderAdmin, purpose aiprov.Purpose, primary, fallback entity.AIRouteCandidate, expectedVersion uint64) (bool, error) {
 	pp, fp := primary.ProviderKey, fallback.ProviderKey
 	if pp == fp && primary.Model == fallback.Model {
 		return true, nil // literally the same row, the default twice included
@@ -611,7 +631,7 @@ func (s *Server) aiSameCandidate(ctx context.Context, purpose aiprov.Purpose, pr
 		return false, nil // two named providers, or two named slugs, that differ: no default can join them
 	}
 	if pp == "" || fp == "" {
-		cfg, err := s.aiReadConfig(ctx)
+		cfg, err := s.aiReadConfig(ctx, op)
 		if err != nil {
 			return false, err
 		}
@@ -644,12 +664,12 @@ func (s *Server) aiEffectiveSlug(purpose, providerKey, model string) string {
 // ───────────────────────── helpers ─────────────────────────
 
 // aiAfterWrite reloads the registry after a config write and answers with the config.
-func (s *Server) aiAfterWrite(ctx context.Context) (*pb_admin.GetAiProvidersConfigResponse, error) {
+func (s *Server) aiAfterWrite(ctx context.Context, op authsrv.ProviderAdmin) (*pb_admin.GetAiProvidersConfigResponse, error) {
 	if err := s.aiReg.Reload(ctx); err != nil {
 		slog.Default().WarnContext(ctx, "ai registry: reload after a write failed; the poller will pick it up",
 			slog.String("err", err.Error()))
 	}
-	return s.aiProvidersConfig(ctx)
+	return s.aiProvidersConfig(ctx, op)
 }
 
 // aiCheckProvider refuses a provider that is unknown or does not serve the capability — before any
