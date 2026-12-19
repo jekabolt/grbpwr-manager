@@ -207,14 +207,15 @@ func TestConsolePanelOverHTTPModeOff(t *testing.T) {
 // list that would have to be edited by the same hand.
 const aiPanelPrefix = "/api/admin/ai/"
 
-// aiTools are the designers' AI tools that share the prefix: a team calls them, they are not the
-// panel. A new method under the prefix is one or the other, and whoever adds it says which.
-var aiTools = map[consoleRoute]bool{
-	{http.MethodPost, "/api/admin/ai/voice"}:            true,
-	{http.MethodPost, "/api/admin/ai/enhance-text"}:     true,
-	{http.MethodPost, "/api/admin/ai/translate"}:        true,
-	{http.MethodPost, "/api/admin/ai/suggest-prompts"}:  true,
-	{http.MethodPost, "/api/admin/ai/suggest-callouts"}: true,
+// aiTools are the designers' AI tools that share the prefix, each by its path and its exact gRPC
+// method: a team calls them, they are not the panel. A new method under the prefix is one or the
+// other, and whoever adds it says which; a tool renamed or moved fails here too.
+var aiTools = map[consoleRoute]string{
+	{http.MethodPost, "/api/admin/ai/voice"}:            "TranscribeVoice",
+	{http.MethodPost, "/api/admin/ai/enhance-text"}:     "EnhanceText",
+	{http.MethodPost, "/api/admin/ai/translate"}:        "TranslateFields",
+	{http.MethodPost, "/api/admin/ai/suggest-prompts"}:  "SuggestPrompts",
+	{http.MethodPost, "/api/admin/ai/suggest-callouts"}: "SuggestCallouts",
 }
 
 func httpRoutes(t *testing.T, name string, rule *annotations.HttpRule) []consoleRoute {
@@ -277,8 +278,11 @@ func TestConsoleRoutesAreTheProtoRules(t *testing.T) {
 		for _, r := range routes {
 			panel := strings.HasPrefix(r.template, aiPanelPrefix)
 			switch {
-			case panel && aiTools[r]:
+			case panel && aiTools[r] != "":
 				tools++
+				if aiTools[r] != name {
+					t.Errorf("%v is %s, aiTools names %s", r, name, aiTools[r])
+				}
 				if consoleOnly {
 					t.Errorf("%s (%v) is a designers' tool, yet ConsoleOnly", name, r)
 				}

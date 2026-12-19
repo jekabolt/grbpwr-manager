@@ -1,7 +1,6 @@
 package admin
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -68,7 +67,7 @@ func TestGetAiSpendReportRefusesABadPeriodBeforeTheStore(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := &Server{repo: mocks.NewMockRepository(t)}
-			_, err := s.GetAiSpendReport(context.Background(), &pb_admin.GetAiSpendReportRequest{FromDay: c.from, ToDay: c.to})
+			_, err := s.GetAiSpendReport(aiCtx(), &pb_admin.GetAiSpendReportRequest{FromDay: c.from, ToDay: c.to})
 			fv := fieldOf(t, err)
 			require.Equal(t, c.field, fv.Field)
 			require.Contains(t, fv.Description, c.reason)
@@ -79,7 +78,7 @@ func TestGetAiSpendReportRefusesABadPeriodBeforeTheStore(t *testing.T) {
 	// 2027-01-01), and so does a single day.
 	for _, p := range [][2]string{{"2028-01-01", "2028-12-31"}, {"2026-01-01", "2027-01-01"}, {"2026-09-27", "2026-09-27"}} {
 		s := aiSpendServer(t, p[0], p[1], &entity.AISpendReport{FromDay: p[0], ToDay: p[1]}, nil)
-		resp, err := s.GetAiSpendReport(context.Background(), &pb_admin.GetAiSpendReportRequest{FromDay: p[0], ToDay: p[1]})
+		resp, err := s.GetAiSpendReport(aiCtx(), &pb_admin.GetAiSpendReportRequest{FromDay: p[0], ToDay: p[1]})
 		require.NoError(t, err, "%v", p)
 		require.Equal(t, p[0], resp.FromDay)
 		require.Equal(t, p[1], resp.ToDay)
@@ -116,7 +115,7 @@ func TestGetAiSpendReportMapsUnknownAsAbsent(t *testing.T) {
 	}
 	s := aiSpendServer(t, "2026-09-01", "2026-09-27", rep, nil)
 
-	resp, err := s.GetAiSpendReport(context.Background(),
+	resp, err := s.GetAiSpendReport(aiCtx(),
 		&pb_admin.GetAiSpendReportRequest{FromDay: "2026-09-01", ToDay: "2026-09-27"})
 	require.NoError(t, err)
 
@@ -181,7 +180,7 @@ func TestGetAiSpendReportTotalsZeroVersusUnknown(t *testing.T) {
 			FromDay: "2026-09-01", ToDay: "2026-09-07", TotalUSD: spendUSD("0.000000"), Calls: 2, Failed: 2,
 			ByProvider: []entity.AISpendByProvider{{ProviderKey: "openrouter", OurUSD: spendUSD("0.000000"), Calls: 2, Failed: 2}},
 		}, nil)
-		resp, err := s.GetAiSpendReport(context.Background(),
+		resp, err := s.GetAiSpendReport(aiCtx(),
 			&pb_admin.GetAiSpendReportRequest{FromDay: "2026-09-01", ToDay: "2026-09-07"})
 		require.NoError(t, err)
 		require.NotNil(t, resp.TotalUsd)
@@ -192,7 +191,7 @@ func TestGetAiSpendReportTotalsZeroVersusUnknown(t *testing.T) {
 			FromDay: "2026-09-01", ToDay: "2026-09-07", Calls: 3, Unpriced: 3,
 			ByProvider: []entity.AISpendByProvider{{ProviderKey: "fal", Calls: 3, Unpriced: 3}},
 		}, nil)
-		resp, err := s.GetAiSpendReport(context.Background(),
+		resp, err := s.GetAiSpendReport(aiCtx(),
 			&pb_admin.GetAiSpendReportRequest{FromDay: "2026-09-01", ToDay: "2026-09-07"})
 		require.NoError(t, err)
 		require.Nil(t, resp.TotalUsd)
@@ -200,7 +199,7 @@ func TestGetAiSpendReportTotalsZeroVersusUnknown(t *testing.T) {
 	})
 	t.Run("an empty period: nothing known, empty lists", func(t *testing.T) {
 		s := aiSpendServer(t, "2026-09-01", "2026-09-07", &entity.AISpendReport{FromDay: "2026-09-01", ToDay: "2026-09-07"}, nil)
-		resp, err := s.GetAiSpendReport(context.Background(),
+		resp, err := s.GetAiSpendReport(aiCtx(),
 			&pb_admin.GetAiSpendReportRequest{FromDay: "2026-09-01", ToDay: "2026-09-07"})
 		require.NoError(t, err)
 		require.Nil(t, resp.TotalUsd)
@@ -215,12 +214,12 @@ func TestGetAiSpendReportTotalsZeroVersusUnknown(t *testing.T) {
 // violation turned into Internal.
 func TestGetAiSpendReportStoreErrors(t *testing.T) {
 	s := aiSpendServer(t, "2026-09-01", "2026-09-07", nil, errors.New("dial tcp 10.0.0.1:3306: i/o timeout"))
-	_, err := s.GetAiSpendReport(context.Background(), &pb_admin.GetAiSpendReportRequest{FromDay: "2026-09-01", ToDay: "2026-09-07"})
+	_, err := s.GetAiSpendReport(aiCtx(), &pb_admin.GetAiSpendReportRequest{FromDay: "2026-09-01", ToDay: "2026-09-07"})
 	require.Equal(t, codes.Internal, status.Code(err))
 	require.NotContains(t, status.Convert(err).Message(), "10.0.0.1")
 
 	s = aiSpendServer(t, "2026-09-01", "2026-09-07", nil,
 		entity.NewFieldViolation("to_day", "range_reversed", "", "the last day must not precede the first"))
-	_, err = s.GetAiSpendReport(context.Background(), &pb_admin.GetAiSpendReportRequest{FromDay: "2026-09-01", ToDay: "2026-09-07"})
+	_, err = s.GetAiSpendReport(aiCtx(), &pb_admin.GetAiSpendReportRequest{FromDay: "2026-09-01", ToDay: "2026-09-07"})
 	require.Equal(t, "to_day", fieldOf(t, err).Field)
 }

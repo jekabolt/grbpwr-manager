@@ -247,6 +247,11 @@ func (s *Server) adminChain(ctx context.Context, call adminCall) (context.Contex
 	if !claims.Legacy {
 		w.UserID = claims.UserID
 	}
+	if !teamsMode && authz.Super {
+		// One store, no teams, no console: the installation's super keeps the AI panel, as before
+		// teams. With teams on no team token gets the proof, whatever rbac says (ProviderAdmin).
+		ctx = withProviderAdmin(ctx, claims.Handle)
+	}
 	return s.populateAdmin(ctx, claims.Handle, authz, w), nil
 }
 
@@ -523,6 +528,7 @@ func (s *Server) consoleAdminChain(ctx context.Context, fullMethod string) (cont
 	slog.Default().InfoContext(ctx, "console admin call",
 		slog.Int64("tid", team.ID), slog.String("sub", caller.Handle), slog.String("method", fullMethod))
 	w := Workspace{Team: team, Role: roleOwner, Operator: true, UserID: caller.UserID}
+	ctx = withProviderAdmin(ctx, caller.Handle) // every check above passed: the panel's proof
 	return s.populateAdmin(ctx, caller.Handle, AdminAuthz{Super: true}, w), nil
 }
 
