@@ -421,7 +421,7 @@ func (s *Server) Create(ctx context.Context, req *auth.CreateRequest) (*auth.Cre
 	// Teams mode: the control-plane account first (refused when the handle is someone else's).
 	var gen int64
 	if s.creds != nil {
-		if gen, err = s.LinkTeamOneAccount(ctx, username, pwHash, true); err != nil {
+		if gen, err = s.linkTeamOneAccount(ctx, username, pwHash, true, viaBootstrap); err != nil {
 			return nil, err
 		}
 	}

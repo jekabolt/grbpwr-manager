@@ -206,18 +206,19 @@ func TestTeamMemberPasswordFlow(t *testing.T) {
 	require.Equal(t, "FailedPrecondition other_team", msg(set(ann, "carl", "carl-other-password")))
 	exec(`UPDATE platform_user SET is_operator = 0 WHERE id = 103`)
 
-	// No email (an account whose address was given up): no reset, but a set works — the only way
-	// back in — and sends no letter.
+	// No email (an account whose address was given up): neither a reset nor a set — a set marks
+	// the account until a reset by letter or code, and with no address that mark would never lift.
 	exec(`INSERT INTO platform_user (id, email, handle, password_hash, status) VALUES (104, NULL, 'dan', 'h', 'active')`)
 	exec(`INSERT INTO team_member (team_id, user_id, role, status) VALUES (2, 104, 'member', 'active')`)
-	require.Equal(t, [2]bool{false, true}, flags(ann)["dan"])
+	require.Equal(t, [2]bool{false, false}, flags(ann)["dan"])
 	require.Equal(t, "FailedPrecondition no_email", msg(reset(ann, "dan")))
 	letters := count(`SELECT COUNT(*) FROM platform_email`)
-	require.Equal(t, "OK", msg(set(ann, "dan", "dan-new-password")))
-	require.NoError(t, ph.Validate("dan-new-password", hashOf(104)))
+	require.Equal(t, "FailedPrecondition no_email", msg(set(ann, "dan", "dan-new-password")))
+	require.Equal(t, "h", hashOf(104))
 	require.Equal(t, letters, count(`SELECT COUNT(*) FROM platform_email`))
-	require.Equal(t, 1, count(`SELECT COUNT(*) FROM platform_audit WHERE action = 'member_password_set'
- AND JSON_UNQUOTE(JSON_EXTRACT(detail, '$.handle')) = 'dan' AND JSON_UNQUOTE(JSON_EXTRACT(detail, '$.letter')) = 'false'`))
+	require.Zero(t, count(`SELECT COUNT(*) FROM platform_user WHERE id = 104 AND password_set_team IS NOT NULL`))
+	require.Zero(t, count(`SELECT COUNT(*) FROM platform_audit WHERE action = 'member_password_set'
+ AND JSON_UNQUOTE(JSON_EXTRACT(detail, '$.handle')) = 'dan'`))
 
 	// Reset: the «forgot password» letter (link and code), nothing else changes; three an hour to
 	// one address.

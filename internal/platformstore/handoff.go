@@ -57,8 +57,14 @@ func createSessionTx(ctx context.Context, e sqlx.ExecerContext, sid string, user
 		parent = parentSID
 	}
 	ua, ip := sessionClientArgs(ctx)
+	// A console session needs an operator whose password no team owner set (the mark: an owner who
+	// knows the password must never reach the console), whatever path opens it.
+	console := ""
+	if aud == SessionConsole {
+		console = ` AND is_operator = 1 AND password_set_team IS NULL`
+	}
 	r, err := e.ExecContext(ctx, `INSERT INTO user_session (sid, user_id, team_id, aud, created_at, last_seen_at, parent_sid, user_agent, ip)
-SELECT ?, id, ?, ?, ?, ?, ?, ?, ? FROM platform_user WHERE id = ? AND credential_gen = ?`,
+SELECT ?, id, ?, ?, ?, ?, ?, ?, ? FROM platform_user WHERE id = ? AND credential_gen = ?`+console,
 		sid, team, aud, now, now, parent, ua, ip, userID, credGen)
 	if err != nil {
 		return fmt.Errorf("platformstore: create session: %w", err)

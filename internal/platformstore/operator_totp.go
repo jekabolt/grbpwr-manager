@@ -114,7 +114,7 @@ func (s *Store) StartOperatorSecondStep(ctx context.Context, p StartSecondStep, 
 		if err != nil {
 			return err
 		}
-		if u.Status != UserActive || !u.IsOperator || u.CredGen != p.CredGen {
+		if u.Status != UserActive || !u.IsOperator || u.PasswordSetTeam.Valid || u.CredGen != p.CredGen {
 			return ErrTokenInvalid
 		}
 		has := 0
@@ -240,7 +240,7 @@ func (s *Store) JudgeSecondStep(ctx context.Context, ticketHash, wantKind string
 		if err != nil {
 			return err
 		}
-		if u.Status != UserActive || !u.IsOperator || u.CredGen != t.CredGen {
+		if u.Status != UserActive || !u.IsOperator || u.PasswordSetTeam.Valid || u.CredGen != t.CredGen {
 			return ErrTokenInvalid
 		}
 		st := SecondStepState{Ticket: t, User: u, Now: now}

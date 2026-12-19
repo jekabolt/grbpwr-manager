@@ -96,9 +96,13 @@ func TestTeamSessionRevokeAndPassword(t *testing.T) {
 	if cred, linked, err := st.TeamOneCredentials(ctx, "boss"); err != nil || !linked || cred.Hash != "h-boss-2" || cred.Gen != 1 || cred.Disabled {
 		t.Fatalf("TeamOneCredentials = %+v %v %v", cred, linked, err)
 	}
-	// An admin reset (verify nil) bumps the generation again.
-	if c, err := st.SetPasswordAndRevokeSessions(ctx, "boss", "h-boss-r", nil, now); err != nil || c.Gen != 2 || len(c.SIDs) != 1 {
+	// An admin reset (no current password) bumps the generation again, through the guarded set.
+	if c, err := st.ResetTeamOneByAdmin(ctx, "boss", "h-boss-r", platformstore.TeamOneSet{Via: "accounts"}, now); err != nil || c.Gen != 2 || len(c.SIDs) != 1 {
 		t.Fatalf("admin reset: %+v %v", c, err)
+	}
+	// A change without the current password is never the old write's.
+	if _, err := st.SetPasswordAndRevokeSessions(ctx, "boss", "h-boss-x", nil, now); err == nil {
+		t.Fatal("a change without verify went through")
 	}
 
 	if _, err := st.SetPasswordAndRevokeSessions(ctx, "nobody", "h", sameHash("h"), now); !errors.Is(err, platformstore.ErrUserNotFound) {
@@ -138,7 +142,7 @@ VALUES ('x@example.test', 'x', 'h-stranger', 'active', UTC_TIMESTAMP(3))`); err 
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 
-	if _, err := st.SetPasswordAndRevokeSessions(ctx, "x", "h-evil", nil, now); !errors.Is(err, platformstore.ErrUserNotFound) {
+	if _, err := st.ResetTeamOneByAdmin(ctx, "x", "h-evil", platformstore.TeamOneSet{}, now); !errors.Is(err, platformstore.ErrUserNotFound) {
 		t.Fatalf("reset by bare handle: %v", err)
 	}
 	if err := st.SetPasswordHashByHandle(ctx, "x", "h-evil"); !errors.Is(err, platformstore.ErrUserNotFound) {
@@ -150,7 +154,7 @@ VALUES ('x@example.test', 'x', 'h-stranger', 'active', UTC_TIMESTAMP(3))`); err 
 	if _, linked, err := st.TeamOneCredentials(ctx, "x"); err != nil || linked {
 		t.Fatalf("TeamOneCredentials(stranger) linked=%v, %v", linked, err)
 	}
-	if _, err := st.LinkTeamOneAdmin(ctx, "x", "h-admin-x", true, now); !errors.Is(err, platformstore.ErrHandleTaken) {
+	if _, err := st.LinkTeamOneAdmin(ctx, "x", "h-admin-x", true, platformstore.TeamOneSet{}, now); !errors.Is(err, platformstore.ErrHandleTaken) {
 		t.Fatalf("link onto a stranger: %v", err)
 	}
 	var got struct {
@@ -170,10 +174,10 @@ FROM platform_user u WHERE u.id = ?`, x); err != nil {
 	}
 
 	// A free handle: a new platform user, a team #1 member (owner for a super).
-	if c, err := st.LinkTeamOneAdmin(ctx, "newbie", "h-new", false, now); err != nil || c.Gen != 0 {
+	if c, err := st.LinkTeamOneAdmin(ctx, "newbie", "h-new", false, platformstore.TeamOneSet{}, now); err != nil || c.Gen != 0 {
 		t.Fatalf("link a new admin: %+v %v", c, err)
 	}
-	if c, err := st.LinkTeamOneAdmin(ctx, "chief", "h-chief", true, now); err != nil || c.Gen != 0 {
+	if c, err := st.LinkTeamOneAdmin(ctx, "chief", "h-chief", true, platformstore.TeamOneSet{}, now); err != nil || c.Gen != 0 {
 		t.Fatalf("link a new super: %+v %v", c, err)
 	}
 	for handle, role := range map[string]string{"newbie": "member", "chief": "owner"} {
@@ -189,7 +193,7 @@ WHERE u.handle = ? AND m.team_id = 1`, handle); err != nil || r != role {
 	}
 	// Already linked: the password is set through the credential change (generation bumped);
 	// a disabled account stays disabled.
-	if c, err := st.LinkTeamOneAdmin(ctx, "gone", "h-gone-2", false, now); err != nil || c.Gen != 1 {
+	if c, err := st.LinkTeamOneAdmin(ctx, "gone", "h-gone-2", false, platformstore.TeamOneSet{}, now); err != nil || c.Gen != 1 {
 		t.Fatalf("link an existing team #1 user: %+v %v", c, err)
 	}
 	if cred, linked, err := st.TeamOneCredentials(ctx, "gone"); err != nil || !linked || cred.Hash != "h-gone-2" || !cred.Disabled {

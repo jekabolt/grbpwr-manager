@@ -675,7 +675,13 @@ func (s *Service) SignIn(ctx context.Context, req *auth.SignInRequest) (*auth.Si
 		s.audit(ctx, u.ID, team.ID, "signin", map[string]string{"target": "team"})
 		return &auth.SignInResponse{Token: tok}, nil
 	case auth.SignInTarget_SIGN_IN_TARGET_CONSOLE:
-		if !u.IsOperator || !s.isListedOperator(u) {
+		// A listed operator whose password a team owner set is held back from operator
+		// (SyncOperators) and refused here until a reset by letter or code: that owner knows the
+		// password. The store refuses a console session to such an account on every path too.
+		if u.PasswordSetTeam.Valid && s.isListedOperator(u) {
+			return nil, errResetPasswordFirst()
+		}
+		if !u.IsOperator || !s.isListedOperator(u) || u.PasswordSetTeam.Valid {
 			return nil, errAuth()
 		}
 		if s.d.Config.SecondStepOn() {
@@ -695,12 +701,17 @@ func (s *Service) SignIn(ctx context.Context, req *auth.SignInRequest) (*auth.Si
 }
 
 func (s *Service) isListedOperator(u platformstore.User) bool {
-	if !u.Email.Valid {
+	return u.Email.Valid && s.isListedEmail(u.Email.String)
+}
+
+// isListedEmail: the address is on PLATFORM_OPERATOR_EMAILS.
+func (s *Service) isListedEmail(email string) bool {
+	if email == "" {
 		return false
 	}
 	ops, _ := ParseOperatorEmails(s.d.Config.OperatorEmails)
 	for _, e := range ops {
-		if e == u.Email.String {
+		if e == email {
 			return true
 		}
 	}
@@ -1155,6 +1166,16 @@ func (s *Service) ResetPassword(ctx context.Context, req *auth.ResetPasswordRequ
 			s.log(ctx, "team #1 password", err)
 		}
 	}
+	// The reset proved the inbox and cleared a team owner's mark: a listed operator SyncOperators
+	// held back is one again now, not at the next boot. A failure waits for that boot.
+	if res.Unmarked && s.isListedEmail(res.Email) {
+		if ok, err := s.d.Store.PromoteListedOperator(ctx, res.UserID, res.Email); err != nil {
+			s.log(ctx, "promote operator after reset", err)
+		} else if ok {
+			slog.Default().InfoContext(ctx, "platformauth: listed operator promoted after a reset cleared a team-set password",
+				slog.String("handle", res.Handle))
+		}
+	}
 	s.audit(ctx, res.UserID, 0, "reset", map[string]string{"sessions_revoked": fmt.Sprint(res.Revoked)})
 	return &auth.ResetPasswordResponse{}, nil
 }
@@ -1369,10 +1390,15 @@ func (s *Service) SyncOperators(ctx context.Context) error {
 	for range invalid {
 		slog.Default().WarnContext(ctx, "platformauth: PLATFORM_OPERATOR_EMAILS has an entry that is not an email; skipped")
 	}
-	created, err := s.d.Store.SyncOperators(ctx, emails, s.now(), UnusableHash(s.d.Hasher), HandleBase)
+	res, err := s.d.Store.SyncOperators(ctx, emails, s.now(), UnusableHash(s.d.Hasher), HandleBase)
 	if err != nil {
 		return err
 	}
-	slog.Default().InfoContext(ctx, "platformauth: operators synced", slog.Int("listed", len(emails)), slog.Int("created", created))
+	for _, h := range res.Held {
+		slog.Default().WarnContext(ctx, "platformauth: listed operator held back: a team owner set this password; a reset by letter or code makes it an operator",
+			slog.String("handle", h))
+	}
+	slog.Default().InfoContext(ctx, "platformauth: operators synced", slog.Int("listed", len(emails)),
+		slog.Int("created", res.Created), slog.Int("held", len(res.Held)))
 	return nil
 }

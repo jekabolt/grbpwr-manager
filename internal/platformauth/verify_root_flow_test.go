@@ -428,7 +428,7 @@ func TestVerifyLetterDiesWithPasswordChange(t *testing.T) {
 		}
 	}
 
-	// The team #1 password write (SetPasswordAndRevokeSessions, an admin reset: no current password).
+	// The team #1 password write (SetPasswordAndRevokeSessions, a change judged by the master password).
 	bcode, blink, bobID := held(bob, "e1-rbob", "e1-rbob2")
 	var bobHandle string
 	if err := e.st.DB().Get(&bobHandle, `SELECT handle FROM platform_user WHERE id = ?`, bobID); err != nil {
@@ -447,7 +447,7 @@ ON DUPLICATE KEY UPDATE user_id = user_id`, bobID, e.clock); err != nil {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c, err := e.st.SetPasswordAndRevokeSessions(context.Background(), bobHandle, hash, nil, e.clock); err != nil || c.Gen != 1 || len(c.SIDs) != 1 {
+	if c, err := e.st.SetPasswordAndRevokeSessions(context.Background(), bobHandle, hash, func(string) error { return nil }, e.clock); err != nil || c.Gen != 1 || len(c.SIDs) != 1 {
 		t.Fatalf("team #1 password write = %+v, %v", c, err)
 	}
 	refusedAfterChange(bob, bcode, blink, bobID)
