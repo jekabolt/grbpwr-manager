@@ -27,14 +27,15 @@ var (
 )
 
 // CreateLinkTicket stores a Google-connect ticket (hex sha256 of the secret the page holds) for an
-// active account without a Google identity, bound to the team host it returns to ("" = the root
-// host), live for LinkTicketTTL. ErrAlreadyLinked when the account has Google; ErrUserNotFound when
-// it is missing, not active or an operator's. Tickets dead for an hour are cleared first.
-func (s *Store) CreateLinkTicket(ctx context.Context, ticketHash string, userID int64, returnSlug string, now time.Time) error {
+// active account without a Google identity, started by its session sid (the connect completes only
+// while that session is live: CompleteGoogleLink) and bound to the team host it returns to ("" = the
+// root host), live for LinkTicketTTL. ErrAlreadyLinked when the account has Google; ErrUserNotFound
+// when it is missing, not active or an operator's. Tickets dead for an hour are cleared first.
+func (s *Store) CreateLinkTicket(ctx context.Context, ticketHash string, userID int64, sid, returnSlug string, now time.Time) error {
 	now = now.UTC()
 	switch {
-	case len(ticketHash) != 64 || userID <= 0:
-		return errors.New("platformstore: a link ticket needs a hash and an account")
+	case len(ticketHash) != 64 || userID <= 0 || sid == "" || len(sid) > 32:
+		return errors.New("platformstore: a link ticket needs a hash, an account and its session")
 	case len(returnSlug) > 63:
 		return errors.New("platformstore: return slug too long")
 	}
@@ -60,62 +61,78 @@ func (s *Store) CreateLinkTicket(ctx context.Context, ticketHash string, userID 
 	if returnSlug != "" {
 		slug = returnSlug
 	}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO oauth_link_ticket (ticket_hash, user_id, return_slug, expires_at, created_at)
-VALUES (?, ?, ?, ?, ?)`, ticketHash, userID, slug, now.Add(LinkTicketTTL), now); err != nil {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO oauth_link_ticket (ticket_hash, user_id, sid, return_slug, expires_at, created_at)
+VALUES (?, ?, ?, ?, ?, ?)`, ticketHash, userID, sid, slug, now.Add(LinkTicketTTL), now); err != nil {
 		return fmt.Errorf("platformstore: insert link ticket: %w", err)
 	}
 	return nil
 }
 
-// ConsumeLinkTicket spends a live ticket in one statement and returns whom it connects and where it
-// returns. Unknown, spent and expired are one answer: ErrTokenInvalid.
-func (s *Store) ConsumeLinkTicket(ctx context.Context, ticketHash string, now time.Time) (userID int64, returnSlug string, err error) {
+// LinkTicket is a spent Google-connect ticket: the account it connects, the session that started it
+// ("" for a ticket from before 0024) and the team host it returns to ("" = the root host).
+type LinkTicket struct {
+	UserID     int64
+	SID        string
+	ReturnSlug string
+}
+
+// ConsumeLinkTicket spends a live ticket in one statement and returns whom it connects, from which
+// session, and where it returns. Unknown, spent and expired are one answer: ErrTokenInvalid.
+func (s *Store) ConsumeLinkTicket(ctx context.Context, ticketHash string, now time.Time) (LinkTicket, error) {
 	now = now.UTC()
 	if len(ticketHash) != 64 {
-		return 0, "", ErrTokenInvalid
+		return LinkTicket{}, ErrTokenInvalid
 	}
 	r, err := s.db.ExecContext(ctx, `UPDATE oauth_link_ticket SET used_at = ?
 WHERE ticket_hash = ? AND used_at IS NULL AND expires_at > ?`, now, ticketHash, now)
 	if err != nil {
-		return 0, "", fmt.Errorf("platformstore: consume link ticket: %w", err)
+		return LinkTicket{}, fmt.Errorf("platformstore: consume link ticket: %w", err)
 	}
 	if n, err := r.RowsAffected(); err != nil {
-		return 0, "", fmt.Errorf("platformstore: consume link ticket: %w", err)
+		return LinkTicket{}, fmt.Errorf("platformstore: consume link ticket: %w", err)
 	} else if n == 0 {
-		return 0, "", ErrTokenInvalid
+		return LinkTicket{}, ErrTokenInvalid
 	}
 	var row struct {
 		UserID     int64          `db:"user_id"`
+		SID        sql.NullString `db:"sid"`
 		ReturnSlug sql.NullString `db:"return_slug"`
 	}
-	if err := s.db.GetContext(ctx, &row, `SELECT user_id, return_slug FROM oauth_link_ticket WHERE ticket_hash = ?`, ticketHash); err != nil {
+	if err := s.db.GetContext(ctx, &row, `SELECT user_id, sid, return_slug FROM oauth_link_ticket WHERE ticket_hash = ?`,
+		ticketHash); err != nil {
 		if isNoRows(err) {
-			return 0, "", ErrTokenInvalid
+			return LinkTicket{}, ErrTokenInvalid
 		}
-		return 0, "", fmt.Errorf("platformstore: read link ticket: %w", err)
+		return LinkTicket{}, fmt.Errorf("platformstore: read link ticket: %w", err)
 	}
-	return row.UserID, row.ReturnSlug.String, nil
+	return LinkTicket{UserID: row.UserID, SID: row.SID.String, ReturnSlug: row.ReturnSlug.String}, nil
 }
 
 // CompleteGoogleLink connects a verified Google identity to the account a link flow named, in one
-// transaction that holds the account FOR UPDATE (P0 §8; a password change, a reset, a sign-out of
-// the other devices and a disconnect all take it too):
+// transaction that holds the account FOR UPDATE (P0 §8; a password change, a reset, a log out, a
+// sign-out of the other devices and a disconnect all take it too):
 //
 //   - the account is missing, not active, an operator's, or its password changed at or after
 //     startedAt (the flow's start; the change ended it) → ErrTokenInvalid;
+//   - the session sid that started the flow is revoked (its device logged out or signed out from
+//     another one, at any step of the flow: before or after its state was stored or spent), or the
+//     flow names none (started before 0024) → ErrTokenInvalid;
 //   - the subject is this account's already → nil (nothing written); another account's → ErrLinkTaken;
 //   - the account has another Google identity → ErrAlreadyLinked;
 //   - an empty email, or one Google does not verify and vouch for (Gmail / Workspace) →
 //     ErrProviderUnverified;
 //   - else the identity is inserted. A concurrent insert of the same subject is retried once and
 //     then answered by the rules above.
-func (s *Store) CompleteGoogleLink(ctx context.Context, userID int64, in ProviderSignIn, startedAt, now time.Time) error {
+func (s *Store) CompleteGoogleLink(ctx context.Context, userID int64, sid string, in ProviderSignIn, startedAt, now time.Time) error {
 	if in.Provider != ProviderGoogle || in.Subject == "" || len(in.Subject) > 255 || userID <= 0 {
 		return errors.New("platformstore: a google link needs an account and a subject")
 	}
-	err := s.completeGoogleLink(ctx, userID, in, startedAt.UTC(), now.UTC())
+	if sid == "" {
+		return ErrTokenInvalid
+	}
+	err := s.completeGoogleLink(ctx, userID, sid, in, startedAt.UTC(), now.UTC())
 	if errors.Is(err, errIdentityRace) {
-		err = s.completeGoogleLink(ctx, userID, in, startedAt.UTC(), now.UTC())
+		err = s.completeGoogleLink(ctx, userID, sid, in, startedAt.UTC(), now.UTC())
 	}
 	if errors.Is(err, errIdentityRace) {
 		return fmt.Errorf("platformstore: link race did not settle: %w", err)
@@ -123,7 +140,7 @@ func (s *Store) CompleteGoogleLink(ctx context.Context, userID int64, in Provide
 	return err
 }
 
-func (s *Store) completeGoogleLink(ctx context.Context, userID int64, in ProviderSignIn, startedAt, now time.Time) error {
+func (s *Store) completeGoogleLink(ctx context.Context, userID int64, sid string, in ProviderSignIn, startedAt, now time.Time) error {
 	return s.inTx(ctx, func(tx *sqlx.Tx) error {
 		u, err := lockUserByID(ctx, tx, userID)
 		if errors.Is(err, ErrUserNotFound) {
@@ -140,6 +157,16 @@ func (s *Store) completeGoogleLink(ctx context.Context, userID int64, in Provide
 			return fmt.Errorf("platformstore: link: password changed: %w", err)
 		}
 		if changed.Valid && !changed.Time.Before(startedAt) {
+			return ErrTokenInvalid
+		}
+		// Read under the account lock, which every log out holds while it revokes: a log out either
+		// committed first (revoked here) or waits for this connect to commit.
+		var live []string
+		if err := tx.SelectContext(ctx, &live, `SELECT sid FROM user_session
+WHERE sid = ? AND user_id = ? AND revoked_at IS NULL FOR SHARE`, sid, userID); err != nil {
+			return fmt.Errorf("platformstore: link: session: %w", err)
+		}
+		if len(live) == 0 {
 			return ErrTokenInvalid
 		}
 		var known []struct {

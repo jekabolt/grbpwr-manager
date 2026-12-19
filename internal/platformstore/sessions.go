@@ -327,6 +327,56 @@ func (s *Store) SignOutAccount(ctx context.Context, p AccountSignOut, now time.T
 	return out, nil
 }
 
+// SignOutLegacy is log out with a legacy grbpwr team #1 token (sub = handle, cg = gen). Such a token
+// names no session, so there is no device to end on its own: it signs the whole linked account out
+// (changeCredentialsTx: credential_gen + 1, so every legacy token of the handle fails the edge's
+// generation check; every session revoked; every unused code and Google connect in flight ended).
+// Valid=false and nothing changes when the handle has no account linked to team #1 (its legacy
+// tokens have no generation to advance), the account is not active, or gen is not its current
+// generation: a token that is already dead never ends what was opened after it. Lock order as every
+// sign-out: the account first.
+func (s *Store) SignOutLegacy(ctx context.Context, handle string, gen int64, now time.Time) (AccountSignedOut, error) {
+	handle = strings.TrimSpace(handle)
+	if handle == "" || len(handle) > 64 || gen < 0 {
+		return AccountSignedOut{}, nil
+	}
+	var out AccountSignedOut
+	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+		out = AccountSignedOut{}
+		// The account LegacyCredGen reads the generation of: the platform user of this handle that is
+		// a member of team #1.
+		var ids []int64
+		if err := tx.SelectContext(ctx, &ids, `SELECT u.id
+FROM platform_user u JOIN team_member m ON m.user_id = u.id AND m.team_id = 1
+WHERE u.handle = ?`, handle); err != nil {
+			return fmt.Errorf("platformstore: legacy sign-out account: %w", err)
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		u, err := lockUserByID(ctx, tx, ids[0])
+		if errors.Is(err, ErrUserNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if u.Status != UserActive || u.CredGen != gen {
+			return nil
+		}
+		c, err := changeCredentialsTx(ctx, tx, u.ID, "", now)
+		if err != nil {
+			return err
+		}
+		out = AccountSignedOut{Valid: true, Handle: u.Handle, Gen: c.Gen, SIDs: c.SIDs}
+		return nil
+	})
+	if err != nil {
+		return AccountSignedOut{}, err
+	}
+	return out, nil
+}
+
 // DeviceSignedOut is a committed log out of the caller's device: the sessions it ended, for the
 // edge cache. Valid=false: the token stood for nothing live and nothing changed.
 type DeviceSignedOut struct {

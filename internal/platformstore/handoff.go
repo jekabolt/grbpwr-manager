@@ -125,9 +125,10 @@ WHERE m.user_id = ? AND m.team_id = ? AND m.status = 'active' AND t.status IN ('
 // either sees the new row and expires it, or has revoked the session first (ErrTokenInvalid). The
 // team row is taken FOR SHARE first (lock order at DeleteTeam): a team that is not provisioning,
 // active or suspended — deleted a moment ago included — gets no code (ErrWrongTeamStatus), and a
-// delete waiting on the team row sees the new code and consumes it. When rootSID is a root session
-// the code carries it as parent_sid (ExchangeHandoff copies it to the team session; the root's
-// sign-out expires the code if it is still unused); an operator's console session gives none.
+// delete waiting on the team row sees the new code and consumes it. The code carries rootSID as
+// parent_sid — a root session, or an operator's console session — and the exchange copies it to the
+// team session it opens (ExchangeHandoff, ExchangeOperatorHandoff): logging that device out ends the
+// team session and expires the code if it is still unused.
 func (s *Store) IssueHandoff(ctx context.Context, userID int64, rootSID string, t NewToken, now time.Time) error {
 	t.Purpose = "handoff"
 	t.CodeHash = ""
@@ -153,7 +154,7 @@ WHERE sid = ? AND user_id = ? AND revoked_at IS NULL FOR SHARE`, rootSID, userID
 			return ErrTokenInvalid
 		}
 		t.ParentSID = ""
-		if auds[0] == SessionRoot {
+		if auds[0] == SessionRoot || auds[0] == SessionConsole {
 			t.ParentSID = rootSID
 		}
 		return insertTokenTx(ctx, tx, userID, t, now)

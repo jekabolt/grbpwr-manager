@@ -63,7 +63,7 @@ func (s *Service) StartGoogleLink(ctx context.Context, token string, _ *auth.Sta
 		s.log(ctx, "link ticket", err)
 		return nil, errInternal()
 	}
-	err = s.d.Store.CreateLinkTicket(ctx, hash, c.UserID, slug, s.now())
+	err = s.d.Store.CreateLinkTicket(ctx, hash, c.UserID, c.SID, slug, s.now())
 	switch {
 	case errors.Is(err, platformstore.ErrAlreadyLinked):
 		return nil, errAlreadyLinked()
@@ -102,39 +102,44 @@ func (s *Service) UnlinkMyGoogle(ctx context.Context, token string, _ *auth.Unli
 	return &auth.UnlinkMyGoogleResponse{}, nil
 }
 
-// ConsumeLinkTicket spends a Google-connect ticket for a provider start: the account it connects and
-// the team host it returns to (the zero Team: the root host). platformstore.ErrTokenInvalid when the
-// ticket is malformed, unknown, spent or expired, or its team is gone.
-func (s *Service) ConsumeLinkTicket(ctx context.Context, ticket string) (int64, tenant.Team, error) {
+// ConsumeLinkTicket spends a Google-connect ticket for a provider start: the account it connects, the
+// session that started it and the team host it returns to (the zero Team: the root host).
+// platformstore.ErrTokenInvalid when the ticket is malformed, unknown, spent or expired, from before
+// the session binding, or its team is gone.
+func (s *Service) ConsumeLinkTicket(ctx context.Context, ticket string) (int64, string, tenant.Team, error) {
 	if err := s.usable(); err != nil {
-		return 0, tenant.Team{}, err
+		return 0, "", tenant.Team{}, err
 	}
 	tok := strings.TrimSpace(ticket)
 	if tok == "" || len(tok) > 128 {
-		return 0, tenant.Team{}, platformstore.ErrTokenInvalid
+		return 0, "", tenant.Team{}, platformstore.ErrTokenInvalid
 	}
-	uid, slug, err := s.d.Store.ConsumeLinkTicket(ctx, HashToken(tok), s.now())
+	lt, err := s.d.Store.ConsumeLinkTicket(ctx, HashToken(tok), s.now())
 	if err != nil {
-		return 0, tenant.Team{}, err
+		return 0, "", tenant.Team{}, err
 	}
-	if slug == "" {
-		return uid, tenant.Team{}, nil
+	if lt.SID == "" {
+		return 0, "", tenant.Team{}, platformstore.ErrTokenInvalid
 	}
-	team, err := s.d.Store.Directory().BySlug(ctx, slug)
+	if lt.ReturnSlug == "" {
+		return lt.UserID, lt.SID, tenant.Team{}, nil
+	}
+	team, err := s.d.Store.Directory().BySlug(ctx, lt.ReturnSlug)
 	if err != nil {
 		if errors.Is(err, tenant.ErrNotFound) {
-			return 0, tenant.Team{}, platformstore.ErrTokenInvalid
+			return 0, "", tenant.Team{}, platformstore.ErrTokenInvalid
 		}
-		return 0, tenant.Team{}, fmt.Errorf("platformauth: link team: %w", err)
+		return 0, "", tenant.Team{}, fmt.Errorf("platformauth: link team: %w", err)
 	}
-	return uid, team, nil
+	return lt.UserID, lt.SID, team, nil
 }
 
 // CompleteGoogleLink is the link target of a provider callback: it connects the verified Google
-// identity to the account the flow named (platformstore.CompleteGoogleLink's rules; startedAt is when
-// the flow began) and returns the ?google= key: KeyLinked, KeyTaken, KeyAlreadyLinked, KeyUnverified,
-// KeyExpired (the account is gone or its password changed since the start) or KeyTryAgain.
-func (s *Service) CompleteGoogleLink(ctx context.Context, userID int64, startedAt time.Time, in platformstore.ProviderSignIn) string {
+// identity to the account the flow named (platformstore.CompleteGoogleLink's rules; sid is the
+// session that started the flow, startedAt when it began) and returns the ?google= key: KeyLinked,
+// KeyTaken, KeyAlreadyLinked, KeyUnverified, KeyExpired (the account is gone, its password changed
+// since the start, or the session that started it was signed out) or KeyTryAgain.
+func (s *Service) CompleteGoogleLink(ctx context.Context, userID int64, sid string, startedAt time.Time, in platformstore.ProviderSignIn) string {
 	if s.usable() != nil {
 		return KeyTryAgain
 	}
@@ -144,7 +149,7 @@ func (s *Service) CompleteGoogleLink(ctx context.Context, userID int64, startedA
 		email = ""
 	}
 	in.Email = email
-	err = s.d.Store.CompleteGoogleLink(ctx, userID, in, startedAt, s.now())
+	err = s.d.Store.CompleteGoogleLink(ctx, userID, sid, in, startedAt, s.now())
 	switch {
 	case err == nil:
 		s.audit(ctx, userID, 0, "google_link", nil)

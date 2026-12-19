@@ -132,9 +132,15 @@ func TestVerifyEmailSignsIn(t *testing.T) {
 	if err != nil || len(mt.GetTeams()) != 1 || mt.GetTeams()[0].GetSlug() != "e1-anna" || mt.GetTeams()[0].GetReady() {
 		t.Fatalf("teams of the verify token = %v, %v", mt, err)
 	}
-	// The hand-off is as before: one row of the team, bound to no session.
+	// The hand-off is one row of the team, on the device of the verify's root session: logging that
+	// device out expires it and ends the team session it opens (S3).
+	vc, err := jwt.VerifyTeamToken(e.svc.d.JWT, vr.GetRootToken(), nil)
+	if err != nil || vc.SessionID == "" {
+		t.Fatalf("verify root token claims = %+v, %v", vc, err)
+	}
 	if n := e.count(`SELECT COUNT(*) FROM email_token e JOIN team t ON t.id = e.team_id
-WHERE e.user_id = ? AND e.purpose = 'handoff' AND t.slug = 'e1-anna' AND e.parent_sid IS NULL AND e.used_at IS NULL`, annaID); n != 1 {
+WHERE e.user_id = ? AND e.purpose = 'handoff' AND t.slug = 'e1-anna' AND e.parent_sid = ? AND e.used_at IS NULL`,
+		annaID, vc.SessionID); n != 1 {
 		t.Fatalf("hand-offs after verify = %d", n)
 	}
 	sessionsBefore := e.sessions(anna)

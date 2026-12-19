@@ -1,0 +1,315 @@
+package platformstore_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+)
+
+// What a device's log out must still end now that it no longer ends the whole account (S3 hostile
+// pass): the code a confirmed sign-up hands off with, an operator's entries into teams from the
+// console, and a Google connect in flight.
+
+// confirmS3SignUp makes a pending sign-up, confirms it by its link with the root session root (no
+// review: the hand-off code h-<name> is issued with the root session) and makes its team active, so
+// the code can be exchanged.
+func confirmS3SignUp(t *testing.T, st *platformstore.Store, name, root string, now time.Time) platformstore.SignUpResult {
+	t.Helper()
+	su := signUpPending(t, st, name, now)
+	handoff := platformstore.NewToken{Purpose: "handoff", TokenHash: "h-" + name, ExpiresAt: now.Add(time.Minute)}
+	res, err := st.VerifyByLink(context.Background(), "t-"+name, now, handoff, root, platformstore.Review{})
+	if err != nil || !res.RootSession {
+		t.Fatalf("confirm %s = %+v, %v", name, res, err)
+	}
+	if countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND parent_sid = ? AND used_at IS NULL`,
+		"h-"+name, root) != 1 {
+		t.Fatal("the sign-up hand-off is not on the device of its root session")
+	}
+	s23Exec(t, st, `UPDATE team SET status = 'active' WHERE id = ?`, su.TeamID)
+	return su
+}
+
+func s3RootOut(uid int64, root string) platformstore.AccountSignOut {
+	return platformstore.AccountSignOut{UserID: uid, SID: root, Audience: platformstore.SessionRoot}
+}
+
+// Finding 1: with SignupApproval off the confirm opens the root session and the hand-off code at
+// once. Log out before the exchange expires the code; an exchange first opens a team session of the
+// same device, which the log out ends.
+func TestSignUpHandoffEndsWithItsDevice(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	t.Run("log out before the exchange", func(t *testing.T) {
+		st := openFresh(t)
+		root, team := s3SID("vrootl"), s3SID("vteaml")
+		su := confirmS3SignUp(t, st, "s3chainl", root, now)
+		out, err := st.SignOutDevice(ctx, s3RootOut(su.UserID, root), now.Add(time.Second))
+		if err != nil || !out.Valid || len(out.SIDs) != 1 {
+			t.Fatalf("log out = %+v, %v", out, err)
+		}
+		if _, err := st.ExchangeHandoff(ctx, "h-s3chainl", su.TeamID, team, now.Add(2*time.Second)); !errors.Is(err, platformstore.ErrTokenInvalid) {
+			t.Fatalf("exchange after log out = %v, want ErrTokenInvalid", err)
+		}
+		if countRows(t, st, `SELECT COUNT(*) FROM user_session WHERE user_id = ? AND revoked_at IS NULL`, su.UserID) != 0 {
+			t.Fatal("a session is live after log out")
+		}
+	})
+
+	t.Run("exchange before the log out", func(t *testing.T) {
+		st := openFresh(t)
+		root, team := s3SID("vroote"), s3SID("vteame")
+		su := confirmS3SignUp(t, st, "s3chaine", root, now)
+		if _, err := st.ExchangeHandoff(ctx, "h-s3chaine", su.TeamID, team, now.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		out, err := st.SignOutDevice(ctx, s3RootOut(su.UserID, root), now.Add(2*time.Second))
+		if err != nil || !out.Valid || len(out.SIDs) != 2 {
+			t.Fatalf("log out = %+v, %v", out, err)
+		}
+		if countRows(t, st, `SELECT COUNT(*) FROM user_session WHERE user_id = ? AND revoked_at IS NULL`, su.UserID) != 0 {
+			t.Fatal("the team session the code opened outlived the log out")
+		}
+	})
+
+	// Both at once: the log out holds the account FOR UPDATE, the exchange takes it FOR SHARE before
+	// the code, so whichever goes first, nothing of the device is live afterwards.
+	t.Run("log out during the exchange", func(t *testing.T) {
+		st := openFresh(t)
+		for i := range 6 {
+			name := fmt.Sprintf("s3race%d", i)
+			root, team := s3SID(fmt.Sprintf("vrr%d", i)), s3SID(fmt.Sprintf("vrt%d", i))
+			su := confirmS3SignUp(t, st, name, root, now)
+			var wg sync.WaitGroup
+			var exErr, outErr error
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				_, exErr = st.ExchangeHandoff(ctx, "h-"+name, su.TeamID, team, now.Add(time.Second))
+			}()
+			go func() {
+				defer wg.Done()
+				_, outErr = st.SignOutDevice(ctx, s3RootOut(su.UserID, root), now.Add(time.Second))
+			}()
+			wg.Wait()
+			if outErr != nil || (exErr != nil && !errors.Is(exErr, platformstore.ErrTokenInvalid)) {
+				t.Fatalf("round %d: log out %v, exchange %v", i, outErr, exErr)
+			}
+			if n := countRows(t, st, `SELECT COUNT(*) FROM user_session WHERE user_id = ? AND revoked_at IS NULL`, su.UserID); n != 0 {
+				t.Fatalf("round %d: %d sessions live after log out (exchange %v)", i, n, exErr)
+			}
+		}
+	})
+}
+
+const (
+	s3Operator = 861
+	s3TeamG    = 87
+)
+
+// seedS3Console: an operator with a console session, and an active team the operator is not a
+// member of.
+func seedS3Console(t *testing.T, st *platformstore.Store, now time.Time) {
+	t.Helper()
+	s23Exec(t, st, `INSERT INTO platform_user (id, email, handle, password_hash, status, is_operator) VALUES
+ (?, 's3-op@x.io', 's3-op', 'hash', 'active', 1)`, s3Operator)
+	s23Exec(t, st, `INSERT INTO team (id, slug, name, db_name, status) VALUES (?, 's3-gamma', 'Gamma', 'lkb_t_s3gamma', 'active')`, s3TeamG)
+	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud, created_at, last_seen_at) VALUES
+ (?, ?, NULL, 'console', ?, ?)`, s3SID("console"), s3Operator, now, now)
+}
+
+func s3ConsoleCode(t *testing.T, st *platformstore.Store, c byte, now time.Time) string {
+	t.Helper()
+	hash := hex64(c)
+	if err := st.IssueHandoff(context.Background(), s3Operator, s3SID("console"),
+		platformstore.NewToken{TeamID: s3TeamG, TokenHash: hash, ExpiresAt: now.Add(time.Minute)}, now); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND parent_sid = ?`, hash, s3SID("console")) != 1 {
+		t.Fatal("the operator's code is not on the console's device")
+	}
+	return hash
+}
+
+// Finding 2: an operator's code into a team is issued from the console session and the team session
+// it opens belongs to that device. Log out of the console expires an unused code and ends the teams
+// already entered; so does a log out from one of those teams (the same device).
+func TestOperatorEntryEndsWithTheConsole(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	console := platformstore.AccountSignOut{UserID: s3Operator, SID: s3SID("console"), Audience: platformstore.SessionConsole}
+
+	t.Run("log out before the exchange", func(t *testing.T) {
+		st := openFresh(t)
+		seedS3Console(t, st, now)
+		code := s3ConsoleCode(t, st, '5', now)
+		out, err := st.SignOutDevice(ctx, console, now.Add(time.Second))
+		if err != nil || !out.Valid || len(out.SIDs) != 1 {
+			t.Fatalf("console log out = %+v, %v", out, err)
+		}
+		if _, err := st.ExchangeOperatorHandoff(ctx, code, s3TeamG, s3SID("opteam"), now.Add(2*time.Second)); !errors.Is(err, platformstore.ErrTokenInvalid) {
+			t.Fatalf("operator exchange after log out = %v, want ErrTokenInvalid", err)
+		}
+	})
+
+	t.Run("exchange before the log out", func(t *testing.T) {
+		st := openFresh(t)
+		seedS3Console(t, st, now)
+		if _, err := st.ExchangeOperatorHandoff(ctx, s3ConsoleCode(t, st, '5', now), s3TeamG, s3SID("opteam"), now.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if countRows(t, st, `SELECT COUNT(*) FROM user_session WHERE sid = ? AND parent_sid = ?`, s3SID("opteam"), s3SID("console")) != 1 {
+			t.Fatal("the operator's team session is not on the console's device")
+		}
+		unused := s3ConsoleCode(t, st, '6', now)
+		out, err := st.SignOutDevice(ctx, console, now.Add(2*time.Second))
+		if err != nil || !out.Valid || len(out.SIDs) != 2 {
+			t.Fatalf("console log out = %+v, %v", out, err)
+		}
+		if countRows(t, st, `SELECT COUNT(*) FROM user_session WHERE user_id = ? AND revoked_at IS NULL`, s3Operator) != 0 {
+			t.Fatal("a team entered from the console outlived its log out")
+		}
+		if _, err := st.ExchangeOperatorHandoff(ctx, unused, s3TeamG, s3SID("opteam2"), now.Add(3*time.Second)); !errors.Is(err, platformstore.ErrTokenInvalid) {
+			t.Fatalf("unused code after the console log out = %v, want ErrTokenInvalid", err)
+		}
+	})
+
+	t.Run("log out from the entered team", func(t *testing.T) {
+		st := openFresh(t)
+		seedS3Console(t, st, now)
+		if _, err := st.ExchangeOperatorHandoff(ctx, s3ConsoleCode(t, st, '5', now), s3TeamG, s3SID("opteam"), now.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		out, err := st.SignOutDevice(ctx, platformstore.AccountSignOut{UserID: s3Operator, SID: s3SID("opteam"), TeamID: s3TeamG,
+			Audience: platformstore.SessionTeam, Operator: true}, now.Add(2*time.Second))
+		if err != nil || !out.Valid || len(out.SIDs) != 2 {
+			t.Fatalf("operator team log out = %+v, %v", out, err)
+		}
+		if countRows(t, st, `SELECT COUNT(*) FROM user_session WHERE user_id = ? AND revoked_at IS NULL`, s3Operator) != 0 {
+			t.Fatal("the console outlived a log out of its device")
+		}
+	})
+}
+
+// Finding 3: a Google connect belongs to the session that started it. A log out of that device at
+// any step of the flow — after the ticket is spent and before the state is stored, or after the
+// state is spent and before the connect commits — refuses the connect; another device's log out
+// does not.
+func TestGoogleConnectEndsWithItsDevice(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	const uid = 871
+	s23Exec(t, st, `INSERT INTO platform_user (id, email, handle, password_hash, status, created_at) VALUES
+ (?, 's3-gl@x.io', 's3-gl', 'hash', 'active', NOW(3) - INTERVAL 1 DAY)`, uid)
+	for _, d := range []string{"glA", "glB", "glC", "glD"} {
+		s23Exec(t, st, `INSERT INTO user_session (sid, user_id, aud, created_at, last_seen_at) VALUES (?, ?, 'root', ?, ?)`,
+			s3SID(d), uid, now, now)
+	}
+	google := platformstore.ProviderSignIn{Provider: platformstore.ProviderGoogle, Subject: "g-871", Email: "s3gl@gmail.com",
+		EmailVerified: true, EmailAuthoritative: true}
+	started := now.Add(-time.Minute)
+	logOut := func(d string) {
+		t.Helper()
+		if out, err := st.SignOutDevice(ctx, s3RootOut(uid, s3SID(d)), now); err != nil || !out.Valid {
+			t.Fatalf("log out %s = %+v, %v", d, out, err)
+		}
+	}
+	// connect runs a connect started on device d to its completion; between runs after the ticket
+	// is spent (before the state is stored), beforeCommit after the state is spent.
+	connect := func(c byte, d string, between, beforeCommit func()) error {
+		t.Helper()
+		if err := st.CreateLinkTicket(ctx, hex64(c), uid, s3SID(d), "", now); err != nil {
+			t.Fatal(err)
+		}
+		lt, err := st.ConsumeLinkTicket(ctx, hex64(c), now)
+		if err != nil || lt.UserID != uid || lt.SID != s3SID(d) {
+			t.Fatalf("ticket = %+v, %v", lt, err)
+		}
+		if between != nil {
+			between()
+		}
+		if err := st.CreateOAuthState(ctx, platformstore.OAuthState{StateHash: hex64(c + 1), BinderHash: hex64(c + 2),
+			Provider: platformstore.ProviderGoogle, Target: platformstore.OAuthTargetLink, PKCEVerifier: "verifier", Nonce: "nonce",
+			LinkUserID: lt.UserID, LinkSID: lt.SID}, now); err != nil {
+			t.Fatal(err)
+		}
+		row, err := st.ConsumeOAuthState(ctx, hex64(c+1), now)
+		if err != nil || row.LinkSID != s3SID(d) {
+			t.Fatalf("state = %+v, %v", row, err)
+		}
+		if beforeCommit != nil {
+			beforeCommit()
+		}
+		return st.CompleteGoogleLink(ctx, row.LinkUserID, row.LinkSID, google, started, now)
+	}
+	linked := func() int {
+		return countRows(t, st, `SELECT COUNT(*) FROM platform_identity WHERE user_id = ? AND provider = 'google'`, uid)
+	}
+
+	if err := connect('a', "glA", func() { logOut("glA") }, nil); !errors.Is(err, platformstore.ErrTokenInvalid) || linked() != 0 {
+		t.Fatalf("log out before the state was stored: connect = %v, %d identities", err, linked())
+	}
+	if err := connect('d', "glB", nil, func() { logOut("glB") }); !errors.Is(err, platformstore.ErrTokenInvalid) || linked() != 0 {
+		t.Fatalf("log out after the state was spent: connect = %v, %d identities", err, linked())
+	}
+	if err := st.CompleteGoogleLink(ctx, uid, "", google, started, now); !errors.Is(err, platformstore.ErrTokenInvalid) || linked() != 0 {
+		t.Fatalf("a connect without its session = %v, %d identities", err, linked())
+	}
+	if err := connect('g', "glC", nil, func() { logOut("glD") }); err != nil || linked() != 1 {
+		t.Fatalf("another device's log out: connect = %v, %d identities", err, linked())
+	}
+}
+
+// 0024 adds the two session columns once and is a no-op on a re-run under the servers' ANSI
+// sql_mode; a ticket and a state from before it keep NULL there.
+func TestLinkSessionMigrationReruns(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	s23Exec(t, st, `INSERT INTO platform_user (id, email, handle, password_hash, status) VALUES (881, 's3-mig@x.io', 's3-mig', 'hash', 'active')`)
+	s23Exec(t, st, `INSERT INTO oauth_link_ticket (ticket_hash, user_id, expires_at) VALUES (REPEAT('m', 64), 881, '2030-01-01 00:00:00')`)
+	raw, err := os.ReadFile("sql/0024_link_session.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := string(raw)
+	up = up[strings.Index(up, "-- +migrate Up"):strings.Index(up, "-- +migrate Down")]
+	conn, err := st.DB().Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(ctx, `SET SESSION sql_mode = 'ANSI'`); err != nil {
+		t.Fatal(err)
+	}
+	for round := 0; round < 2; round++ {
+		for _, q := range strings.Split(up, ";\n") {
+			if strings.TrimSpace(stripComments(q)) == "" {
+				continue
+			}
+			if _, err := conn.ExecContext(ctx, q); err != nil {
+				t.Fatalf("round %d: %v\n%s", round, err, q)
+			}
+		}
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()
+AND ((TABLE_NAME = 'oauth_link_ticket' AND COLUMN_NAME = 'sid') OR (TABLE_NAME = 'oauth_state' AND COLUMN_NAME = 'link_sid'))
+AND COLUMN_TYPE = 'char(32)' AND IS_NULLABLE = 'YES' AND COLUMN_DEFAULT IS NULL`); n != 2 {
+		t.Fatalf("%d of 2 session columns as specified", n)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM oauth_link_ticket WHERE user_id = 881 AND sid IS NULL`); n != 1 {
+		t.Fatal("a ticket from before 0024 changed")
+	}
+	// Such a ticket is spent like any other and names no session, so its connect cannot complete.
+	lt, err := st.ConsumeLinkTicket(ctx, strings.Repeat("m", 64), time.Now())
+	if err != nil || lt.UserID != 881 || lt.SID != "" {
+		t.Fatalf("an old ticket = %+v, %v", lt, err)
+	}
+}

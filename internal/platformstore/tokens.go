@@ -259,8 +259,9 @@ type Review struct {
 //
 // Either way, when rootSID is set and the account is not an operator, it opens the root session
 // rootSID (the row the password sign-in opens, on the credential generation read under the
-// account's lock): the person is signed in by the code. An operator signs in with the password
-// only, as on the provider path. Reached only through a letter consumed in this transaction, so a
+// account's lock): the person is signed in by the code, and the hand-off names rootSID as its
+// parent_sid, so it is one device with it. An operator signs in with the password only, as on the
+// provider path. Reached only through a letter consumed in this transaction, so a
 // used, expired or wrong code or link never gets here, nor a letter from before a password change
 // (changeCredentialsTx expires it).
 func verifyTx(ctx context.Context, tx *sqlx.Tx, t tokenRow, u User, handoff NewToken, rootSID string, review Review,
@@ -323,6 +324,12 @@ WHERE is_operator = 1 AND status = 'active' AND email IS NOT NULL ORDER BY id`);
 			RootSession: root}, nil
 	}
 	handoff.TeamID = team.ID
+	// The code belongs to the device the root session was opened on: logging that device out
+	// expires it (and ends the team session it opens), as an IssueHandoff code.
+	handoff.ParentSID = ""
+	if root {
+		handoff.ParentSID = rootSID
+	}
 	if err := insertTokenTx(ctx, tx, u.ID, handoff, now); err != nil {
 		return VerifyResult{}, err
 	}

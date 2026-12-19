@@ -166,12 +166,13 @@ type Flow interface {
 	// The completions: exactly one of code and key is non-empty.
 	CompleteProviderSignIn(ctx context.Context, in platformstore.ProviderSignIn) (code, key string)
 	AcceptInviteWithProvider(ctx context.Context, inviteHash, termsVersion string, in platformstore.ProviderSignIn) (code, key string)
-	// ConsumeLinkTicket spends a Google-connect ticket: the account it connects and the team host it
-	// returns to (the zero Team: the root host). platformstore.ErrTokenInvalid when it is not live.
-	ConsumeLinkTicket(ctx context.Context, ticket string) (userID int64, team tenant.Team, err error)
+	// ConsumeLinkTicket spends a Google-connect ticket: the account it connects, the session that
+	// started it and the team host it returns to (the zero Team: the root host).
+	// platformstore.ErrTokenInvalid when it is not live.
+	ConsumeLinkTicket(ctx context.Context, ticket string) (userID int64, sid string, team tenant.Team, err error)
 	// CompleteGoogleLink connects the verified identity to the account and answers the ?google= key;
-	// startedAt is when the flow began.
-	CompleteGoogleLink(ctx context.Context, userID int64, startedAt time.Time, in platformstore.ProviderSignIn) (key string)
+	// sid is the session that started the flow (it must still be live), startedAt when it began.
+	CompleteGoogleLink(ctx context.Context, userID int64, sid string, startedAt time.Time, in platformstore.ProviderSignIn) (key string)
 }
 
 // Origins are the edge's origin rules (tenantbind.Binder): the root host for a sign-in, the
@@ -338,7 +339,7 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 		}
 		// The ticket is spent before the origin check: it is single use either way, and a page on a
 		// foreign origin holding a live ticket gets nothing from it.
-		uid, team, err := h.d.Flow.ConsumeLinkTicket(ctx, ticket)
+		uid, sid, team, err := h.d.Flow.ConsumeLinkTicket(ctx, ticket)
 		if errors.Is(err, platformstore.ErrTokenInvalid) {
 			h.fail(w, r, name, outStateInvalid)
 			return
@@ -356,7 +357,7 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 			plain(w, http.StatusForbidden, "origin not allowed")
 			return
 		}
-		st.LinkUserID, st.ReturnSlug = uid, team.Slug
+		st.LinkUserID, st.LinkSID, st.ReturnSlug = uid, sid, team.Slug
 	default:
 		plain(w, http.StatusBadRequest, "target must be signin, invite or link")
 		return
@@ -480,8 +481,9 @@ func (h *Handler) callback(name string) http.HandlerFunc {
 				h.end(w, r, name, row, outInternal)
 				return
 			}
-			// The flow began OAuthStateTTL before its row expires: a password change since ends it.
-			key = h.d.Flow.CompleteGoogleLink(ctx, row.LinkUserID, row.ExpiresAt.Add(-platformstore.OAuthStateTTL), in)
+			// The flow began OAuthStateTTL before its row expires: a password change since ends it, and
+			// so does a log out of the session that started it.
+			key = h.d.Flow.CompleteGoogleLink(ctx, row.LinkUserID, row.LinkSID, row.ExpiresAt.Add(-platformstore.OAuthStateTTL), in)
 			seeOther(w, h.profileURL(row.ReturnSlug)+"?google="+linkKey(key))
 			return
 		default:

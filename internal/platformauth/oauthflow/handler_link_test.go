@@ -18,29 +18,33 @@ var fakeExpires = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 
 const acmeProfile = "https://acme.beta.lekalo.studio/profile"
 
+// fakeLinkSID is the session the fake's tickets were started from.
+const fakeLinkSID = "0123456789abcdef0123456789abcdef"
+
 type linkCall struct {
 	userID    int64
+	sid       string
 	startedAt time.Time
 	in        platformstore.ProviderSignIn
 }
 
-func (f *fakeFlow) ConsumeLinkTicket(_ context.Context, ticket string) (int64, tenant.Team, error) {
+func (f *fakeFlow) ConsumeLinkTicket(_ context.Context, ticket string) (int64, string, tenant.Team, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.linkErr != nil {
-		return 0, tenant.Team{}, f.linkErr
+		return 0, "", tenant.Team{}, f.linkErr
 	}
 	if ticket != f.linkTicket || f.ticketsUse > 0 {
-		return 0, tenant.Team{}, platformstore.ErrTokenInvalid
+		return 0, "", tenant.Team{}, platformstore.ErrTokenInvalid
 	}
 	f.ticketsUse++
-	return f.linkUID, f.linkTeam, nil
+	return f.linkUID, fakeLinkSID, f.linkTeam, nil
 }
 
-func (f *fakeFlow) CompleteGoogleLink(_ context.Context, userID int64, startedAt time.Time, in platformstore.ProviderSignIn) string {
+func (f *fakeFlow) CompleteGoogleLink(_ context.Context, userID int64, sid string, startedAt time.Time, in platformstore.ProviderSignIn) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.links = append(f.links, linkCall{userID: userID, startedAt: startedAt, in: in})
+	f.links = append(f.links, linkCall{userID: userID, sid: sid, startedAt: startedAt, in: in})
 	return f.linkKey
 }
 
@@ -66,7 +70,8 @@ func TestLinkFlow(t *testing.T) {
 		t.Fatalf("start = %d (cookie %v), want 303 with the binder", rec.Code, cookie != nil)
 	}
 	row := r.flow.lastCreated(t)
-	if row.Target != platformstore.OAuthTargetLink || row.LinkUserID != 42 || row.ReturnSlug != "acme" || row.Provider != "google" {
+	if row.Target != platformstore.OAuthTargetLink || row.LinkUserID != 42 || row.LinkSID != fakeLinkSID || row.ReturnSlug != "acme" ||
+		row.Provider != "google" {
 		t.Fatalf("state row %+v", row)
 	}
 	code, state := r.authorize(t, rec.Header().Get("Location"))
@@ -76,7 +81,7 @@ func TestLinkFlow(t *testing.T) {
 		t.Fatalf("completions: %d links, %d sign-ins, %d invites", len(r.flow.links), len(r.flow.signIns), len(r.flow.accepts))
 	}
 	l := r.flow.links[0]
-	if l.userID != 42 || l.in.Subject != "subject-1" || l.in.Provider != "google" ||
+	if l.userID != 42 || l.sid != fakeLinkSID || l.in.Subject != "subject-1" || l.in.Provider != "google" ||
 		!l.startedAt.Equal(fakeExpires.Add(-platformstore.OAuthStateTTL)) {
 		t.Fatalf("link completion %+v", l)
 	}

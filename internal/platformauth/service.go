@@ -48,8 +48,8 @@ type Hooks struct {
 	PasswordChanged func(ctx context.Context, handle string, sids []string)
 	// CredentialsRevoked runs after a full-account sign-out advanced credential_gen and revoked
 	// every session. It drops both session and legacy-token generation caches on this instance.
-	// Log out no longer runs one (it ends this device only, SessionsRevoked): kept for an
-	// «everywhere» sign-out (platformstore.SignOutAccount).
+	// Log out runs it only for a legacy team #1 token (platformstore.SignOutLegacy: no device of its
+	// own, so the whole account); a platform token's log out ends its device only (SessionsRevoked).
 	CredentialsRevoked func(ctx context.Context, handle string, sids []string)
 	// SessionsRevoked runs after a transaction revoked these sessions without a password change (a
 	// root sign-out with its children, a provider claim of a pending account): the edge drops them
@@ -982,19 +982,27 @@ func (s *Service) ExchangeHandoff(ctx context.Context, req *auth.ExchangeHandoff
 
 // SignOut is log out: it ends this device only (accounts-flow S3), whatever device says — the chain
 // of the token's session, COALESCE(parent_sid, sid): the root session, every team session handed off
-// from it and the codes it issued. A team token of one team leaves every team on this device; other
-// devices, legacy grbpwr tokens and credential_gen stay. Signing out everywhere is the profile's
-// «sign out other devices» (RevokeMyOtherSessions) or a password change. Always {}; an invalid,
-// stale or removed-member token changes nothing.
+// from it, an operator's team sessions entered from its console, and the codes and Google connects it
+// started. A team token of one team leaves every team on this device; other devices and
+// credential_gen stay. A legacy grbpwr team #1 token has no session, so no device of its own: its log
+// out ends the whole linked account and advances credential_gen (platformstore.SignOutLegacy), which
+// kills that token and every other legacy token of the handle. Signing out everywhere is a password
+// change; the profile's «sign out other devices» (RevokeMyOtherSessions) ends the other devices'
+// sessions but not legacy tokens. Always {}; an invalid, stale or removed-member token changes
+// nothing.
 func (s *Service) SignOut(ctx context.Context, token string, _ bool) (*auth.SignOutResponse, error) {
 	if token == "" {
 		return &auth.SignOutResponse{}, nil
 	}
 	claims, err := jwt.VerifyTeamToken(s.d.JWT, token, nil)
-	if err != nil || claims.Legacy || claims.SessionID == "" {
+	if err != nil {
 		return &auth.SignOutResponse{}, nil
 	}
-	if claims.UserID <= 0 {
+	if claims.Legacy {
+		s.signOutLegacy(ctx, claims)
+		return &auth.SignOutResponse{}, nil
+	}
+	if claims.SessionID == "" || claims.UserID <= 0 {
 		return &auth.SignOutResponse{}, nil
 	}
 	out, err := s.d.Store.SignOutDevice(ctx, platformstore.AccountSignOut{
@@ -1009,6 +1017,27 @@ func (s *Service) SignOut(ctx context.Context, token string, _ bool) (*auth.Sign
 		s.revoked(ctx, out.SIDs)
 	}
 	return &auth.SignOutResponse{}, nil
+}
+
+// signOutLegacy is SignOut for a legacy team #1 token: the whole linked account, credential_gen
+// advanced, and this instance's caches of its sessions and legacy generation dropped.
+func (s *Service) signOutLegacy(ctx context.Context, claims jwt.TeamClaims) {
+	if claims.Handle == "" {
+		return
+	}
+	out, err := s.d.Store.SignOutLegacy(ctx, claims.Handle, claims.CredGen, s.now())
+	if err != nil {
+		s.log(ctx, "legacy sign-out", err)
+		return
+	}
+	if !out.Valid {
+		return
+	}
+	if s.d.Hooks.CredentialsRevoked != nil {
+		s.d.Hooks.CredentialsRevoked(ctx, out.Handle, out.SIDs)
+	} else {
+		s.revoked(ctx, out.SIDs)
+	}
 }
 
 // --- password reset ---

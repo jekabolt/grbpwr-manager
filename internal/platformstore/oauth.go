@@ -57,9 +57,11 @@ type OAuthState struct {
 	Nonce        string
 	InviteHash   string // the invite token's hash, target invite only
 	TermsVersion string // the terms version accepted on the invite sheet, "" = none
-	// LinkUserID is the account a Google connect goes to and ReturnSlug the team host it returns
-	// to, target link only.
+	// LinkUserID is the account a Google connect goes to, LinkSID the session that started it (the
+	// connect completes only while it is live) and ReturnSlug the team host it returns to, target
+	// link only.
 	LinkUserID int64
+	LinkSID    string
 	ReturnSlug string
 	ExpiresAt  time.Time
 }
@@ -74,6 +76,7 @@ type oauthStateRow struct {
 	InviteHash   sql.NullString `db:"invite_hash"`
 	TermsVersion sql.NullString `db:"terms_version"`
 	LinkUserID   sql.NullInt64  `db:"link_user_id"`
+	LinkSID      sql.NullString `db:"link_sid"`
 	ReturnSlug   sql.NullString `db:"return_slug"`
 	ExpiresAt    time.Time      `db:"expires_at"`
 }
@@ -91,8 +94,11 @@ func (s *Store) CreateOAuthState(ctx context.Context, st OAuthState, now time.Ti
 		return fmt.Errorf("platformstore: unknown oauth target %q", st.Target)
 	case (st.Target == OAuthTargetInvite) != (st.InviteHash != ""):
 		return errors.New("platformstore: an invite hash goes with the invite target only")
-	case (st.Target == OAuthTargetLink) != (st.LinkUserID > 0) || (st.Target != OAuthTargetLink && st.ReturnSlug != ""):
-		return errors.New("platformstore: an account and its return go with the link target only")
+	case (st.Target == OAuthTargetLink) != (st.LinkUserID > 0) || (st.Target == OAuthTargetLink) != (st.LinkSID != "") ||
+		(st.Target != OAuthTargetLink && st.ReturnSlug != ""):
+		return errors.New("platformstore: an account, its session and its return go with the link target only")
+	case len(st.LinkSID) > 32:
+		return errors.New("platformstore: link session too long")
 	case st.Target == OAuthTargetLink && st.Provider != ProviderGoogle:
 		return errors.New("platformstore: only google connects to an account")
 	case len(st.ReturnSlug) > 63:
@@ -103,7 +109,7 @@ func (s *Store) CreateOAuthState(ctx context.Context, st OAuthState, now time.Ti
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM oauth_state WHERE expires_at < ? LIMIT 500`, now.Add(-time.Hour)); err != nil {
 		return fmt.Errorf("platformstore: clear old oauth states: %w", err)
 	}
-	var invite, terms, linkUser, returnSlug any
+	var invite, terms, linkUser, linkSID, returnSlug any
 	if st.InviteHash != "" {
 		invite = st.InviteHash
 	}
@@ -111,13 +117,13 @@ func (s *Store) CreateOAuthState(ctx context.Context, st OAuthState, now time.Ti
 		terms = st.TermsVersion
 	}
 	if st.LinkUserID > 0 {
-		linkUser, returnSlug = st.LinkUserID, st.ReturnSlug
+		linkUser, linkSID, returnSlug = st.LinkUserID, st.LinkSID, st.ReturnSlug
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO oauth_state
-(state_hash, binder_hash, provider, target, pkce_verifier, nonce, invite_hash, terms_version, link_user_id, return_slug,
+(state_hash, binder_hash, provider, target, pkce_verifier, nonce, invite_hash, terms_version, link_user_id, link_sid, return_slug,
 created_at, expires_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, st.StateHash, st.BinderHash, st.Provider, st.Target, st.PKCEVerifier, st.Nonce,
-		invite, terms, linkUser, returnSlug, now, now.Add(OAuthStateTTL)); err != nil {
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, st.StateHash, st.BinderHash, st.Provider, st.Target, st.PKCEVerifier, st.Nonce,
+		invite, terms, linkUser, linkSID, returnSlug, now, now.Add(OAuthStateTTL)); err != nil {
 		return fmt.Errorf("platformstore: create oauth state: %w", err)
 	}
 	return nil
@@ -144,7 +150,7 @@ WHERE state_hash = ? AND used_at IS NULL AND expires_at > ?`, now, stateHash, no
 	}
 	var row oauthStateRow
 	if err := s.db.GetContext(ctx, &row, `SELECT state_hash, binder_hash, provider, target, pkce_verifier, nonce,
-invite_hash, terms_version, link_user_id, return_slug, expires_at FROM oauth_state WHERE state_hash = ?`, stateHash); err != nil {
+invite_hash, terms_version, link_user_id, link_sid, return_slug, expires_at FROM oauth_state WHERE state_hash = ?`, stateHash); err != nil {
 		if isNoRows(err) {
 			return OAuthState{}, ErrOAuthStateInvalid
 		}
@@ -153,8 +159,9 @@ invite_hash, terms_version, link_user_id, return_slug, expires_at FROM oauth_sta
 	return OAuthState{
 		StateHash: row.StateHash, BinderHash: row.BinderHash, Provider: row.Provider, Target: row.Target,
 		PKCEVerifier: row.PKCEVerifier, Nonce: row.Nonce, InviteHash: row.InviteHash.String,
-		TermsVersion: row.TermsVersion.String, LinkUserID: row.LinkUserID.Int64, ReturnSlug: row.ReturnSlug.String,
-		ExpiresAt: row.ExpiresAt,
+		TermsVersion: row.TermsVersion.String, LinkUserID: row.LinkUserID.Int64, LinkSID: row.LinkSID.String,
+		ReturnSlug: row.ReturnSlug.String,
+		ExpiresAt:  row.ExpiresAt,
 	}, nil
 }
 

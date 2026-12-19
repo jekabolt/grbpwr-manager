@@ -395,8 +395,9 @@ type OperatorHandoff struct {
 }
 
 // ExchangeOperatorHandoff consumes an operator-entry hand-off for teamID and opens a team session
-// sid with no membership: the code's user must still be an active operator and the team active or
-// suspended. The team row (FOR SHARE) and the account are locked before the code (lock order at
+// sid with no membership, on the device of the console session that issued the code (its
+// parent_sid: logging the console out ends it): the code's user must still be an active operator
+// and the team active or suspended. The team row (FOR SHARE) and the account are locked before the code (lock order at
 // DeleteTeam): a delete either commits first (refused) or waits and revokes the session.
 // Everything wrong is ErrTokenInvalid (a provisioning team: ErrTeamNotReady, the code stays alive).
 func (s *Store) ExchangeOperatorHandoff(ctx context.Context, tokenHash string, teamID int64, sid string, now time.Time) (OperatorHandoff, error) {
@@ -444,7 +445,7 @@ WHERE token_hash = ? AND purpose = 'handoff' FOR UPDATE`, tokenHash); err != nil
 		if err := consumeTx(ctx, tx, t.ID, now); err != nil {
 			return err
 		}
-		if err := createSession(ctx, tx, sid, u.ID, teamID, SessionTeam, u.CredGen, now); err != nil {
+		if err := createSessionTx(ctx, tx, sid, u.ID, teamID, SessionTeam, t.ParentSID.String, u.CredGen, now); err != nil {
 			return err
 		}
 		res = OperatorHandoff{User: u, Team: tr.team()}

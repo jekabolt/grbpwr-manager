@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jekabolt/grbpwr-manager/internal/auth/jwt"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
 	"github.com/jekabolt/grbpwr-manager/proto/gen/auth"
 	"google.golang.org/grpc/codes"
@@ -284,11 +285,11 @@ func TestGoogleConnectFlow(t *testing.T) {
 	if err != nil || sl.GetTicket() == "" {
 		t.Fatalf("start = %v, %v", sl, err)
 	}
-	uid, team, err := f.svc.ConsumeLinkTicket(context.Background(), sl.GetTicket())
-	if err != nil || uid != 301 || team.Slug != "prof-alpha" {
+	uid, sid, team, err := f.svc.ConsumeLinkTicket(context.Background(), sl.GetTicket())
+	if err != nil || uid != 301 || sid != profAnnaTeamSID || team.Slug != "prof-alpha" {
 		t.Fatalf("consume = %d %+v %v", uid, team, err)
 	}
-	if _, _, err := f.svc.ConsumeLinkTicket(context.Background(), sl.GetTicket()); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, _, _, err := f.svc.ConsumeLinkTicket(context.Background(), sl.GetTicket()); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("second consume = %v", err)
 	}
 	// A root token's ticket returns to the root host.
@@ -296,7 +297,8 @@ func TestGoogleConnectFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if uid, team, err := f.svc.ConsumeLinkTicket(context.Background(), sr.GetTicket()); err != nil || uid != 301 || team.Slug != "" {
+	if uid, sid, team, err := f.svc.ConsumeLinkTicket(context.Background(), sr.GetTicket()); err != nil || uid != 301 ||
+		sid != profAnnaRootSID || team.Slug != "" {
 		t.Fatalf("root consume = %d %+v %v", uid, team, err)
 	}
 
@@ -305,7 +307,7 @@ func TestGoogleConnectFlow(t *testing.T) {
 			EmailVerified: true, EmailAuthoritative: true}
 	}
 	started := f.clock.Add(-time.Minute)
-	if key := f.svc.CompleteGoogleLink(context.Background(), 301, started, google("g-anna", "Anna.Other@gmail.com")); key != KeyLinked {
+	if key := f.svc.CompleteGoogleLink(context.Background(), 301, profAnnaTeamSID, started, google("g-anna", "Anna.Other@gmail.com")); key != KeyLinked {
 		t.Fatalf("complete = %q", key)
 	}
 	p, err := f.svc.GetMyProfile(alpha, anna, &auth.GetMyProfileRequest{})
@@ -314,10 +316,10 @@ func TestGoogleConnectFlow(t *testing.T) {
 	}
 	_, err = f.svc.StartGoogleLink(alpha, anna, &auth.StartGoogleLinkRequest{})
 	wantKey(t, err, codes.AlreadyExists, "already_linked", "connect twice")
-	if key := f.svc.CompleteGoogleLink(context.Background(), 302, started, google("g-anna", "anna.other@gmail.com")); key != KeyTaken {
+	if key := f.svc.CompleteGoogleLink(context.Background(), 302, profBorisTeamSID, started, google("g-anna", "anna.other@gmail.com")); key != KeyTaken {
 		t.Fatalf("someone else's Google = %q", key)
 	}
-	if key := f.svc.CompleteGoogleLink(context.Background(), 302, started, platformstore.ProviderSignIn{
+	if key := f.svc.CompleteGoogleLink(context.Background(), 302, profBorisTeamSID, started, platformstore.ProviderSignIn{
 		Provider: platformstore.ProviderGoogle, Subject: "g-boris", Email: "boris@corp.example", EmailVerified: true}); key != KeyUnverified {
 		t.Fatalf("unverified = %q", key)
 	}
@@ -329,7 +331,7 @@ func TestGoogleConnectFlow(t *testing.T) {
 	if p, _ := f.svc.GetMyProfile(alpha, anna, &auth.GetMyProfileRequest{}); p.GetProfile().GetGoogleEmail() != "" {
 		t.Fatal("still connected after disconnect")
 	}
-	if key := f.svc.CompleteGoogleLink(context.Background(), 302, started, google("g-boris", "boris@gmail.com")); key != KeyLinked {
+	if key := f.svc.CompleteGoogleLink(context.Background(), 302, profBorisTeamSID, started, google("g-boris", "boris@gmail.com")); key != KeyLinked {
 		t.Fatalf("boris connect = %q", key)
 	}
 	_, err = f.svc.UnlinkMyGoogle(alpha, boris, &auth.UnlinkMyGoogleRequest{})
@@ -342,14 +344,15 @@ func TestGoogleConnectFlow(t *testing.T) {
 	if _, err := f.svc.ChangeMyPassword(alpha, anna, &auth.ChangeMyPasswordRequest{CurrentPassword: profPassword, NewPassword: secNewPassword}); err != nil {
 		t.Fatal(err)
 	}
-	if key := f.svc.CompleteGoogleLink(context.Background(), 301, started, google("g-anna", "anna.other@gmail.com")); key != KeyExpired {
+	if key := f.svc.CompleteGoogleLink(context.Background(), 301, profAnnaTeamSID, started, google("g-anna", "anna.other@gmail.com")); key != KeyExpired {
 		t.Fatalf("connect older than the password change = %q", key)
 	}
 }
 
-// Signing out everywhere is the profile's «sign out other devices» and then log out: nothing of the
-// account stays live. Each step on its own ends only what it says.
-func TestLogOutEverywhere(t *testing.T) {
+// The profile's «sign out other devices» and then log out end every platform session of the
+// account; each step on its own ends only what it says. This is not signing out everywhere: legacy
+// team #1 tokens and credential_gen stay (a password change ends those).
+func TestSignOutOthersThenLogOut(t *testing.T) {
 	f := newFlow(t)
 	seedSecurity(t, f)
 	alpha := ctxFrom("10.9.0.1", "prof-alpha")
@@ -370,6 +373,76 @@ func TestLogOutEverywhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	if live() != 0 || f.revokedSIDs(profBorisTeamSID) != 0 {
-		t.Fatal("everywhere left a session live or ended boris")
+		t.Fatal("others + log out left a session live or ended boris")
+	}
+	if f.count(`SELECT credential_gen FROM platform_user WHERE id = 301`) != 0 {
+		t.Fatal("others + log out moved credential_gen")
+	}
+}
+
+// A legacy grbpwr team #1 token names no session, so its log out has no device of its own to end:
+// it ends the whole linked account and advances credential_gen, which kills it and every other
+// legacy token of the handle. One of an old generation, or of a handle with no account in team #1,
+// changes nothing.
+func TestLegacyLogOutEndsTheAccount(t *testing.T) {
+	f := newFlow(t)
+	seedSecurity(t, f)
+	for _, q := range []string{
+		`INSERT IGNORE INTO team (id, slug, name, status) VALUES (1, 'grbpwr', 'grbpwr', 'active')`,
+		`INSERT INTO team_member (team_id, user_id, role, status) VALUES (1, 301, 'member', 'active')`,
+	} {
+		if _, err := f.st.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacy := func(handle string, gen int64) string {
+		t.Helper()
+		tok, err := jwt.NewAdminTokenAt(f.svc.d.JWT, time.Hour, handle, false, nil, &jwt.IssueOpts{CredGen: gen}, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	ctx := ctxFrom("10.9.0.1", "")
+	live := func(uid int64) int {
+		return f.count(`SELECT COUNT(*) FROM user_session WHERE user_id = ? AND revoked_at IS NULL`, uid)
+	}
+	gen := func(uid int64) int {
+		return f.count(`SELECT credential_gen FROM platform_user WHERE id = ?`, uid)
+	}
+	annaLive, borisLive := live(301), live(302)
+	if annaLive < 2 || borisLive < 1 {
+		t.Fatalf("seeded %d / %d live sessions", annaLive, borisLive)
+	}
+
+	// boris has no account in team #1; anna's token of a generation she does not have is dead.
+	for _, tok := range []string{legacy("prof-boris", 0), legacy("prof-anna", 1)} {
+		if _, err := f.svc.SignOut(ctx, tok, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if live(301) != annaLive || live(302) != borisLive || gen(301) != 0 || gen(302) != 0 {
+		t.Fatal("a legacy token with nothing to end changed something")
+	}
+
+	// anna's live one: every session of hers ends, the edge drops them with the handle's
+	// generation, credential_gen advances; boris stays.
+	cur := legacy("prof-anna", 0)
+	if _, err := f.svc.SignOut(ctx, cur, false); err != nil {
+		t.Fatal(err)
+	}
+	if live(301) != 0 || gen(301) != 1 || len(f.teams.dropped["prof-anna"]) != annaLive || live(302) != borisLive {
+		t.Fatalf("legacy log out: %d live, gen %d, %d dropped", live(301), gen(301), len(f.teams.dropped["prof-anna"]))
+	}
+
+	// The same token again is of an old generation now: a session opened since stays.
+	if _, err := f.st.DB().Exec(`INSERT INTO user_session (sid, user_id, team_id, aud) VALUES ('s3legacyafter0000000000000000000', 301, NULL, 'root')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.SignOut(ctx, cur, false); err != nil {
+		t.Fatal(err)
+	}
+	if live(301) != 1 || gen(301) != 1 {
+		t.Fatal("a dead legacy token ended a session opened after it")
 	}
 }
