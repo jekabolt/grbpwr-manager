@@ -38,6 +38,7 @@ func TestPlatformRPCsOffWithoutControlPlane(t *testing.T) {
 		"GetSignInOptions":     func() error { _, err := s.GetSignInOptions(ctx, &auth.GetSignInOptionsRequest{}); return err },
 		"ExchangeSignInCode":   func() error { _, err := s.ExchangeSignInCode(ctx, &auth.ExchangeSignInCodeRequest{}); return err },
 		"SetTeamLogo":          func() error { _, err := s.SetTeamLogo(ctx, &auth.SetTeamLogoRequest{}); return err },
+		"GetTeamCard":          func() error { _, err := s.GetTeamCard(ctx, &auth.GetTeamCardRequest{}); return err },
 	}
 	for name, call := range calls {
 		if c := status.Code(call()); c != codes.Unimplemented {

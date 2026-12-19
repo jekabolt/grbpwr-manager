@@ -23,12 +23,15 @@ import (
 
 // The routes, under the /api/auth/oauth mount (teams O §3):
 //
-//	POST /{provider}/start   form: target=signin|invite|link [, invite_token, terms_accepted, ticket]
+//	POST /{provider}/start   form: target=signin|invite|link|join_link [, team, invite_token, link,
+//	                         terms_accepted, ticket]
 //	GET  /google/callback    Google's redirect (values in the query)
 //	POST /apple/callback     Apple's form_post (values in the body)
 //
 // A sign-in or invite callback always ends in a 303 to https://<PLATFORM_BASE_DOMAIN>/auth/oauth with
-// #code=<one-time sign-in code> or #error=<key>; there is no return-URL parameter. A Google connect
+// #code=<one-time sign-in code> or #error=<key>; there is no return-URL parameter. A sign-in started
+// on a team's address (team=<slug>) and a join link (target=join_link) end there too: the code
+// carries the team (handler_team.go), and a join link adds &join=<already_member|joined|pending>. A Google connect
 // from the profile (target=link, Google only, P0 §3.7) ends on the profile of the host its ticket was
 // issued on — https://<slug>.<base>/profile, or https://<base>/profile for a root token — with
 // ?google=<key>: linked, taken, already_linked, unverified, cancelled, expired or try_again.
@@ -71,6 +74,11 @@ const (
 	KeyLinked        = "linked"
 	KeyTaken         = "taken"
 	KeyAlreadyLinked = "already_linked"
+	// A join link's refusals besides expired (a dead link) and try_again: the JoinTeam RPC's words.
+	KeyTeamReadOnly  = "team_read_only"
+	KeyJoinQueueFull = "join_queue_full"
+	KeyNoAccess      = "no_access"
+	KeyConfirmEmail  = "confirm_email"
 )
 
 // linkKey is the ?google= value of a link completion's key; a key outside the set is try_again.
@@ -98,6 +106,10 @@ const (
 	outDisabled                               // the account is disabled
 	outUsePassword                            // an operator's account: password only
 	outAccountDeleted                         // the account is deleted, its restore window still runs
+	outTeamReadOnly                           // a join link of a suspended team
+	outJoinQueueFull                          // the team's join requests are full
+	outNoAccess                               // the account may not join by a link
+	outConfirmEmail                           // the account's email must be confirmed first
 	outLimited                                // the per-IP limiter
 	outInternal                               // anything else
 )
@@ -118,6 +130,14 @@ func (o outcome) key() string {
 		return KeyUsePassword
 	case outAccountDeleted:
 		return KeyAccountDeleted
+	case outTeamReadOnly:
+		return KeyTeamReadOnly
+	case outJoinQueueFull:
+		return KeyJoinQueueFull
+	case outNoAccess:
+		return KeyNoAccess
+	case outConfirmEmail:
+		return KeyConfirmEmail
 	default: // outTokenInvalid, outProviderUnreachable, outLimited, outInternal
 		return KeyTryAgain
 	}
@@ -138,6 +158,14 @@ func completionOutcome(key string) outcome {
 		return outUsePassword
 	case KeyAccountDeleted:
 		return outAccountDeleted
+	case KeyTeamReadOnly:
+		return outTeamReadOnly
+	case KeyJoinQueueFull:
+		return outJoinQueueFull
+	case KeyNoAccess:
+		return outNoAccess
+	case KeyConfirmEmail:
+		return outConfirmEmail
 	default:
 		return outInternal
 	}
@@ -173,6 +201,7 @@ type Flow interface {
 	// CompleteGoogleLink connects the verified identity to the account and answers the ?google= key;
 	// sid is the session that started the flow (it must still be live), startedAt when it began.
 	CompleteGoogleLink(ctx context.Context, userID int64, sid string, startedAt time.Time, in platformstore.ProviderSignIn) (key string)
+	TeamFlow
 }
 
 // Origins are the edge's origin rules (tenantbind.Binder): the root host for a sign-in, the
@@ -294,8 +323,16 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 	st := platformstore.OAuthState{Provider: name, Target: form.Get("target")}
 	switch st.Target {
 	case platformstore.OAuthTargetSignIn:
-		if !h.d.Origins.RootOriginAllowed(origin) {
+		if strings.TrimSpace(form.Get("team")) != "" {
+			if !h.startOnTeam(w, r, name, origin, form, &st) {
+				return
+			}
+		} else if !h.d.Origins.RootOriginAllowed(origin) {
 			plain(w, http.StatusForbidden, "origin not allowed")
+			return
+		}
+	case platformstore.OAuthTargetJoinLink:
+		if !h.startOnTeam(w, r, name, origin, form, &st) {
 			return
 		}
 	case platformstore.OAuthTargetInvite:
@@ -359,7 +396,7 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 		}
 		st.LinkUserID, st.LinkSID, st.ReturnSlug = uid, sid, team.Slug
 	default:
-		plain(w, http.StatusBadRequest, "target must be signin, invite or link")
+		plain(w, http.StatusBadRequest, "target must be signin, invite, link or join_link")
 		return
 	}
 	// The origin passed its rule: the canonical form (the binder's) keys the bucket, so case
@@ -470,10 +507,16 @@ func (h *Handler) callback(name string) http.HandlerFunc {
 			EmailAuthoritative: id.EmailAuthoritative,
 			PrivateEmail:       id.PrivateEmail,
 		}
-		var signInCode, key string
+		var signInCode, key, join string
 		switch row.Target {
 		case platformstore.OAuthTargetSignIn:
+			if row.ReturnSlug != "" {
+				signInCode, key = h.d.Flow.CompleteProviderSignInOnTeam(ctx, row.ReturnSlug, in)
+				break
+			}
 			signInCode, key = h.d.Flow.CompleteProviderSignIn(ctx, in)
+		case platformstore.OAuthTargetJoinLink:
+			signInCode, join, key = h.completeJoinLink(ctx, row, in)
 		case platformstore.OAuthTargetInvite:
 			signInCode, key = h.d.Flow.AcceptInviteWithProvider(ctx, row.InviteHash, row.TermsVersion, in)
 		case platformstore.OAuthTargetLink:
@@ -493,7 +536,7 @@ func (h *Handler) callback(name string) http.HandlerFunc {
 			h.fail(w, r, name, completionOutcome(key))
 			return
 		}
-		seeOther(w, h.resultURL+"#code="+url.QueryEscape(signInCode))
+		seeOther(w, h.resultURL+"#code="+url.QueryEscape(signInCode)+joinFragment(join))
 	}
 }
 

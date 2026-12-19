@@ -56,6 +56,45 @@ func TestOAuthStateSpentOnce(t *testing.T) {
 	if got, err := st.ConsumeOAuthState(ctx, hex64('e'), now); err != nil || got.InviteHash != hex64('f') || got.TermsVersion != "2026-11" {
 		t.Fatalf("invite state %+v %v", got, err)
 	}
+	// A sign-in started on a team's address carries its slug back (accounts-flow S4).
+	team := in
+	team.StateHash, team.ReturnSlug = hex64('g'), "acme"
+	if err := st.CreateOAuthState(ctx, team, now); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.ConsumeOAuthState(ctx, hex64('g'), now); err != nil || got.ReturnSlug != "acme" || got.Target != platformstore.OAuthTargetSignIn {
+		t.Fatalf("team sign-in state %+v %v", got, err)
+	}
+	// A join-link start carries the team, the link and the terms version back.
+	join := in
+	join.StateHash, join.Target, join.ReturnSlug, join.JoinLink, join.TermsVersion = hex64('h'), platformstore.OAuthTargetJoinLink, "acme", "join-link-value", "2026-11"
+	if err := st.CreateOAuthState(ctx, join, now); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.ConsumeOAuthState(ctx, hex64('h'), now); err != nil || got.Target != platformstore.OAuthTargetJoinLink ||
+		got.ReturnSlug != "acme" || got.JoinLink != "join-link-value" || got.TermsVersion != "2026-11" {
+		t.Fatalf("join-link state %+v %v", got, err)
+	}
+	// Shapes that are refused: a join link without its team or its link, a link outside a join
+	// target, one too long, an invite carrying a team slug.
+	bad := func(what string, mut func(*platformstore.OAuthState)) {
+		t.Helper()
+		b := in
+		b.StateHash = hex64('i')
+		mut(&b)
+		if err := st.CreateOAuthState(ctx, b, now); err == nil {
+			t.Errorf("%s: stored", what)
+		}
+	}
+	bad("join link without a team", func(b *platformstore.OAuthState) { b.Target, b.JoinLink = platformstore.OAuthTargetJoinLink, "x" })
+	bad("join link without a link", func(b *platformstore.OAuthState) { b.Target, b.ReturnSlug = platformstore.OAuthTargetJoinLink, "acme" })
+	bad("a link on a sign-in", func(b *platformstore.OAuthState) { b.JoinLink, b.ReturnSlug = "x", "acme" })
+	bad("a link too long", func(b *platformstore.OAuthState) {
+		b.Target, b.ReturnSlug, b.JoinLink = platformstore.OAuthTargetJoinLink, "acme", strings.Repeat("x", 129)
+	})
+	bad("an invite with a team", func(b *platformstore.OAuthState) {
+		b.Target, b.InviteHash, b.TermsVersion, b.ReturnSlug = platformstore.OAuthTargetInvite, hex64('f'), "2026-11", "acme"
+	})
 }
 
 // oauthWorld adds to seedConsole: dis (disabled), pen (pending, with a pending team that has a

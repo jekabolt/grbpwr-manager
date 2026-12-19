@@ -145,6 +145,8 @@ type authRateLimiter struct {
 	ip     *ratelimit.Limiter
 	user   *ratelimit.Limiter
 	logoIP *ratelimit.Limiter
+	// cardIP is GetTeamCard's per-IP limit: the logo route's size, its own bucket.
+	cardIP *ratelimit.Limiter
 }
 
 func newAuthRateLimiter() *authRateLimiter {
@@ -152,6 +154,7 @@ func newAuthRateLimiter() *authRateLimiter {
 		ip:     ratelimit.NewLimiter(authRateWindow, authMaxPerIP),
 		user:   ratelimit.NewLimiter(authRateWindow, authMaxPerUser),
 		logoIP: ratelimit.NewLimiter(authRateWindow, teamLogoMaxPerIP),
+		cardIP: ratelimit.NewLimiter(authRateWindow, teamLogoMaxPerIP),
 	}
 }
 
@@ -160,6 +163,7 @@ func (l *authRateLimiter) stop() {
 	l.ip.Stop()
 	l.user.Stop()
 	l.logoIP.Stop()
+	l.cardIP.Stop()
 }
 
 // check applies the per-IP limit always and, when a username is supplied, the

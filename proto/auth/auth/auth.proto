@@ -204,6 +204,14 @@ service AuthService {
     };
   }
 
+  // GetTeamCard is a team's public card by its address: its name and logo (public, per-IP limit).
+  rpc GetTeamCard(GetTeamCardRequest) returns (GetTeamCardResponse) {
+    option (google.api.http) = {
+      post: "/api/auth/get-team-card"
+      body: "*"
+    };
+  }
+
   // SetTeamLogo sets or removes the logo of the calling team (team session, owner only).
   rpc SetTeamLogo(SetTeamLogoRequest) returns (SetTeamLogoResponse) {
     option (google.api.http) = {
@@ -707,8 +715,24 @@ message ExchangeSignInCodeResponse {
   // token is a root token, valid for 30 days from sign-in.
   string token = 1;
   repeated TeamRef teams = 2;
-  // enter_team_slug is set when an invite was accepted with a provider: IssueHandoff to that team.
+  // enter_team_slug names the team to enter (IssueHandoff) after a provider sign-in that went there:
+  // an invite accepted, a join link that let the person in, or a sign-in started on the address of a
+  // team the person is a member of. Empty: stay on the site.
   string enter_team_slug = 3;
+  // email is the signed-in account's address.
+  string email = 4;
+}
+
+message GetTeamCardRequest {
+  // slug is the team's address (the host label).
+  string slug = 1;
+}
+
+message GetTeamCardResponse {
+  // name is the team's name.
+  string name = 1;
+  // logo_url is the team's logo; empty when it has none.
+  string logo_url = 2;
 }
 
 message SetTeamLogoRequest {

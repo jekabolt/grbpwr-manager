@@ -4245,7 +4245,7 @@ func (c *Client) VoidShippingLabel(ctx context.Context, in *admin.VoidShippingLa
 	return out, nil
 }
 
-// ---- auth (40 rpc) ----
+// ---- auth (41 rpc) ----
 
 func (c *Client) AuthAcceptInvite(ctx context.Context, in *auth.AcceptInviteRequest) (*auth.AcceptInviteResponse, error) {
 	out := new(auth.AcceptInviteResponse)
@@ -4362,6 +4362,14 @@ func (c *Client) AuthGetMyProfile(ctx context.Context, in *auth.GetMyProfileRequ
 func (c *Client) AuthGetSignInOptions(ctx context.Context, in *auth.GetSignInOptionsRequest) (*auth.GetSignInOptionsResponse, error) {
 	out := new(auth.GetSignInOptionsResponse)
 	if err := c.call(ctx, "POST", "/api/auth/get-sign-in-options", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) AuthGetTeamCard(ctx context.Context, in *auth.GetTeamCardRequest) (*auth.GetTeamCardResponse, error) {
+	out := new(auth.GetTeamCardResponse)
+	if err := c.call(ctx, "POST", "/api/auth/get-team-card", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil

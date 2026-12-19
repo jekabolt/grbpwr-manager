@@ -54,6 +54,9 @@ type fakeFlow struct {
 	linkKey    string
 	ticketsUse int
 	links      []linkCall
+
+	// The team-address flows (handler_team_test.go).
+	team teamSide
 }
 
 type acceptCall struct {
@@ -307,6 +310,10 @@ func TestKeyTable(t *testing.T) {
 		{outDisabled, "disabled"},
 		{outUsePassword, "use_password"},
 		{outAccountDeleted, "account_deleted"},
+		{outTeamReadOnly, "team_read_only"},
+		{outJoinQueueFull, "join_queue_full"},
+		{outNoAccess, "no_access"},
+		{outConfirmEmail, "confirm_email"},
 		{outLimited, "try_again"},
 		{outInternal, "try_again"},
 	}
@@ -320,8 +327,8 @@ func TestKeyTable(t *testing.T) {
 		}
 		keys[r.o.key()] = true
 	}
-	if len(keys) != 8 {
-		t.Errorf("the table reaches %d keys, want the eight: %v", len(keys), keys)
+	if len(keys) != 12 {
+		t.Errorf("the table reaches %d keys, want the twelve: %v", len(keys), keys)
 	}
 	if got := outcome(0).key(); got != KeyTryAgain {
 		t.Errorf("an unset outcome answers %q", got)
@@ -329,7 +336,9 @@ func TestKeyTable(t *testing.T) {
 	completions := map[string]string{
 		KeyUnverified: "unverified", KeyInviteMismatch: "invite_mismatch", KeyExpired: "expired",
 		KeyDisabled: "disabled", KeyUsePassword: "use_password", KeyTryAgain: "try_again",
-		KeyAccountDeleted: "account_deleted", KeyCancelled: "try_again", "": "try_again", "something_new": "try_again",
+		KeyAccountDeleted: "account_deleted", KeyCancelled: "try_again",
+		KeyTeamReadOnly: "team_read_only", KeyJoinQueueFull: "join_queue_full", KeyNoAccess: "no_access",
+		KeyConfirmEmail: "confirm_email", "": "try_again", "something_new": "try_again",
 	}
 	for k, want := range completions {
 		if got := completionOutcome(k).key(); got != want {
@@ -429,7 +438,7 @@ func TestStartOriginPerTarget(t *testing.T) {
 		want               int
 	}{
 		{"signin from root", "target=signin", rootOrigin, http.StatusSeeOther},
-		{"signin from a team host", "target=signin", acmeOrigin, http.StatusForbidden},
+		{"signin from a team host without its team", "target=signin", acmeOrigin, http.StatusForbidden},
 		{"signin without origin", "target=signin", "", http.StatusForbidden},
 		{"signin from elsewhere", "target=signin", "https://evil.example", http.StatusForbidden},
 		{"invite from its team host", invite, acmeOrigin, http.StatusSeeOther},

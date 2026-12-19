@@ -59,8 +59,17 @@ func (s *Service) GetSignInOptions(_ context.Context, _ *auth.GetSignInOptionsRe
 // KeyDisabled, KeyUsePassword, KeyTryAgain) is non-empty. The rules are platformstore's
 // CompleteProviderSignIn; the email is normalised here ("" when it is not a usable address).
 func (s *Service) CompleteProviderSignIn(ctx context.Context, in platformstore.ProviderSignIn) (code, key string) {
+	code, _, key = s.completeProviderSignIn(ctx, in, 0, "")
+	return code, key
+}
+
+// completeProviderSignIn is CompleteProviderSignIn with the account it signed in: enterTeamID > 0
+// puts that team on the sign-in code (the exchange answers it as enter_team_slug only while the
+// account is a live member of it), termsVersion is stored on a new account (provider_team.go).
+func (s *Service) completeProviderSignIn(ctx context.Context, in platformstore.ProviderSignIn, enterTeamID int64,
+	termsVersion string) (code string, userID int64, key string) {
 	if s.usable() != nil {
-		return "", KeyTryAgain
+		return "", 0, KeyTryAgain
 	}
 	email, err := NormalizeEmail(in.Email)
 	if err != nil {
@@ -73,26 +82,28 @@ func (s *Service) CompleteProviderSignIn(ctx context.Context, in platformstore.P
 	raw, hash, err := NewToken()
 	if err != nil {
 		s.log(ctx, "sign-in code", err)
-		return "", KeyTryAgain
+		return "", 0, KeyTryAgain
 	}
 	res, err := s.d.Store.CompleteProviderSignIn(ctx, in, platformstore.ProviderParams{
 		Now: now, Email: email, HandleBase: HandleBase(email), UnusableHash: UnusableHash(s.d.Hasher),
-		Code: platformstore.NewToken{Purpose: PurposeSignIn, TokenHash: hash, ExpiresAt: now.Add(SignInCodeTTL)},
+		Code: platformstore.NewToken{TeamID: enterTeamID, Purpose: PurposeSignIn, TokenHash: hash,
+			ExpiresAt: now.Add(SignInCodeTTL)},
+		TermsVersion: termsVersion,
 	})
 	switch {
 	case errors.Is(err, platformstore.ErrProviderUnverified):
-		return "", KeyUnverified
+		return "", 0, KeyUnverified
 	case errors.Is(err, platformstore.ErrProviderDisabled):
-		return "", KeyDisabled
+		return "", 0, KeyDisabled
 	case errors.Is(err, platformstore.ErrProviderOperator):
-		return "", KeyUsePassword
+		return "", 0, KeyUsePassword
 	case errors.Is(err, platformstore.ErrAccountDeleted):
-		return "", KeyAccountDeleted
+		return "", 0, KeyAccountDeleted
 	case errors.Is(err, platformstore.ErrTokenInvalid):
-		return "", KeyTryAgain
+		return "", 0, KeyTryAgain
 	case err != nil:
 		s.log(ctx, "provider sign-in", err)
-		return "", KeyTryAgain
+		return "", 0, KeyTryAgain
 	}
 	s.revoked(ctx, res.SIDs)
 	switch {
@@ -103,7 +114,7 @@ func (s *Service) CompleteProviderSignIn(ctx context.Context, in platformstore.P
 	case res.Linked:
 		s.audit(ctx, res.UserID, 0, "oauth_link", map[string]string{"provider": in.Provider})
 	}
-	return raw, ""
+	return raw, res.UserID, ""
 }
 
 // IssueSignInCode gives an active, non-operator account a fresh sign-in code (60 s) outside a
@@ -166,7 +177,7 @@ func (s *Service) ExchangeSignInCode(ctx context.Context, req *auth.ExchangeSign
 		s.log(ctx, "member teams", err)
 		return nil, errInternal()
 	}
-	resp := &auth.ExchangeSignInCodeResponse{Token: tok, Teams: s.teamRefs(teams)}
+	resp := &auth.ExchangeSignInCodeResponse{Token: tok, Teams: s.teamRefs(teams), Email: res.User.Email.String}
 	if res.EnterTeamID > 0 {
 		for _, t := range teams {
 			if t.TeamID == res.EnterTeamID {
