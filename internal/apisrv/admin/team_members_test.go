@@ -31,8 +31,8 @@ func TestUnitDefaultInvitePermissions(t *testing.T) {
 	for _, p := range perms {
 		got[p.Section] = p.Access
 	}
-	require.Equal(t, entity.AccessWrite, got[rbac.SectionProducts])
-	require.Equal(t, entity.AccessWrite, got[rbac.SectionOrders])
+	require.NotContains(t, got, rbac.SectionProducts, "the shop is not in the workshop grant")
+	require.NotContains(t, got, rbac.SectionOrders, "the shop is not in the workshop grant")
 	require.Equal(t, entity.AccessWrite, got[rbac.SectionDictionaries], "core sections are always granted")
 	require.NotContains(t, got, rbac.SectionAccounts, "accounts is never a default grant")
 	require.NotContains(t, got, rbac.SectionPromo, "a switched-off feature's section is not granted")
@@ -68,7 +68,7 @@ func TestUnitNewMemberGrant(t *testing.T) {
 	orig := newMemberGrant
 	t.Cleanup(func() { newMemberGrant = orig })
 	// The value in force today.
-	require.Nil(t, orig, "write in everything the team has on")
+	require.Equal(t, grantWorkshop, orig, "shared + workshop with costing; no shop, no money")
 
 	newMemberGrant = grantEverything
 	require.Equal(t, sectionKeys(all), keys(DefaultInvitePermissions(all)))
@@ -228,7 +228,8 @@ func TestTeamMembersFlow(t *testing.T) {
 	require.NoError(t, err)
 	var perms string
 	require.NoError(t, st.DB().Get(&perms, `SELECT permissions FROM team_invite WHERE email = 'new@x.io'`))
-	require.Contains(t, perms, `"products"`)
+	require.NotContains(t, perms, `"products"`, "the workshop grant has no shop")
+	require.Contains(t, perms, `"dictionaries"`)
 	require.NotContains(t, perms, `"accounts"`)
 
 	list, err := s.ListTeamMembers(ann, &pb_admin.ListTeamMembersRequest{})

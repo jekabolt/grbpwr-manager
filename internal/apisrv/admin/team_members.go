@@ -83,7 +83,7 @@ var (
 // and a join request approved by the link take it (DefaultInvitePermissions), and nothing else does.
 // A role change never grants: an owner made a member has no zones until an owner grants some.
 // Change the default here, in this one line.
-var newMemberGrant = grantEverything
+var newMemberGrant = grantWorkshop
 
 // DefaultInvitePermissions is a new member's grant (teams §3): write on every section of the team's
 // grantable set (teamSections: every section whose feature is on for the team or is core, except
