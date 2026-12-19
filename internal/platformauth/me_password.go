@@ -3,6 +3,7 @@ package platformauth
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strconv"
 
 	"github.com/jekabolt/grbpwr-manager/internal/middleware"
@@ -108,6 +109,14 @@ func (s *Service) ChangeMyPassword(ctx context.Context, token string, req *auth.
 	if !p.PasswordSet {
 		action = "password_set"
 	}
-	s.audit(ctx, c.UserID, c.TeamID, action, map[string]string{"signed_out": strconv.Itoa(res.Devices)})
+	detail := map[string]string{"signed_out": strconv.Itoa(res.Devices)}
+	if res.Unmarked {
+		// An account with no email: its own change lifted a team owner's mark (and ended every
+		// other device).
+		detail["mark_lifted"] = "true"
+		slog.Default().InfoContext(ctx, "platformauth: own password change lifted the team-set mark of an account with no email",
+			slog.String("handle", res.Handle))
+	}
+	s.audit(ctx, c.UserID, c.TeamID, action, detail)
 	return &auth.ChangeMyPasswordResponse{PasswordChangedAt: timestamppb.New(now), SignedOut: int32(res.Devices)}, nil
 }

@@ -3,6 +3,7 @@ package platformstore_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -587,13 +588,21 @@ func TestMarkedAccountResetsAfterTeamDeleted(t *testing.T) {
 }
 
 // An account with no email (every team #1 account) may have its password set by its team's owner
-// and is marked as anyone; it has no letter to lift the mark. It joins no other team either way:
-// the join link needs a confirmed address, and an invite names an address, never this account —
-// marked or not (the S2 decision on emailless accounts rests on this test).
+// and is marked as anyone; it has no letter to lift the mark (its own profile change does:
+// TestOwnChangeLiftsMarkWithoutEmail). It joins no other team either way: the join link and the
+// approval of a request it made before need a confirmed address, and an invite names an address,
+// never this account — marked or not (the S2 decision on emailless accounts rests on this test).
 func TestEmaillessAccountJoinsNoOtherTeam(t *testing.T) {
 	st := openFresh(t)
 	ctx := context.Background()
 	now, token := seedSetTeam(t, st)
+	// A request to join acme, made while the account still had its address.
+	asked, err := st.JoinTeam(ctx, platformstore.JoinDecisionParams{TeamID: 2, UserID: 104, Token: token, Pepper: joinPepper, Now: now,
+		RequestLink: "https://acme.example/workspace#people"})
+	if err != nil || asked.State != platformstore.JoinPending {
+		t.Fatalf("join request with the address = %+v, %v", asked, err)
+	}
+	request := pendingRequest(t, st, now)
 	s23Exec(t, st, `UPDATE platform_user SET email = NULL WHERE id = 104`) // email_verified_at stays: the address alone
 	s23Exec(t, st, `INSERT INTO platform_identity (user_id, provider, subject, email) VALUES (104, 'google', 'g-104', 'gone@x.io')`)
 
@@ -602,6 +611,13 @@ func TestEmaillessAccountJoinsNoOtherTeam(t *testing.T) {
 		if _, err := st.JoinTeam(ctx, platformstore.JoinDecisionParams{TeamID: 2, UserID: 104, Token: token, Pepper: joinPepper, Now: at,
 			RequestLink: "https://acme.example/workspace#people"}); !errors.Is(err, platformstore.ErrJoinConfirmEmail) {
 			t.Fatalf("%s: join by link = %v, want ErrJoinConfirmEmail", state, err)
+		}
+		// The owner approves the request made with the address: refused, the request stays pending.
+		if _, err := approveInAcme(st, request, at, nil); !errors.Is(err, platformstore.ErrJoinConfirmEmail) {
+			t.Fatalf("%s: approve the request = %v, want ErrJoinConfirmEmail", state, err)
+		}
+		if n := countRows(t, st, `SELECT COUNT(*) FROM team_join_request WHERE id = ? AND status = 'pending'`, request); n != 1 {
+			t.Fatalf("%s: the refused approval changed the request: %d", state, n)
 		}
 		s23Exec(t, st, `INSERT INTO team_invite (team_id, email, role, permissions, token_hash, invited_by, expires_at) VALUES
  (2, 'gone@x.io', 'member', '[]', ?, 101, '2099-01-01'), (2, 'gone@x.io', 'member', '[]', ?, 101, '2099-01-01')`, hex64(inviteA), hex64(inviteB))
@@ -622,8 +638,8 @@ func TestEmaillessAccountJoinsNoOtherTeam(t *testing.T) {
 		}
 		if n := countRows(t, st, `SELECT
  (SELECT COUNT(*) FROM team_member WHERE user_id = 104 AND team_id <> 5)
- + (SELECT COUNT(*) FROM team_join_request WHERE user_id = 104)
- + (SELECT COUNT(*) FROM platform_user WHERE email = 'gone@x.io')`); n != 0 {
+ + (SELECT COUNT(*) FROM team_join_request WHERE user_id = 104 AND id <> ?)
+ + (SELECT COUNT(*) FROM platform_user WHERE email = 'gone@x.io')`, request); n != 0 {
 			t.Fatalf("%s: a refused path left %d rows", state, n)
 		}
 	}
@@ -642,4 +658,85 @@ func TestEmaillessAccountJoinsNoOtherTeam(t *testing.T) {
 		t.Fatalf("letters after a set without an email = %d, want %d", n, letters)
 	}
 	tries("marked", now.Add(3*time.Minute), 'u', 'v')
+}
+
+// An account with no email has no letter to reset by: its own profile change of the password it has
+// lifts a team owner's mark in the same transaction and ends every other device, asked or not (the
+// orchestrator's decision of 19.12). With an email the same change keeps the mark (only a reset by
+// letter lifts it); a refused check changes nothing; a set (no password the person can type, no
+// current one to check) lifts nothing.
+func TestOwnChangeLiftsMarkWithoutEmail(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	now, _ := seedSetTeam(t, st)
+	// Well-formed hashes: passwords the person can type (passwordSet).
+	pw := func(n int) string { return fmt.Sprintf("PBKDF2$sha256$1000$c2FsdA==$a2V5%d", n) }
+	if _, err := setByAlfa(st, 106, pw(1), now.Add(time.Minute)); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud) VALUES (?, 104, NULL, 'root'), (?, 104, NULL, 'root')`,
+		sid("xmine"), sid("xother"))
+	change := func(hash string, signOutOthers bool, verify error, at time.Time) (platformstore.PasswordChanged, error) {
+		return st.ChangePassword(ctx, platformstore.PasswordChange{UserID: 104, Hash: hash, KeepChain: sid("xmine"),
+			SignOutOthers: signOutOthers, Live: s23Live(now), Verify: func(string, bool) error { return verify }, Now: at})
+	}
+	marked := func() bool {
+		return countRows(t, st, `SELECT COUNT(*) FROM platform_user WHERE id = 104 AND password_set_team = 5 AND password_set_by = 106
+ AND password_set_at IS NOT NULL`) == 1
+	}
+	revoked := func(name string) bool {
+		return countRows(t, st, `SELECT COUNT(*) FROM user_session WHERE sid = ? AND revoked_at IS NOT NULL`, sid(name)) == 1
+	}
+	hashIs := func(h string) bool {
+		return countRows(t, st, `SELECT COUNT(*) FROM platform_user WHERE id = 104 AND password_hash = ?`, h) == 1
+	}
+
+	// With an email: the change goes through, the mark stays, no other device ends unasked.
+	res, err := change(pw(2), false, nil, now.Add(2*time.Minute))
+	if err != nil || res.Unmarked || len(res.SIDs) != 0 {
+		t.Fatalf("change with an email = %+v, %v", res, err)
+	}
+	if !marked() || revoked("xother") {
+		t.Fatalf("change with an email: marked %v, other device ended %v", marked(), revoked("xother"))
+	}
+
+	// Without an email: a refused check changes nothing.
+	s23Exec(t, st, `UPDATE platform_user SET email = NULL WHERE id = 104`)
+	if _, err := change(pw(3), false, errors.New("wrong current password"), now.Add(3*time.Minute)); !errors.Is(err, platformstore.ErrPasswordMismatch) {
+		t.Fatalf("refused check = %v, want ErrPasswordMismatch", err)
+	}
+	if !marked() || !hashIs(pw(2)) || revoked("xother") {
+		t.Fatalf("a refused check changed: marked %v, hash kept %v, other device ended %v", marked(), hashIs(pw(2)), revoked("xother"))
+	}
+
+	// A set over a password the person cannot type (no current one to check): the mark stays.
+	s23Exec(t, st, `UPDATE platform_user SET password_hash = '!unusable' WHERE id = 104`)
+	res, err = change(pw(4), false, nil, now.Add(4*time.Minute))
+	if err != nil || res.Unmarked || !marked() || revoked("xother") {
+		t.Fatalf("set without a password = %+v, %v; marked %v, other device ended %v", res, err, marked(), revoked("xother"))
+	}
+
+	// The person's own change of the password it has: the mark goes in the same commit and every
+	// other device ends though the request did not ask.
+	res, err = change(pw(5), false, nil, now.Add(5*time.Minute))
+	if err != nil || !res.Unmarked || len(res.SIDs) != 1 || res.SIDs[0] != sid("xother") {
+		t.Fatalf("own change without an email = %+v, %v", res, err)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_user WHERE id = 104 AND password_set_team IS NULL AND password_set_by IS NULL
+ AND password_set_at IS NULL AND password_hash = ?`, pw(5)); n != 1 {
+		t.Fatalf("mark left after the own change: %d", n)
+	}
+	if !revoked("xother") || revoked("xmine") {
+		t.Fatalf("own change: other device ended %v, this one ended %v", revoked("xother"), revoked("xmine"))
+	}
+	// Nothing left to lift.
+	if res, err := change(pw(6), false, nil, now.Add(6*time.Minute)); err != nil || res.Unmarked {
+		t.Fatalf("second change = %+v, %v", res, err)
+	}
+	// Unmarked, it creates a team of its own from the session it changed the password on.
+	own := newTeam(104, "mine", now.Add(7*time.Minute))
+	own.RootSID = sid("xmine")
+	if _, err := st.CreateTeam(ctx, own); err != nil {
+		t.Fatalf("own team after the change: %v", err)
+	}
 }

@@ -106,11 +106,19 @@ type PasswordChanged struct {
 	// Handle and TeamOne: a team #1 member's admins row mirrors the new hash.
 	Handle  string
 	TeamOne bool
+	// Unmarked: the change lifted a team owner's mark (password_set_team) from an account with no
+	// email, and every other device was signed out with it (ChangePassword).
+	Unmarked bool
 }
 
 // ChangePassword changes or sets an active account's password in one transaction: the account FOR
 // UPDATE, Verify against its hash, then changeCredentialsKeepChainTx. ErrUserNotFound when the
 // account is missing or not active.
+//
+// An account with no email (email IS NULL) has no letter to reset by, so its own change of a
+// password it has (the current one checked) lifts a team owner's mark, read and cleared under the
+// same lock, and ends every other device whatever SignOutOthers says (the S2 decision of 19.12).
+// An account with an email keeps the mark: only a reset by letter or code lifts it (resetTx).
 func (s *Store) ChangePassword(ctx context.Context, p PasswordChange) (PasswordChanged, error) {
 	switch {
 	case p.UserID <= 0 || p.Verify == nil:
@@ -136,16 +144,30 @@ func (s *Store) ChangePassword(ctx context.Context, p PasswordChange) (PasswordC
 		if err := p.Verify(u.PasswordHash, set); err != nil {
 			return fmt.Errorf("%w: %w", ErrPasswordMismatch, err)
 		}
-		c, err := changeCredentialsKeepChainTx(ctx, tx, u.ID, p.Hash, p.KeepChain, p.SignOutOthers, p.Live, p.Now)
+		lift := !u.Email.Valid && u.PasswordSetTeam.Valid && set
+		c, err := changeCredentialsKeepChainTx(ctx, tx, u.ID, p.Hash, p.KeepChain, p.SignOutOthers || lift, p.Live, p.Now)
 		if err != nil {
 			return err
+		}
+		unmarked := false
+		if lift {
+			r, err := tx.ExecContext(ctx, `UPDATE platform_user SET password_set_team = NULL, password_set_by = NULL,
+password_set_at = NULL WHERE id = ? AND email IS NULL AND password_set_team IS NOT NULL`, u.ID)
+			if err != nil {
+				return fmt.Errorf("platformstore: lift password mark: %w", err)
+			}
+			n, err := r.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("platformstore: lift password mark: %w", err)
+			}
+			unmarked = n == 1
 		}
 		var n int
 		if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) FROM team_member WHERE team_id = 1 AND user_id = ? AND status = 'active'`,
 			u.ID); err != nil {
 			return fmt.Errorf("platformstore: team one membership: %w", err)
 		}
-		out = PasswordChanged{Gen: c.Gen, SIDs: c.SIDs, Devices: c.Devices, Handle: u.Handle, TeamOne: n > 0}
+		out = PasswordChanged{Gen: c.Gen, SIDs: c.SIDs, Devices: c.Devices, Handle: u.Handle, TeamOne: n > 0, Unmarked: unmarked}
 		return nil
 	})
 	if err != nil {
