@@ -403,14 +403,27 @@ func nullID(id int64) any {
 	return id
 }
 
-// resetLettersSinceTx counts only the reset letters to email since: the cap of the reset paths
-// (RequestPasswordReset, SendMemberReset). Invites, verify and join letters never use up a reset's
-// place: a stranger team inviting a marked person's address must not keep the mark on by leaving
-// no letter to reset by. The other letters still count the resets (lettersSinceTx).
-func resetLettersSinceTx(ctx context.Context, tx *sqlx.Tx, email string, since time.Time) (int, error) {
+// ResetLetterWindow is the reset letters' cap window (resetLettersTx). A reset link lives at least
+// this long (platformauth.ResetTTL, pinned by its test): a cap still counting letters whose links
+// had died would leave the person no live link to reset by until the window moved on.
+const ResetLetterWindow = time.Hour
+
+// resetLettersTx counts the reset letters to the account's address in the last ResetLetterWindow
+// sent after its last password change: the cap of the reset paths (RequestPasswordReset,
+// SendMemberReset). Every password write (own, an admin's, by a reset letter, by the master
+// password) expires each unused reset letter (changeCredentialsTx), so a letter from before it holds
+// no live link and holds no place either: else a stranger's three «forgot password» letters, then an
+// admin's set, would leave neither the person nor the admin a live link for the rest of the hour.
+// Each new reset letter retires the one before (insertTokenTx) and wrong codes burn none, so while
+// the cap is full the latest letter's link is live. Invites, verify and join letters never take a
+// reset's place: a stranger team inviting a marked person's address must not keep the mark on by
+// leaving no letter to reset by. The other letters still count the resets (lettersSinceTx).
+func resetLettersTx(ctx context.Context, tx *sqlx.Tx, u User, now time.Time) (int, error) {
 	var n int
-	if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) FROM platform_email
-WHERE to_email = ? AND template = 'reset' AND created_at > ?`, email, since); err != nil {
+	if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) FROM platform_email e JOIN platform_user u ON u.id = ?
+WHERE e.to_email = ? AND e.template = 'reset' AND e.created_at > ?
+AND (u.password_changed_at IS NULL OR e.created_at > u.password_changed_at)`,
+		u.ID, u.Email.String, now.Add(-ResetLetterWindow)); err != nil {
 		return 0, fmt.Errorf("platformstore: count reset letters: %w", err)
 	}
 	return n, nil
@@ -718,7 +731,8 @@ WHERE created_by = ? AND status = 'pending' AND pending_expires_at > ? ORDER BY 
 }
 
 // RequestPasswordReset queues a reset letter for an active account, at most maxPerHour reset letters
-// to the address an hour (resetLettersSinceTx). It reports whether one was queued.
+// to the address an hour, counted from its last password change (resetLettersTx). It reports
+// whether one was queued.
 func (s *Store) RequestPasswordReset(ctx context.Context, email string, now time.Time, maxPerHour int, mk MakeLetter) (bool, error) {
 	sent := false
 	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
@@ -732,7 +746,7 @@ func (s *Store) RequestPasswordReset(ctx context.Context, email string, now time
 		if u.Status != UserActive {
 			return nil
 		}
-		n, err := resetLettersSinceTx(ctx, tx, email, now.Add(-time.Hour))
+		n, err := resetLettersTx(ctx, tx, u, now)
 		if err != nil {
 			return err
 		}
