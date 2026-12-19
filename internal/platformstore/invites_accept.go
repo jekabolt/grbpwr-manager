@@ -88,8 +88,9 @@ type AcceptParams struct {
 	// (teams O §2, lane O3): the provider must vouch for the invited email (verified, authoritative,
 	// ProviderEmail equal to it) and its identity, when already known, must be that account's,
 	// otherwise ErrInviteMismatch. An existing active account joins with its password untouched and
-	// the identity linked; a pending one is claimed as a provider sign-in claims it; no account → a
-	// new one as a provider sign-up creates it (unusable password), terms still required. An
+	// the identity linked; a pending one is claimed as a provider sign-in claims it, in the commit
+	// that consumes the invite (step 3), with the identity linked there too; no account → a new one
+	// as a provider sign-up creates it (unusable password), terms still required. An
 	// operator's account → ErrProviderOperator, a disabled one → ErrProviderDisabled. Handoff is
 	// then inserted as a sign-in code for the invite's team (its exchange answers enter_team_slug).
 	// PasswordMatches and NewPasswordHash are not used.
@@ -128,9 +129,10 @@ type AcceptResult struct {
 //     already an active member is refused (ErrAlreadyMember) and changes nothing;
 //  2. Stage writes the member's admins row DISABLED with the invite's rights and the team-side
 //     join_pending marker;
-//  3. activate (one commit): a pending account is claimed (activated with the new password, what its
-//     sign-up left waiting dropped) in the same commit that consumes the invite, so a join that fails
-//     before it leaves the sign-up whole; the membership becomes active, the hand-off inserted;
+//  3. activate (one commit): a pending account is claimed (activated with the new password, or made
+//     a provider account with the identity linked; what its sign-up left waiting dropped) in the same
+//     commit that consumes the invite, so a join that fails before it leaves the sign-up whole; the
+//     membership becomes active, the hand-off inserted;
 //  4. Enable re-reads the membership and enables the row through the team-side compare-and-set.
 //
 // The marker lives in the team database, so enabling and clearing it are one write, and any
@@ -160,10 +162,11 @@ func (s *Store) AcceptInvite(ctx context.Context, p AcceptParams) (AcceptResult,
 			return AcceptResult{}, fmt.Errorf("platformstore: team admins row: %w", err)
 		}
 	}
-	if err := s.activateInvite(ctx, p, inv, res.UserID, claim); err != nil {
+	sids, err := s.activateInvite(ctx, p, inv, res.UserID, claim)
+	if err != nil {
 		return AcceptResult{}, err
 	}
-	res.TeamID, res.TeamSlug = inv.TeamID, inv.TeamSlug
+	res.TeamID, res.TeamSlug, res.SIDs = inv.TeamID, inv.TeamSlug, sids
 	if p.Enable != nil {
 		if ok, err := p.Enable(ctx, inv, res.UserID, res.Handle); err != nil || !ok {
 			res.EnablePending = true
@@ -238,7 +241,7 @@ func (s *Store) inviteTeam(ctx context.Context, tokenHash string) (int64, string
 }
 
 // reserveInvite is step 1 of AcceptInvite. claim: the account is a pending sign-up, to be claimed
-// by step 3 (password path only; the provider path claims it here, as a provider sign-in would).
+// by step 3 (on both paths: nothing of the sign-up is touched before the invite is consumed).
 func (s *Store) reserveInvite(ctx context.Context, p AcceptParams) (AcceptResult, Invite, bool, error) {
 	teamID, inviteEmail, err := s.inviteTeam(ctx, p.TokenHash)
 	if err != nil {
@@ -247,7 +250,6 @@ func (s *Store) reserveInvite(ctx context.Context, p AcceptParams) (AcceptResult
 	var (
 		res   AcceptResult
 		inv   Invite
-		swept []int64
 		claim bool
 	)
 	err = s.withPendingAccountTeamLocks(ctx, inviteEmail,
@@ -260,10 +262,10 @@ func (s *Store) reserveInvite(ctx context.Context, p AcceptParams) (AcceptResult
 			}
 			return err
 		}, func(tx *sqlx.Tx, u User, userErr error) error {
-			res, swept, claim = AcceptResult{}, nil, false
+			res, claim = AcceptResult{}, false
 			var err error
 			if p.Provider != nil {
-				if res, swept, err = reserveProviderAccountTx(ctx, tx, inv, p, u, userErr); err != nil {
+				if res, claim, err = reserveProviderAccountTx(ctx, tx, inv, p, u, userErr); err != nil {
 					return err
 				}
 				return reserveMembershipTx(ctx, tx, inv, res.UserID, p.Now)
@@ -315,9 +317,6 @@ WHERE team_id = ? AND user_id = ? AND status = 'active'`, inv.TeamID, u.ID); err
 			}
 			return reserveMembershipTx(ctx, tx, inv, res.UserID, p.Now)
 		})
-	for _, id := range swept {
-		s.dir.Invalidate(id)
-	}
 	return res, inv, claim, err
 }
 
@@ -335,97 +334,154 @@ VALUES (?, ?, ?, 'joining', ?) ON DUPLICATE KEY UPDATE status = IF(status = 'act
 // the transaction that holds the team row and the invite. The provider's word on the email is
 // checked before any lookup; the identity is read without a lock (its unique key settles a
 // concurrent link), the invited account FOR UPDATE (lock order: team, account, its identities).
-// Returns the team ids a pending claim deleted (the caller drops them from the directory cache).
+// claim: the account is a pending sign-up; it is left as it is (the identity not linked) and claimed
+// by step 3, in the commit that consumes the invite (claimInvitedProviderTx).
 func reserveProviderAccountTx(ctx context.Context, tx *sqlx.Tx, inv Invite, p AcceptParams,
-	u User, userErr error) (AcceptResult, []int64, error) {
+	u User, userErr error) (AcceptResult, bool, error) {
 	in := *p.Provider
 	if p.ProviderEmail == "" || p.ProviderEmail != inv.Email || !in.EmailVerified || !in.EmailAuthoritative {
-		return AcceptResult{}, nil, ErrInviteMismatch
+		return AcceptResult{}, false, ErrInviteMismatch
 	}
-	var known []int64
-	if err := tx.SelectContext(ctx, &known, `SELECT user_id FROM platform_identity WHERE provider = ? AND subject = ?`,
-		in.Provider, in.Subject); err != nil {
-		return AcceptResult{}, nil, fmt.Errorf("platformstore: find identity: %w", err)
+	known, err := knownIdentityTx(ctx, tx, in)
+	if err != nil {
+		return AcceptResult{}, false, err
 	}
-	var (
-		res   AcceptResult
-		swept []int64
-	)
+	var res AcceptResult
 	switch {
 	case errors.Is(userErr, ErrUserNotFound):
 		if len(known) > 0 {
-			return AcceptResult{}, nil, ErrInviteMismatch // the identity is another account's
+			return AcceptResult{}, false, ErrInviteMismatch // the identity is another account's
 		}
 		if p.TermsVersion == "" {
-			return AcceptResult{}, nil, ErrTermsRequired
+			return AcceptResult{}, false, ErrTermsRequired
 		}
-		hash, err := p.UnusableHash()
-		if err != nil {
-			return AcceptResult{}, nil, err
+		hash, herr := p.UnusableHash()
+		if herr != nil {
+			return AcceptResult{}, false, herr
 		}
 		verified := p.Now
 		id, h, err := insertUserTx(ctx, tx, inv.Email, hash, UserActive, &verified, false, p.HandleBase, false, p.TermsVersion,
 			p.FirstName, p.LastName, p.Now)
 		if errors.Is(err, ErrTokenInvalid) {
-			return AcceptResult{}, nil, errIdentityRace // the same email was created a moment ago
+			return AcceptResult{}, false, errIdentityRace // the same email was created a moment ago
 		}
 		if err != nil {
-			return AcceptResult{}, nil, err
+			return AcceptResult{}, false, err
 		}
 		res = AcceptResult{UserID: id, Handle: h, Created: true}
 	case userErr != nil:
-		return AcceptResult{}, nil, userErr
+		return AcceptResult{}, false, userErr
 	case len(known) > 0 && known[0] != u.ID:
-		return AcceptResult{}, nil, ErrInviteMismatch
+		return AcceptResult{}, false, ErrInviteMismatch
 	case u.IsOperator:
-		return AcceptResult{}, nil, ErrProviderOperator
+		return AcceptResult{}, false, ErrProviderOperator
 	case u.Status == UserDisabled:
-		return AcceptResult{}, nil, ErrProviderDisabled
+		return AcceptResult{}, false, ErrProviderDisabled
 	case u.Status == UserDeleted:
-		return AcceptResult{}, nil, deletedAccountErr(u, p.Now)
+		return AcceptResult{}, false, deletedAccountErr(u, p.Now)
 	case u.Status == UserActive:
 		var active int
 		if err := tx.GetContext(ctx, &active, `SELECT COUNT(*) FROM team_member
 WHERE team_id = ? AND user_id = ? AND status = 'active'`, inv.TeamID, u.ID); err != nil {
-			return AcceptResult{}, nil, fmt.Errorf("platformstore: read membership: %w", err)
+			return AcceptResult{}, false, fmt.Errorf("platformstore: read membership: %w", err)
 		}
 		if active > 0 {
-			return AcceptResult{}, nil, ErrAlreadyMember
+			return AcceptResult{}, false, ErrAlreadyMember
 		}
 		res = AcceptResult{UserID: u.ID, Handle: u.Handle}
 	case u.Status == UserPending:
-		// The pre-hijack claim, as a provider sign-in makes it: whoever typed the password of the
-		// unconfirmed sign-up loses it, its pending teams go.
-		sids, teams, err := claimPendingTx(ctx, tx, u.ID, ProviderParams{Now: p.Now, UnusableHash: p.UnusableHash})
-		if err != nil {
-			return AcceptResult{}, nil, err
+		// The pre-hijack claim waits for step 3: a join that fails before it (the team admins row,
+		// the invite revoked or resent between the steps) leaves the sign-up whole and the identity
+		// unlinked.
+		return AcceptResult{UserID: u.ID, Handle: u.Handle}, true, nil
+	default:
+		return AcceptResult{}, false, ErrTokenInvalid
+	}
+	if err := linkIdentityTx(ctx, tx, res.UserID, in, len(known) > 0, p.Now); err != nil {
+		return AcceptResult{}, false, err
+	}
+	return res, false, nil
+}
+
+// knownIdentityTx reads which account holds the provider identity, without a lock (its unique key
+// settles a concurrent link).
+func knownIdentityTx(ctx context.Context, tx *sqlx.Tx, in ProviderSignIn) ([]int64, error) {
+	var known []int64
+	if err := tx.SelectContext(ctx, &known, `SELECT user_id FROM platform_identity WHERE provider = ? AND subject = ?`,
+		in.Provider, in.Subject); err != nil {
+		return nil, fmt.Errorf("platformstore: find identity: %w", err)
+	}
+	return known, nil
+}
+
+// linkIdentityTx links the provider identity to the account (known: it already is, and its last
+// sign-in is stamped).
+func linkIdentityTx(ctx context.Context, tx *sqlx.Tx, userID int64, in ProviderSignIn, known bool, now time.Time) error {
+	if known {
+		if _, err := tx.ExecContext(ctx, `UPDATE platform_identity SET last_login_at = ? WHERE provider = ? AND subject = ? AND user_id = ?`,
+			now, in.Provider, in.Subject, userID); err != nil {
+			return fmt.Errorf("platformstore: stamp identity: %w", err)
+		}
+		return nil
+	}
+	return insertIdentityTx(ctx, tx, userID, in, now)
+}
+
+// claimInvitedProviderTx is step 3's account on the provider path when step 1 found a pending
+// sign-up, under the same locks as step 1 (its pending teams, the team, the invite, the account
+// FOR UPDATE). The provider's word is the one step 1 checked (the same verified sign-in of this
+// call, never presented again); its identity is read again, since a link may have given it to
+// another account between the steps (ErrInviteMismatch). A sign-up still pending gets the
+// pre-hijack claim, as a provider sign-in makes it: whoever typed its password loses it, and its
+// pending teams, join intent and letters go. One confirmed or claimed between the steps is checked
+// as step 1 checks an active account. The identity is linked in this commit either way. Returns the
+// sessions the claim revoked and the team ids it deleted.
+func claimInvitedProviderTx(ctx context.Context, tx *sqlx.Tx, p AcceptParams, u User) ([]string, []int64, error) {
+	in := *p.Provider
+	known, err := knownIdentityTx(ctx, tx, in)
+	if err != nil {
+		return nil, nil, err
+	}
+	var (
+		sids  []string
+		teams []int64
+	)
+	switch {
+	case len(known) > 0 && known[0] != u.ID:
+		return nil, nil, ErrInviteMismatch
+	case u.IsOperator:
+		return nil, nil, ErrProviderOperator
+	case u.Status == UserDisabled:
+		return nil, nil, ErrProviderDisabled
+	case u.Status == UserDeleted:
+		return nil, nil, deletedAccountErr(u, p.Now)
+	case u.Status == UserPending:
+		if sids, teams, err = claimPendingTx(ctx, tx, u.ID, ProviderParams{Now: p.Now, UnusableHash: p.UnusableHash}); err != nil {
+			return nil, nil, err
 		}
 		if err := setNamesIfEmptyTx(ctx, tx, u.ID, p.FirstName, p.LastName); err != nil {
-			return AcceptResult{}, nil, err
+			return nil, nil, err
 		}
-		res, swept = AcceptResult{UserID: u.ID, Handle: u.Handle, SIDs: sids}, teams
+	case u.Status == UserActive:
 	default:
-		return AcceptResult{}, nil, ErrTokenInvalid
+		return nil, nil, ErrTokenInvalid
 	}
-	if len(known) > 0 {
-		if _, err := tx.ExecContext(ctx, `UPDATE platform_identity SET last_login_at = ? WHERE provider = ? AND subject = ? AND user_id = ?`,
-			p.Now, in.Provider, in.Subject, res.UserID); err != nil {
-			return AcceptResult{}, nil, fmt.Errorf("platformstore: stamp identity: %w", err)
-		}
-	} else if err := insertIdentityTx(ctx, tx, res.UserID, in, p.Now); err != nil {
-		return AcceptResult{}, nil, err
+	if err := linkIdentityTx(ctx, tx, u.ID, in, len(known) > 0, p.Now); err != nil {
+		return nil, nil, err
 	}
-	return res, swept, nil
+	return sids, teams, nil
 }
 
 // activateInvite is step 3 of AcceptInvite: the team and the invite are re-checked under lock.
 // claim: the account was a pending sign-up at step 1; it is claimed here, in the commit that consumes
 // the invite, under the same locks as step 1 (its pending teams, the team, the invite, the account).
-func (s *Store) activateInvite(ctx context.Context, p AcceptParams, reserved Invite, userID int64, claim bool) error {
+// Returns the sessions a provider claim revoked.
+func (s *Store) activateInvite(ctx context.Context, p AcceptParams, reserved Invite, userID int64, claim bool) ([]string, error) {
 	if claim {
 		var (
 			inv   Invite
 			swept []int64
+			sids  []string
 		)
 		err := s.withPendingAccountTeamLocks(ctx, reserved.Email,
 			func(context.Context) ([]int64, error) { return []int64{reserved.TeamID}, nil },
@@ -437,7 +493,7 @@ func (s *Store) activateInvite(ctx context.Context, p AcceptParams, reserved Inv
 				}
 				return err
 			}, func(tx *sqlx.Tx, u User, userErr error) error {
-				swept = nil
+				swept, sids = nil, nil
 				switch {
 				case errors.Is(userErr, ErrUserNotFound):
 					return ErrTokenInvalid // swept or replaced between the steps
@@ -445,6 +501,11 @@ func (s *Store) activateInvite(ctx context.Context, p AcceptParams, reserved Inv
 					return userErr
 				case u.ID != userID:
 					return ErrTokenInvalid
+				case p.Provider != nil:
+					var err error
+					if sids, swept, err = claimInvitedProviderTx(ctx, tx, p, u); err != nil {
+						return err
+					}
 				case u.Status == UserDeleted:
 					// As in step 1: only the holder of the password learns the account is deleted.
 					if p.PasswordMatches == nil || !p.PasswordMatches(u.PasswordHash) {
@@ -471,9 +532,12 @@ func (s *Store) activateInvite(ctx context.Context, p AcceptParams, reserved Inv
 		for _, id := range swept {
 			s.dir.Invalidate(id)
 		}
-		return err
+		if err != nil {
+			return nil, err
+		}
+		return sids, nil
 	}
-	return s.inTx(ctx, func(tx *sqlx.Tx) error {
+	return nil, s.inTx(ctx, func(tx *sqlx.Tx) error {
 		inv, err := lockLiveInviteTx(ctx, tx, reserved.TeamID, p.TokenHash, p.Now)
 		if err != nil {
 			return err

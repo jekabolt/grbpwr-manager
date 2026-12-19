@@ -314,3 +314,165 @@ func TestInviteAcceptRevokedAfterReserveKeepsSignUp(t *testing.T) {
 	}
 	s1SignUpIntact(t, st, su)
 }
+
+// s1ProviderAccept accepts the invite of link h with a verified Google sign-in for half@x.io (subject
+// half-sub), with stage between the reservation and the accept commit.
+func s1ProviderAccept(st *platformstore.Store, h byte, at time.Time,
+	stage func(context.Context, platformstore.Invite, string) error) (platformstore.AcceptResult, error) {
+	return st.AcceptInvite(context.Background(), platformstore.AcceptParams{TokenHash: hex64(h), Now: at,
+		HandleBase:    "half",
+		Provider:      ptrProvider(google("half-sub", "half@x.io", true, true)),
+		ProviderEmail: "half@x.io",
+		UnusableHash:  func() (string, error) { return "!unusable", nil },
+		Handoff:       platformstore.NewToken{TokenHash: hex64('j'), ExpiresAt: at.Add(time.Hour)},
+		Stage:         stage})
+}
+
+// s1NoIdentity: the failed provider accept linked nothing.
+func s1NoIdentity(t *testing.T, st *platformstore.Store) {
+	t.Helper()
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_identity WHERE subject = 'half-sub'`); n != 0 {
+		t.Fatalf("the failed provider accept linked the identity (%d rows)", n)
+	}
+}
+
+func s1PendingWithIntent(t *testing.T, st *platformstore.Store, now time.Time) platformstore.SignUpResult {
+	t.Helper()
+	su := signUpPending(t, st, "half", now)
+	if _, err := st.DB().Exec(`INSERT INTO platform_join_intent (user_id, team_id, gen, created_at) VALUES (?, 2, 1, ?)`,
+		su.UserID, now); err != nil {
+		t.Fatal(err)
+	}
+	return su
+}
+
+// The provider path keeps the same order as the password path: an accept through Google or Apple
+// that fails after the reservation (the team admins row cannot be written, the invite is resent or
+// revoked between the steps) leaves the pending sign-up whole and the identity unlinked; the claim
+// and the link happen only in the commit that consumes the invite.
+func TestProviderInviteFailureAfterReserveKeepsSignUp(t *testing.T) {
+	st := openFresh(t)
+	seedConsole(t, st)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	su := s1PendingWithIntent(t, st, now)
+	inv := s1Invite(t, st, 2, "half@x.io", 'i', now)
+
+	if _, err := s1ProviderAccept(st, 'i', now.Add(time.Minute), func(context.Context, platformstore.Invite, string) error {
+		return errors.New("team database down")
+	}); err == nil {
+		t.Fatal("provider accept with a failing team admins row succeeded")
+	}
+	s1SignUpIntact(t, st, su)
+	s1NoIdentity(t, st)
+	if n := countRows(t, st, `SELECT COUNT(*) FROM team_invite WHERE id = ? AND accepted_at IS NULL`, inv.ID); n != 1 {
+		t.Fatal("the failed provider accept consumed the invite")
+	}
+
+	if _, err := s1ProviderAccept(st, 'i', now.Add(2*time.Minute), func(context.Context, platformstore.Invite, string) error {
+		return s1Resend(st, 2, inv.ID, 'k', now.Add(2*time.Minute))
+	}); !errors.Is(err, platformstore.ErrTokenInvalid) {
+		t.Fatalf("provider accept of a link resent between the steps = %v, want ErrTokenInvalid", err)
+	}
+	s1SignUpIntact(t, st, su)
+	s1NoIdentity(t, st)
+
+	res, err := s1ProviderAccept(st, 'k', now.Add(3*time.Minute), nil)
+	if err != nil || res.UserID != su.UserID || res.TeamSlug != "acme" {
+		t.Fatalf("provider accept after the failures = %+v, %v", res, err)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_user WHERE id = ? AND status = 'active' AND password_hash = '!unusable'
+AND email_verified_at IS NOT NULL`, su.UserID); n != 1 {
+		t.Fatal("account not claimed by the successful provider accept")
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM team WHERE id = ?`, su.TeamID); n != 0 {
+		t.Fatal("the sign-up's pending team survived the successful provider accept")
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_join_intent WHERE user_id = ?`, su.UserID); n != 0 {
+		t.Fatal("the sign-up's join intent survived the successful provider accept")
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE user_id = ? AND purpose IN ('verify', 'verify_join') AND used_at IS NULL`,
+		su.UserID); n != 0 {
+		t.Fatalf("live confirm letters after the provider claim = %d, want 0", n)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_identity WHERE subject = 'half-sub' AND user_id = ?`, su.UserID); n != 1 {
+		t.Fatal("identity not linked by the successful provider accept")
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM team_member WHERE team_id = 2 AND user_id = ? AND status = 'active'`, su.UserID); n != 1 {
+		t.Fatal("not an active member after the successful provider accept")
+	}
+	// The claim expires the account's codes; the accept's own sign-in code comes after it and works.
+	if n := countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE user_id = ? AND purpose = 'signin' AND team_id = 2
+AND used_at IS NULL`, su.UserID); n != 1 {
+		t.Fatal("the provider accept's sign-in code is missing or spent")
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_audit WHERE actor_user_id = ? AND action = 'oauth_claimed_pending'`,
+		su.UserID); n != 1 {
+		t.Fatal("the provider claim was not audited once")
+	}
+}
+
+func TestProviderInviteRevokedAfterReserveKeepsSignUp(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	seedConsole(t, st)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	su := s1PendingWithIntent(t, st, now)
+	inv := s1Invite(t, st, 2, "half@x.io", 'i', now)
+	if _, err := s1ProviderAccept(st, 'i', now.Add(time.Minute), func(context.Context, platformstore.Invite, string) error {
+		return st.RevokeInvite(ctx, 2, inv.ID, platformstore.Actor{UserID: 101}, now.Add(time.Minute))
+	}); !errors.Is(err, platformstore.ErrTokenInvalid) {
+		t.Fatalf("provider accept of an invite revoked between the steps = %v, want ErrTokenInvalid", err)
+	}
+	s1SignUpIntact(t, st, su)
+	s1NoIdentity(t, st)
+}
+
+// Between the steps the provider identity is linked to another account: the accept commit reads
+// it again and refuses, the sign-up stays whole. The provider's word itself is the one verified
+// sign-in of this call: the accept commit takes it from the call, never from a second presentation.
+func TestProviderInviteIdentityTakenBetweenStepsKeepsSignUp(t *testing.T) {
+	st := openFresh(t)
+	seedConsole(t, st)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	su := s1PendingWithIntent(t, st, now)
+	s1Invite(t, st, 2, "half@x.io", 'i', now)
+	if _, err := s1ProviderAccept(st, 'i', now.Add(time.Minute), func(context.Context, platformstore.Invite, string) error {
+		_, err := st.DB().Exec(`INSERT INTO platform_identity (user_id, provider, subject, created_at, last_login_at)
+VALUES (102, 'google', 'half-sub', ?, ?)`, now, now)
+		return err
+	}); !errors.Is(err, platformstore.ErrInviteMismatch) {
+		t.Fatalf("provider accept with the identity taken between the steps = %v, want ErrInviteMismatch", err)
+	}
+	s1SignUpIntact(t, st, su)
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_identity WHERE subject = 'half-sub' AND user_id = 102`); n != 1 {
+		t.Fatal("the other account's identity changed")
+	}
+}
+
+// The sign-up is confirmed by its owner between the steps: the provider vouches for the email as it
+// does for any active account, so the invite is accepted, the identity linked, the password kept.
+func TestProviderInviteConfirmedBetweenStepsJoins(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	seedConsole(t, st)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	su := s1PendingWithIntent(t, st, now)
+	s1Invite(t, st, 2, "half@x.io", 'i', now)
+	res, err := s1ProviderAccept(st, 'i', now.Add(time.Minute), func(context.Context, platformstore.Invite, string) error {
+		_, err := st.VerifyByLink(ctx, "t-half", now.Add(time.Minute),
+			platformstore.NewToken{Purpose: "handoff", TokenHash: hex64('h'), ExpiresAt: now.Add(time.Hour)}, "", platformstore.Review{})
+		return err
+	})
+	if err != nil || res.UserID != su.UserID || len(res.SIDs) != 0 {
+		t.Fatalf("provider accept after a confirm between the steps = %+v, %v", res, err)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_user WHERE id = ? AND status = 'active' AND password_hash = 'h'`, su.UserID); n != 1 {
+		t.Fatal("the confirmed account lost its password to the provider accept")
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_identity WHERE subject = 'half-sub' AND user_id = ?`, su.UserID); n != 1 {
+		t.Fatal("identity not linked")
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM team_member WHERE team_id = 2 AND user_id = ? AND status = 'active'`, su.UserID); n != 1 {
+		t.Fatal("not an active member")
+	}
+}
