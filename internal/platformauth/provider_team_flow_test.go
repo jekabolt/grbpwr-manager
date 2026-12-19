@@ -543,6 +543,21 @@ VALUES (?, 's4dis', 'x', 'disabled', UTC_TIMESTAMP(3))`, dis); err != nil {
 	if _, _, key := e.runTeam(form, teamOrigin, nil); key != oauthflow.KeyDisabled {
 		t.Fatalf("disabled: %q", key)
 	}
+	// A password an owner of another team set (accounts-flow S2): Google proves the inbox and
+	// leaves the mark; the join is refused with its own key and its code burned.
+	const marked = "delivered+s4mark@resend.dev"
+	if _, err := j.st.DB().Exec(`INSERT INTO platform_user (email, handle, password_hash, status, email_verified_at,
+password_set_team, password_set_at) VALUES (?, 's4mark', 'x', 'active', UTC_TIMESTAMP(3), ?, UTC_TIMESTAMP(3))`,
+		marked, j.teamID+1000); err != nil {
+		t.Fatal(err)
+	}
+	e.idp.SetClaims(googleID("g-s4-mark", marked, "resend.dev"))
+	if code, _, key := e.runTeam(form, teamOrigin, nil); key != oauthflow.KeyResetPasswordFirst || code != "" {
+		t.Fatalf("marked: %q", key)
+	}
+	if j.count(`SELECT COUNT(*) FROM platform_user WHERE email = ? AND password_set_team IS NOT NULL`, marked) != 1 {
+		t.Fatal("the Google sign-in took the mark off")
+	}
 	// Not vouched for by the provider: nothing made, nothing asked.
 	const unv = "delivered+s4unv@resend.dev"
 	c := googleID("g-s4-unv", unv, "")
