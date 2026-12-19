@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
-	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -13,7 +12,6 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/aiprov"
 	"github.com/jekabolt/grbpwr-manager/internal/aiprov/keyring"
 	"github.com/jekabolt/grbpwr-manager/internal/aiprov/pricing"
-	"github.com/jekabolt/grbpwr-manager/internal/aiprov/probe"
 	"github.com/jekabolt/grbpwr-manager/internal/aiprov/registry"
 	"github.com/jekabolt/grbpwr-manager/internal/aiprov/router"
 	"github.com/jekabolt/grbpwr-manager/internal/apisrv/apierr"
@@ -58,35 +56,6 @@ const (
 	aiNoteDesignOff = "design generation is off on this server"
 )
 
-// AIProvidersWiring is what the AI providers handlers need from app.go.
-type AIProvidersWiring struct {
-	// Registry is the live configuration (app.go a.aireg): key sources, breakers, Reload after a write.
-	Registry *registry.Registry
-	// KeyRing seals a key before it is stored; a disabled ring (no AI_KEYS_MASTER_KEY) refuses to store.
-	KeyRing *keyring.Ring
-	// ProbeClient is the http.Client a key probe uses; nil = the probe package's default (8 s).
-	ProbeClient *http.Client
-	// Reconcile runs one provider's cost fetch after an accepted admin-key save. Nil = no worker;
-	// existing Server tests and deliberately-disabled deployments keep doing nothing.
-	Reconcile func(ctx context.Context, provider string)
-}
-
-// SetAIProviders wires the AI providers panel. A Server without it refuses the five RPCs with
-// FailedPrecondition rather than panicking on a nil registry.
-func (s *Server) SetAIProviders(w AIProvidersWiring) {
-	s.aiReg = w.Registry
-	s.aiKeyRing = w.KeyRing
-	s.aiProbeClient = w.ProbeClient
-	s.aiReconcile = w.Reconcile
-}
-
-func (s *Server) aiPanelReady() error {
-	if s.aiReg == nil {
-		return status.Error(codes.FailedPrecondition, "the AI provider registry is not wired on this server")
-	}
-	return nil
-}
-
 // ───────────────────────── read ─────────────────────────
 
 // GetAiProvidersConfig returns the whole panel in one read.
@@ -95,7 +64,7 @@ func (s *Server) GetAiProvidersConfig(ctx context.Context, _ *pb_admin.GetAiProv
 	if err != nil {
 		return nil, err
 	}
-	if err := s.aiPanelReady(); err != nil {
+	if err := s.aiPanel().Wired(ctx, op); err != nil {
 		return nil, err
 	}
 	return s.aiProvidersConfig(ctx, op)
@@ -121,30 +90,40 @@ func (s *Server) aiProvidersConfig(ctx context.Context, op authsrv.ProviderAdmin
 	if err != nil {
 		return nil, err
 	}
-	states, regVersion := s.aiReg.ProvidersAt()
+	panel := s.aiPanel()
+	states, regVersion, err := panel.ProvidersAt(ctx, op)
+	if err != nil {
+		return nil, err
+	}
 	if regVersion != cfg.Settings.ConfigVersion {
-		if err := s.aiReg.Reload(ctx); err != nil {
+		if err := panel.Reload(ctx, op); err != nil {
 			slog.Default().WarnContext(ctx, "ai registry: reload for the panel failed; key state may lag until the next poll",
 				slog.String("err", err.Error()))
 		}
 		if cfg, err = s.aiReadConfig(ctx, op); err != nil {
 			return nil, err
 		}
-		states, regVersion = s.aiReg.ProvidersAt()
+		if states, regVersion, err = panel.ProvidersAt(ctx, op); err != nil {
+			return nil, err
+		}
 		if regVersion != cfg.Settings.ConfigVersion {
 			slog.Default().WarnContext(ctx, "ai panel: the registry and the store still describe different config versions after a reload; the read is refused rather than joining them",
 				slog.Uint64("store_version", cfg.Settings.ConfigVersion), slog.Uint64("registry_version", regVersion))
 			return nil, status.Error(codes.Unavailable, "the AI configuration changed while it was being read; reload")
 		}
 	}
-	faults, err := s.aiPanel().RecentFaults(ctx, op, time.Now().Add(-aiFaultWindow))
+	masterKey, err := panel.MasterKeyPresent(ctx, op)
+	if err != nil {
+		return nil, err
+	}
+	faults, err := panel.RecentFaults(ctx, op, time.Now().Add(-aiFaultWindow))
 	if err != nil {
 		slog.Default().WarnContext(ctx, "can't read the ai provider fault badges; the panel shows none",
 			slog.String("err", err.Error()))
 		faults = nil
 	}
 	return dto.AIConfigToPb(aiConfigView(cfg, states, faults, aiViewFlags{
-		masterKeyPresent:        s.aiKeyRing.Enabled(),
+		masterKeyPresent:        masterKey,
 		designGenerationEnabled: s.designGenerationEnabled,
 		chat:                    s.ai,
 	})), nil
@@ -358,7 +337,7 @@ func (s *Server) UpdateAiProvider(ctx context.Context, req *pb_admin.UpdateAiPro
 	if err != nil {
 		return nil, err
 	}
-	if err := s.aiPanelReady(); err != nil {
+	if err := s.aiPanel().Wired(ctx, op); err != nil {
 		return nil, err
 	}
 	key := strings.TrimSpace(req.GetProviderKey())
@@ -387,7 +366,7 @@ func (s *Server) SetAiProviderKey(ctx context.Context, req *pb_admin.SetAiProvid
 	if err != nil {
 		return nil, err
 	}
-	if err := s.aiPanelReady(); err != nil {
+	if err := s.aiPanel().Wired(ctx, op); err != nil {
 		return nil, err
 	}
 	key := strings.TrimSpace(req.GetProviderKey())
@@ -415,7 +394,7 @@ func (s *Server) SetAiProviderKey(ctx context.Context, req *pb_admin.SetAiProvid
 		}
 		slog.Default().InfoContext(ctx, "ai provider key cleared",
 			slog.String("provider", key), slog.String("kind", string(kind)), slog.String("by", by))
-		s.aiKeyWritten(ctx, key, kind)
+		s.aiKeyWritten(ctx, op, key, kind)
 		cfg, err := s.aiProvidersConfig(ctx, op)
 		if err != nil {
 			return nil, err
@@ -431,12 +410,14 @@ func (s *Server) SetAiProviderKey(ctx context.Context, req *pb_admin.SetAiProvid
 		return nil, apierr.Invalid(entity.NewFieldViolation("value", "key_not_printable", "",
 			"paste the key alone: no spaces, line breaks or non-ASCII characters"))
 	}
-	if !s.aiKeyRing.Enabled() {
+	if ok, err := s.aiPanel().MasterKeyPresent(ctx, op); err != nil {
+		return nil, err
+	} else if !ok {
 		return nil, status.Error(codes.FailedPrecondition, aiNoMasterKeyMessage)
 	}
 	// The one seal path the boot import also takes (keyring.SealProviderKey): the same AAD, the
 	// same last4 — a blob one writer stores, the other's reader opens.
-	enc, last4, err := s.aiKeyRing.SealProviderKey(key, string(kind), value)
+	enc, last4, err := s.aiPanel().SealKey(ctx, op, key, kind, value)
 	if err != nil {
 		if errors.Is(err, keyring.ErrNoMasterKey) {
 			return nil, status.Error(codes.FailedPrecondition, aiNoMasterKeyMessage)
@@ -449,23 +430,21 @@ func (s *Server) SetAiProviderKey(ctx context.Context, req *pb_admin.SetAiProvid
 	if err := s.aiPanel().WriteKey(ctx, op, key, kind, enc, last4); err != nil {
 		return nil, aiWriteError(ctx, "store an ai provider key", err)
 	}
-	s.aiKeyWritten(ctx, key, kind)
+	s.aiKeyWritten(ctx, op, key, kind)
 
 	// The probe gets the JUST-SAVED key itself, not the registry's answer: for an api key the
 	// registry would answer "" while the provider is switched off, and an admin key is never served.
-	res := probe.Probe(ctx, key, kind, value, s.aiProbeClient)
+	res, err := s.aiPanel().Probe(ctx, op, key, kind, value)
+	if err != nil {
+		return nil, err
+	}
 	slog.Default().InfoContext(ctx, "ai provider key saved",
 		slog.String("provider", key), slog.String("kind", string(kind)), slog.String("last4", last4),
 		slog.String("by", by), slog.Bool("probe_ok", res.OK), slog.String("probe_code", res.Code))
-	reconcile := s.aiReconcile
-	if kind == entity.AIKeyAdmin && res.OK && reconcile != nil {
-		// The RPC may end the moment this goroutine starts. Keep its values for tracing, detach its
-		// cancellation, and impose a worker-sized deadline so a provider cannot outlive shutdown.
-		go func() {
-			runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-			defer cancel()
-			reconcile(runCtx, key)
-		}()
+	if kind == entity.AIKeyAdmin && res.OK {
+		if err := s.aiPanel().StartReconcile(ctx, op, key); err != nil {
+			return nil, err
+		}
 	}
 
 	cfg, err := s.aiProvidersConfig(ctx, op)
@@ -479,13 +458,14 @@ func (s *Server) SetAiProviderKey(ctx context.Context, req *pb_admin.SetAiProvid
 // request; Reload itself also resets the breakers when the answering key changed), then — for an api
 // key — ResetBreakers regardless: a key saved is a new chance even when its value happens to be the one
 // already in force. An admin key serves no call and leaves the breakers alone.
-func (s *Server) aiKeyWritten(ctx context.Context, provider string, kind entity.AIKeyKind) {
-	if err := s.aiReg.Reload(ctx); err != nil {
+func (s *Server) aiKeyWritten(ctx context.Context, op authsrv.ProviderAdmin, provider string, kind entity.AIKeyKind) {
+	panel := s.aiPanel()
+	if err := panel.Reload(ctx, op); err != nil {
 		slog.Default().WarnContext(ctx, "ai registry: reload after a key write failed; the poller will pick it up",
 			slog.String("provider", provider), slog.String("err", err.Error()))
 	}
 	if kind == entity.AIKeyAPI {
-		s.aiReg.ResetBreakers(provider)
+		_ = panel.ResetBreakers(ctx, op, provider) // refuses only without the proof, which Reload just had
 	}
 }
 
@@ -495,7 +475,7 @@ func (s *Server) SetAiDefaults(ctx context.Context, req *pb_admin.SetAiDefaultsR
 	if err != nil {
 		return nil, err
 	}
-	if err := s.aiPanelReady(); err != nil {
+	if err := s.aiPanel().Wired(ctx, op); err != nil {
 		return nil, err
 	}
 	var patch entity.AIDefaultsPatch
@@ -544,7 +524,7 @@ func (s *Server) SetAiRoute(ctx context.Context, req *pb_admin.SetAiRouteRequest
 	if err != nil {
 		return nil, err
 	}
-	if err := s.aiPanelReady(); err != nil {
+	if err := s.aiPanel().Wired(ctx, op); err != nil {
 		return nil, err
 	}
 	purpose, ok := aiprov.PurposeInfo(strings.TrimSpace(req.GetPurpose()))
@@ -665,7 +645,7 @@ func (s *Server) aiEffectiveSlug(purpose, providerKey, model string) string {
 
 // aiAfterWrite reloads the registry after a config write and answers with the config.
 func (s *Server) aiAfterWrite(ctx context.Context, op authsrv.ProviderAdmin) (*pb_admin.GetAiProvidersConfigResponse, error) {
-	if err := s.aiReg.Reload(ctx); err != nil {
+	if err := s.aiPanel().Reload(ctx, op); err != nil {
 		slog.Default().WarnContext(ctx, "ai registry: reload after a write failed; the poller will pick it up",
 			slog.String("err", err.Error()))
 	}
