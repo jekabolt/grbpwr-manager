@@ -117,6 +117,9 @@ WHERE ticket_hash = ? AND used_at IS NULL AND expires_at > ?`, now, ticketHash, 
 //   - the session sid that started the flow is revoked (its device logged out or signed out from
 //     another one, at any step of the flow: before or after its state was stored or spent), or the
 //     flow names none (started before 0024) → ErrTokenInvalid;
+//   - a team owner set the account's password and no reset by letter or code followed — the mark,
+//     or with no email its trail after the person's own change (password_set_at) →
+//     ErrResetPasswordFirst;
 //   - the subject is this account's already → nil (nothing written); another account's → ErrLinkTaken;
 //   - the account has another Google identity → ErrAlreadyLinked;
 //   - an empty email, or one Google does not verify and vouch for (Gmail / Workspace) →
@@ -156,6 +159,17 @@ func (s *Store) completeGoogleLink(ctx context.Context, userID int64, sid string
 		// could be that owner's.
 		if err := teamSetElsewhere(u, 0); err != nil {
 			return err
+		}
+		// The mark lifted by an own change with no email leaves its trail (ChangePassword): the owner who
+		// knew the set password may have made that change, and an identity linked now would let them in
+		// quietly after their next set. Only a reset by letter clears the trail (resetTx). With an email
+		// the trail never outlives the mark, so this refuses nothing the mark does not.
+		var trail bool
+		if err := tx.GetContext(ctx, &trail, `SELECT password_set_at IS NOT NULL FROM platform_user WHERE id = ?`, userID); err != nil {
+			return fmt.Errorf("platformstore: link: password set trail: %w", err)
+		}
+		if trail {
+			return ErrResetPasswordFirst
 		}
 		var changed sql.NullTime
 		if err := tx.GetContext(ctx, &changed, `SELECT password_changed_at FROM platform_user WHERE id = ?`, userID); err != nil {

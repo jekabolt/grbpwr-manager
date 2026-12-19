@@ -3,6 +3,7 @@ package platformauth
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
 	"github.com/jekabolt/grbpwr-manager/proto/gen/auth"
@@ -13,7 +14,8 @@ import (
 // its team's owner sets its password, the mark keeps it from a team of its own; removed from the
 // team, it changes the password in its profile — a wrong current password changes nothing, the
 // right one lifts the mark in the same commit and ends every other device though the request did
-// not ask — and then creates a team of its own. The owner's password no longer signs in.
+// not ask — and then creates a team of its own. The owner's password no longer signs in. Google
+// stays closed: the trail of the set outlives the lift, and the link answers reset_password_first.
 func TestEmaillessOwnChangeLiftsMark(t *testing.T) {
 	f := newFlow(t)
 	seedProfiles(t, f) // anna 301 a member of team 30, boris 302 its owner
@@ -75,9 +77,9 @@ func TestEmaillessOwnChangeLiftsMark(t *testing.T) {
 	if err != nil || cp.GetSignedOut() != 1 {
 		t.Fatalf("own change = %v, %v", cp, err)
 	}
-	if n := f.count(`SELECT COUNT(*) FROM platform_user WHERE id = 301 AND password_set_team IS NULL AND password_set_by IS NULL
- AND password_set_at IS NULL`); n != 1 {
-		t.Fatalf("mark left after the own change: %d", n)
+	if n := f.count(`SELECT COUNT(*) FROM platform_user WHERE id = 301 AND password_set_team IS NULL AND password_set_by = 302
+ AND password_set_at IS NOT NULL`); n != 1 {
+		t.Fatalf("after the own change the mark must go and its trail stay: %d", n)
 	}
 	if n := f.count(`SELECT COUNT(*) FROM user_session WHERE user_id = 301 AND aud = 'root' AND revoked_at IS NULL`); n != 1 {
 		t.Fatalf("live root sessions after the change = %d, want this device only", n)
@@ -85,6 +87,20 @@ func TestEmaillessOwnChangeLiftsMark(t *testing.T) {
 	if n := f.count(`SELECT COUNT(*) FROM platform_audit WHERE action = 'password_change'
  AND JSON_UNQUOTE(JSON_EXTRACT(detail, '$.mark_lifted')) = 'true'`); n != 1 {
 		t.Fatalf("password_change audits with the lift = %d", n)
+	}
+
+	// Google from this device: refused with the marked account's key, nothing written.
+	var linkSID string
+	if err := f.st.DB().Get(&linkSID, `SELECT sid FROM user_session WHERE user_id = 301 AND aud = 'root' AND revoked_at IS NULL`); err != nil {
+		t.Fatal(err)
+	}
+	google := platformstore.ProviderSignIn{Provider: platformstore.ProviderGoogle, Subject: "g-anna-301",
+		Email: "anna.elsewhere@gmail.com", EmailVerified: true, EmailAuthoritative: true}
+	if key := f.svc.CompleteGoogleLink(bg, 301, linkSID, f.clock.Add(time.Second), google); key != KeyResetPasswordFirst {
+		t.Fatalf("Google link after the lift = %q, want %q", key, KeyResetPasswordFirst)
+	}
+	if n := f.count(`SELECT COUNT(*) FROM platform_identity WHERE user_id = 301`); n != 0 {
+		t.Fatalf("identities after the refused link = %d", n)
 	}
 
 	// Its own team now; the owner's password no longer signs in.

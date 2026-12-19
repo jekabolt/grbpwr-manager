@@ -107,7 +107,8 @@ type PasswordChanged struct {
 	Handle  string
 	TeamOne bool
 	// Unmarked: the change lifted a team owner's mark (password_set_team) from an account with no
-	// email, and every other device was signed out with it (ChangePassword).
+	// email, and every other device was signed out with it (ChangePassword). The trail
+	// (password_set_by / _at) stays: such an account still links no Google (CompleteGoogleLink).
 	Unmarked bool
 }
 
@@ -116,9 +117,12 @@ type PasswordChanged struct {
 // account is missing or not active.
 //
 // An account with no email (email IS NULL) has no letter to reset by, so its own change of a
-// password it has (the current one checked) lifts a team owner's mark, read and cleared under the
-// same lock, and ends every other device whatever SignOutOthers says (the S2 decision of 19.12).
-// An account with an email keeps the mark: only a reset by letter or code lifts it (resetTx).
+// password it has (the current one checked) lifts a team owner's mark (password_set_team), read and
+// cleared under the same lock, and ends every other device whatever SignOutOthers says (the S2
+// decisions of 19.12). The trail password_set_by / _at stays and keeps Google linking closed: the
+// owner who knew the set password could have made this change, and a Google identity would outlive
+// the next set. An account with an email keeps the mark: only a reset by letter or code lifts it,
+// trail and all (resetTx).
 func (s *Store) ChangePassword(ctx context.Context, p PasswordChange) (PasswordChanged, error) {
 	switch {
 	case p.UserID <= 0 || p.Verify == nil:
@@ -151,8 +155,8 @@ func (s *Store) ChangePassword(ctx context.Context, p PasswordChange) (PasswordC
 		}
 		unmarked := false
 		if lift {
-			r, err := tx.ExecContext(ctx, `UPDATE platform_user SET password_set_team = NULL, password_set_by = NULL,
-password_set_at = NULL WHERE id = ? AND email IS NULL AND password_set_team IS NOT NULL`, u.ID)
+			r, err := tx.ExecContext(ctx, `UPDATE platform_user SET password_set_team = NULL
+WHERE id = ? AND email IS NULL AND password_set_team IS NOT NULL`, u.ID)
 			if err != nil {
 				return fmt.Errorf("platformstore: lift password mark: %w", err)
 			}

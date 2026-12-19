@@ -69,7 +69,8 @@ type User struct {
 	DeletedAt sql.NullTime `db:"deleted_at"`
 	PurgeAt   sql.NullTime `db:"purge_at"`
 	// PasswordSetTeam is the team whose owner set this password (SetMemberPassword), until a reset
-	// by letter or code clears it: see teamSetElsewhere.
+	// by letter or code clears it (or, with no email, the account's own change): see teamSetElsewhere.
+	// Only this column is the mark; password_set_by / _at are its trail (CompleteGoogleLink).
 	PasswordSetTeam sql.NullInt64 `db:"password_set_team"`
 }
 

@@ -194,6 +194,14 @@ func TestMemberPasswordMark(t *testing.T) {
 	if err != nil || approved.State != platformstore.JoinJoined {
 		t.Fatalf("approve after the reset = %+v, %v", approved, err)
 	}
+	// And Google links, from a sign-in after the reset (the reset ended every session).
+	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud) VALUES (?, 104, NULL, 'root')`, sid("xlink2"))
+	if err := st.CompleteGoogleLink(ctx, 104, sid("xlink2"), *google, now.Add(12*time.Minute), now.Add(13*time.Minute)); err != nil {
+		t.Fatalf("Google link after the reset: %v", err)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_identity WHERE user_id = 104 AND provider = 'google'`); n != 1 {
+		t.Fatalf("identity after the link = %d", n)
+	}
 }
 
 // Every credential write but a sign-out expires the reset letters already sent (finding 2): the
@@ -664,7 +672,9 @@ func TestEmaillessAccountJoinsNoOtherTeam(t *testing.T) {
 // lifts a team owner's mark in the same transaction and ends every other device, asked or not (the
 // orchestrator's decision of 19.12). With an email the same change keeps the mark (only a reset by
 // letter lifts it); a refused check changes nothing; a set (no password the person can type, no
-// current one to check) lifts nothing.
+// current one to check) lifts nothing. The lift keeps the set's trail (password_set_by / _at), and
+// the trail keeps Google closed: the owner who knew the set password may have made the change, and
+// an identity linked now would outlive the next set (the orchestrator's decision of 19.12).
 func TestOwnChangeLiftsMarkWithoutEmail(t *testing.T) {
 	st := openFresh(t)
 	ctx := context.Background()
@@ -722,21 +732,74 @@ func TestOwnChangeLiftsMarkWithoutEmail(t *testing.T) {
 	if err != nil || !res.Unmarked || len(res.SIDs) != 1 || res.SIDs[0] != sid("xother") {
 		t.Fatalf("own change without an email = %+v, %v", res, err)
 	}
-	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_user WHERE id = 104 AND password_set_team IS NULL AND password_set_by IS NULL
- AND password_set_at IS NULL AND password_hash = ?`, pw(5)); n != 1 {
-		t.Fatalf("mark left after the own change: %d", n)
+	trail := func() bool {
+		return countRows(t, st, `SELECT COUNT(*) FROM platform_user WHERE id = 104 AND password_set_team IS NULL AND password_set_by = 106
+ AND password_set_at IS NOT NULL`) == 1
+	}
+	if !trail() || !hashIs(pw(5)) {
+		t.Fatalf("after the own change: trail %v, hash %v", trail(), hashIs(pw(5)))
 	}
 	if !revoked("xother") || revoked("xmine") {
 		t.Fatalf("own change: other device ended %v, this one ended %v", revoked("xother"), revoked("xmine"))
 	}
-	// Nothing left to lift.
-	if res, err := change(pw(6), false, nil, now.Add(6*time.Minute)); err != nil || res.Unmarked {
-		t.Fatalf("second change = %+v, %v", res, err)
+	// Google from the device that changed it, the flow started after the change: refused, nothing written.
+	google := platformstore.ProviderSignIn{Provider: platformstore.ProviderGoogle, Subject: "g-104", Email: "own.104@gmail.com",
+		EmailVerified: true, EmailAuthoritative: true}
+	noLink := func(name, session string, started time.Time) {
+		t.Helper()
+		if err := st.CompleteGoogleLink(ctx, 104, sid(session), google, started, started.Add(10*time.Second)); !errors.Is(err, platformstore.ErrResetPasswordFirst) {
+			t.Fatalf("Google link %s = %v, want ErrResetPasswordFirst", name, err)
+		}
+		if n := countRows(t, st, `SELECT COUNT(*) FROM platform_identity WHERE user_id = 104`); n != 0 {
+			t.Fatalf("identities after the refused link %s = %d", name, n)
+		}
 	}
+	noLink("after the lift", "xmine", now.Add(5*time.Minute+30*time.Second))
+	// Nothing left to lift; the trail stays.
+	if res, err := change(pw(6), false, nil, now.Add(6*time.Minute)); err != nil || res.Unmarked || !trail() {
+		t.Fatalf("second change = %+v, %v; trail %v", res, err, trail())
+	}
+	noLink("after a second change", "xmine", now.Add(6*time.Minute+30*time.Second))
+
+	// The owner sets it again and the person lifts it again from a new sign-in: still no Google.
+	if _, err := setByAlfa(st, 106, pw(7), now.Add(7*time.Minute)); err != nil {
+		t.Fatalf("second set: %v", err)
+	}
+	if !marked() {
+		t.Fatal("the second set left no mark")
+	}
+	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud) VALUES (?, 104, NULL, 'root')`, sid("xmine2"))
+	res, err = st.ChangePassword(ctx, platformstore.PasswordChange{UserID: 104, Hash: pw(8), KeepChain: sid("xmine2"),
+		Live: s23Live(now), Verify: func(string, bool) error { return nil }, Now: now.Add(8 * time.Minute)})
+	if err != nil || !res.Unmarked || !trail() {
+		t.Fatalf("own change after the second set = %+v, %v; trail %v", res, err, trail())
+	}
+	noLink("after the second lift", "xmine2", now.Add(8*time.Minute+30*time.Second))
+
 	// Unmarked, it creates a team of its own from the session it changed the password on.
-	own := newTeam(104, "mine", now.Add(7*time.Minute))
-	own.RootSID = sid("xmine")
+	own := newTeam(104, "mine", now.Add(9*time.Minute))
+	own.RootSID = sid("xmine2")
 	if _, err := st.CreateTeam(ctx, own); err != nil {
 		t.Fatalf("own team after the change: %v", err)
+	}
+}
+
+// An account with no email whose password no team owner ever set links Google as before.
+func TestEmaillessLinksGoogleWithoutTrail(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	now, _ := seedSetTeam(t, st)
+	s23Exec(t, st, `UPDATE platform_user SET email = NULL WHERE id = 104`)
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_user WHERE id = 104 AND password_set_team IS NULL AND password_set_at IS NULL`); n != 1 {
+		t.Fatalf("seeded account is not trail-free: %d", n)
+	}
+	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud) VALUES (?, 104, NULL, 'root')`, sid("xfree"))
+	google := platformstore.ProviderSignIn{Provider: platformstore.ProviderGoogle, Subject: "g-104", Email: "own.104@gmail.com",
+		EmailVerified: true, EmailAuthoritative: true}
+	if err := st.CompleteGoogleLink(ctx, 104, sid("xfree"), google, now.Add(time.Minute), now.Add(2*time.Minute)); err != nil {
+		t.Fatalf("Google link without a trail: %v", err)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_identity WHERE user_id = 104 AND provider = 'google' AND subject = 'g-104'`); n != 1 {
+		t.Fatalf("identity after the link = %d", n)
 	}
 }
