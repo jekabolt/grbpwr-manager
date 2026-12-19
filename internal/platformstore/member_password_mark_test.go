@@ -532,3 +532,114 @@ func TestTeamOneOldDoorsGuarded(t *testing.T) {
 		t.Fatalf("own reset rows = %d", n)
 	}
 }
+
+// The marking team is deleted: the mark stays (the owners who knew the set password are still
+// those people), and the person's own «forgot password» lifts it; then the person joins another
+// team.
+func TestMarkedAccountResetsAfterTeamDeleted(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	now, token := seedSetTeam(t, st)
+	if _, err := setByAlfa(st, 106, "alfa-set-hash", now.Add(time.Minute)); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	if _, err := st.DeleteTeam(ctx, 5, now.Add(2*time.Minute), platformstore.DeleteRetention); err != nil {
+		t.Fatalf("delete alfa: %v", err)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_user WHERE id = 104 AND password_set_team = 5`); n != 1 {
+		t.Fatalf("mark after the team was deleted = %d rows", n)
+	}
+	join := func(at time.Time) (platformstore.JoinDecisionResult, error) {
+		return st.JoinTeam(ctx, platformstore.JoinDecisionParams{TeamID: 2, UserID: 104, Token: token, Pepper: joinPepper, Now: at,
+			RequestLink: "https://acme.example/workspace#people"})
+	}
+	if _, err := join(now.Add(3 * time.Minute)); !errors.Is(err, platformstore.ErrResetPasswordFirst) {
+		t.Fatalf("join while marked, team deleted = %v, want ErrResetPasswordFirst", err)
+	}
+
+	// The person's own «forgot password», as RequestPasswordReset sends it: no team, the public cap.
+	sent, err := st.RequestPasswordReset(ctx, "new@x.io", now.Add(4*time.Minute), 3,
+		func(int64, *platformstore.TeamBrief) (platformstore.NewToken, platformstore.Letter, error) {
+			return platformstore.NewToken{Purpose: "reset", TokenHash: hex64('q'), CodeHash: "c" + hex64('q')[1:],
+					ExpiresAt: now.Add(time.Hour)},
+				platformstore.Letter{Template: "reset", Link: "https://beta.example/reset#token=x", Code: "123456"}, nil
+		})
+	if err != nil || !sent {
+		t.Fatalf("own reset letter = %v, %v", sent, err)
+	}
+	if _, err := st.ResetByLink(ctx, hex64('q'), "own-hash", now.Add(5*time.Minute)); err != nil {
+		t.Fatalf("own reset: %v", err)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_user WHERE id = 104 AND password_set_team IS NULL`); n != 1 {
+		t.Fatalf("mark left after the own reset: %d", n)
+	}
+	res, err := join(now.Add(6 * time.Minute))
+	if err != nil || res.State != platformstore.JoinPending {
+		t.Fatalf("join after the reset = %+v, %v", res, err)
+	}
+	approved, err := approveInAcme(st, pendingRequest(t, st, now.Add(6*time.Minute)), now.Add(7*time.Minute), nil)
+	if err != nil || approved.State != platformstore.JoinJoined {
+		t.Fatalf("approve after the reset = %+v, %v", approved, err)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM team_member WHERE team_id = 2 AND user_id = 104 AND status = 'active'`); n != 1 {
+		t.Fatalf("acme memberships = %d", n)
+	}
+}
+
+// An account with no email (every team #1 account) may have its password set by its team's owner
+// and is marked as anyone; it has no letter to lift the mark. It joins no other team either way:
+// the join link needs a confirmed address, and an invite names an address, never this account —
+// marked or not (the S2 decision on emailless accounts rests on this test).
+func TestEmaillessAccountJoinsNoOtherTeam(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	now, token := seedSetTeam(t, st)
+	s23Exec(t, st, `UPDATE platform_user SET email = NULL WHERE id = 104`) // email_verified_at stays: the address alone
+	s23Exec(t, st, `INSERT INTO platform_identity (user_id, provider, subject, email) VALUES (104, 'google', 'g-104', 'gone@x.io')`)
+
+	tries := func(state string, at time.Time, inviteA, inviteB byte) {
+		t.Helper()
+		if _, err := st.JoinTeam(ctx, platformstore.JoinDecisionParams{TeamID: 2, UserID: 104, Token: token, Pepper: joinPepper, Now: at,
+			RequestLink: "https://acme.example/workspace#people"}); !errors.Is(err, platformstore.ErrJoinConfirmEmail) {
+			t.Fatalf("%s: join by link = %v, want ErrJoinConfirmEmail", state, err)
+		}
+		s23Exec(t, st, `INSERT INTO team_invite (team_id, email, role, permissions, token_hash, invited_by, expires_at) VALUES
+ (2, 'gone@x.io', 'member', '[]', ?, 101, '2099-01-01'), (2, 'gone@x.io', 'member', '[]', ?, 101, '2099-01-01')`, hex64(inviteA), hex64(inviteB))
+		// With the account's password: the address has no account, so this is a new person's
+		// invite (terms first), never the emailless account.
+		if _, err := st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: hex64(inviteA), Now: at,
+			PasswordMatches: func(string) bool { return true }, NewPasswordHash: "typed", HandleBase: "gone",
+			Handoff: platformstore.NewToken{TokenHash: hex64('j'), ExpiresAt: at.Add(time.Hour)}}); !errors.Is(err, platformstore.ErrTermsRequired) {
+			t.Fatalf("%s: accept invite with the password = %v, want ErrTermsRequired", state, err)
+		}
+		// With the account's own Google sign-in: the identity is another account's than the address's.
+		if _, err := st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: hex64(inviteB), Now: at,
+			Provider: &platformstore.ProviderSignIn{Provider: platformstore.ProviderGoogle, Subject: "g-104", Email: "gone@x.io",
+				EmailVerified: true, EmailAuthoritative: true},
+			ProviderEmail: "gone@x.io", UnusableHash: func() (string, error) { return "!unusable", nil },
+			Handoff: platformstore.NewToken{TokenHash: hex64('l'), ExpiresAt: at.Add(time.Hour)}}); !errors.Is(err, platformstore.ErrInviteMismatch) {
+			t.Fatalf("%s: accept invite with Google = %v, want ErrInviteMismatch", state, err)
+		}
+		if n := countRows(t, st, `SELECT
+ (SELECT COUNT(*) FROM team_member WHERE user_id = 104 AND team_id <> 5)
+ + (SELECT COUNT(*) FROM team_join_request WHERE user_id = 104)
+ + (SELECT COUNT(*) FROM platform_user WHERE email = 'gone@x.io')`); n != 0 {
+			t.Fatalf("%s: a refused path left %d rows", state, n)
+		}
+	}
+	tries("not marked", now.Add(time.Minute), 's', 't')
+
+	// The owner sets the password: allowed, no letter (no address), the mark as for anyone.
+	letters := countRows(t, st, `SELECT COUNT(*) FROM platform_email`)
+	if _, err := setByAlfa(st, 106, "alfa-set-hash", now.Add(2*time.Minute)); err != nil {
+		t.Fatalf("set without an email: %v", err)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_user WHERE id = 104 AND password_hash = 'alfa-set-hash'
+ AND password_set_team = 5 AND password_set_by = 106`); n != 1 {
+		t.Fatalf("set and mark rows = %d", n)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_email`); n != letters {
+		t.Fatalf("letters after a set without an email = %d, want %d", n, letters)
+	}
+	tries("marked", now.Add(3*time.Minute), 'u', 'v')
+}

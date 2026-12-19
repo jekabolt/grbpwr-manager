@@ -19,9 +19,7 @@ var (
 	// ErrMemberElsewhere: SetMemberPassword refused — the member is in another team or is a
 	// platform operator (passwordSetAllowed).
 	ErrMemberElsewhere = errors.New("platformstore: member is in another team")
-	// ErrNoEmail: SendMemberReset or SetMemberPassword refused — the member's account has no
-	// email. A set password marks the account until a reset by letter or code, and with no address
-	// none can come: the mark would never lift (memberPasswordSettable).
+	// ErrNoEmail: SendMemberReset refused — the member's account has no email.
 	ErrNoEmail = errors.New("platformstore: member has no email")
 	// ErrSelfTarget: an owner's password action names the owner's own account (that password lives
 	// in the profile).
@@ -77,23 +75,14 @@ func passwordSetAllowed(operator bool, otherTeams int) bool {
 	return !operator && otherTeams == 0
 }
 
-// memberPasswordSettable is the people list's set (SetMemberPassword, can_set_password):
-// passwordSetAllowed, and the account has an email — the mark a set leaves lifts only by a reset
-// by letter or code, which needs one. The team #1 accounts screen (ResetTeamOneByAdmin,
-// LinkTeamOneAdmin) keeps setting the password of an account with no email (every admin of the old
-// panel has none, and that screen is its only way back in); the mark stands there.
-func memberPasswordSettable(operator, hasEmail bool, otherTeams int) bool {
-	return hasEmail && passwordSetAllowed(operator, otherTeams)
-}
-
-// PasswordSettable answers, for each account id, whether memberPasswordSettable holds in the team: the
+// PasswordSettable answers, for each account id, whether passwordSetAllowed holds in the team: the
 // people list's can_set_password (the owner and self parts of the flag are the caller's). A plain
 // read; SetMemberPassword re-checks under lock.
 func (s *Store) PasswordSettable(ctx context.Context, teamID int64, userIDs []int64) (map[int64]bool, error) {
 	out := make(map[int64]bool, len(userIDs))
 	for start := 0; start < len(userIDs); start += maxPeopleBatch {
 		batch := userIDs[start:min(start+maxPeopleBatch, len(userIDs))]
-		q, args, err := sqlx.In(`SELECT u.id, u.is_operator, COALESCE(u.email, '') <> '' AS has_email,
+		q, args, err := sqlx.In(`SELECT u.id, u.is_operator,
  (SELECT COUNT(*) FROM team_member o WHERE o.user_id = u.id AND `+otherTeamWhere+`) AS other_teams
 FROM platform_user u WHERE u.id IN (?)`, teamID, batch)
 		if err != nil {
@@ -102,14 +91,13 @@ FROM platform_user u WHERE u.id IN (?)`, teamID, batch)
 		var rows []struct {
 			ID         int64 `db:"id"`
 			Operator   bool  `db:"is_operator"`
-			HasEmail   bool  `db:"has_email"`
 			OtherTeams int   `db:"other_teams"`
 		}
 		if err := s.db.SelectContext(ctx, &rows, s.db.Rebind(q), args...); err != nil {
 			return nil, fmt.Errorf("platformstore: password settable: %w", err)
 		}
 		for _, r := range rows {
-			out[r.ID] = memberPasswordSettable(r.Operator, r.HasEmail, r.OtherTeams)
+			out[r.ID] = passwordSetAllowed(r.Operator, r.OtherTeams)
 		}
 	}
 	return out, nil
@@ -364,9 +352,6 @@ func (s *Store) SetMemberPassword(ctx context.Context, p MemberPasswordParams) (
 		u, team, err := memberPasswordTargetTx(ctx, tx, p)
 		if err != nil {
 			return err
-		}
-		if !u.Email.Valid || u.Email.String == "" {
-			return ErrNoEmail // memberPasswordSettable: the mark would never lift
 		}
 		c, lettered, err := setOthersPasswordTx(ctx, tx, u, team, p.action())
 		if err != nil {
