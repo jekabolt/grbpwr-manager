@@ -80,8 +80,9 @@ func TestMigration0468UpDownUp(t *testing.T) {
 }
 
 // TestPieceFusingBaseRoundTrip proves the staleness key of a piece's fusing markup (0468) on a real
-// write and read: it is stored with markup and never without, an omitted key keeps the stored one,
-// an explicit key or clear wins, and the key goes with its markup even when the write omitted it.
+// write and read: it is stored for any fused piece ('full' included) and never for an unfused one, an
+// omitted key keeps the stored one, an explicit key or clear wins, and unfusing clears it even when
+// the write omitted it.
 func TestPieceFusingBaseRoundTrip(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -122,6 +123,10 @@ func TestPieceFusingBaseRoundTrip(t *testing.T) {
 		LineKey: "BARE", Name: "BARE", PiecesPerGarment: 1, Grainline: "lengthwise", Fused: true,
 		FusingMode: ns(string(entity.PieceFusingModeFull)),
 	}, 4, "k-bare")
+	fullSwap := full
+	fullSwap.LineKey, fullSwap.Name = "BARESWAP", "BARESWAP"
+	fullUnfuse := full
+	fullUnfuse.LineKey, fullUnfuse.Name = "BAREUNFUSE", "BAREUNFUSE"
 	newOmitted := zonePiece("NEWOMIT", 4, "k-newomit")
 	newOmitted.FusingZone, newOmitted.FusingZoneOmitted = nil, true
 
@@ -139,6 +144,8 @@ func TestPieceFusingBaseRoundTrip(t *testing.T) {
 			zonePiece("ZONEOMIT", 4, "k-zoneomit"),
 			stripPiece("EDGESGONE", 5, "k-edgesgone"),
 			full,
+			fullSwap,
+			fullUnfuse,
 			newOmitted,
 		},
 	}
@@ -174,8 +181,8 @@ func TestPieceFusingBaseRoundTrip(t *testing.T) {
 		"KEEP": {int32(4), "k-keep"}, "SWAP": {int32(4), "k-swap"}, "CLEAR": {int32(4), "k-clear"},
 		"UNFUSE": {int32(5), "k-unfuse"}, "FULL": {int32(4), "k-full"}, "ZONEGONE": {int32(4), "k-zonegone"},
 		"ZONEOMIT": {int32(4), "k-zoneomit"}, "EDGESGONE": {int32(5), "k-edgesgone"},
-		"BARE":    none, // whole-piece fusing has no markup to key
-		"NEWOMIT": none, // a new row with its zone omitted has no zone, so no key either
+		"BARE": {int32(4), "k-bare"}, "BARESWAP": {int32(4), "k-bare"}, "BAREUNFUSE": {int32(4), "k-bare"},
+		"NEWOMIT": {int32(4), "k-newomit"}, // a fused new row keeps its key, zone or not
 	} {
 		require.Equal(t, want, keys[line], "after insert: %s", line)
 	}
@@ -195,6 +202,11 @@ func TestPieceFusingBaseRoundTrip(t *testing.T) {
 			p.FusingBaseOmitted = false
 		case "UNFUSE":
 			p.Fused, p.FusingMode, p.FusingEdges = false, sql.NullString{}, nil
+		case "BARESWAP":
+			*p = withKey(*p, 8, "k-bare-swapped")
+			p.FusingBaseOmitted = false
+		case "BAREUNFUSE":
+			p.Fused, p.FusingMode = false, sql.NullString{}
 		case "FULL":
 			p.FusingMode, p.FusingZone = ns(string(entity.PieceFusingModeFull)), nil
 		case "ZONEGONE":
@@ -209,14 +221,18 @@ func TestPieceFusingBaseRoundTrip(t *testing.T) {
 
 	after, keys := read()
 	for line, want := range map[string]key{
-		"KEEP":      {int32(4), "k-keep"},     // omitted keeps the stored key
-		"SWAP":      {int32(7), "k-swapped"},  // an explicit key replaces it
-		"CLEAR":     none,                     // an explicit empty key clears it
-		"UNFUSE":    none,                     // unfused: the markup and its key go, even omitted
-		"FULL":      none,                     // whole piece: no edges or zone remain
-		"ZONEGONE":  none,                     // the zone was cleared in the same save
-		"ZONEOMIT":  {int32(4), "k-zoneomit"}, // the zone was omitted, so it and its key stay
-		"EDGESGONE": none,                     // the strip edges were cleared in the same save
+		"KEEP":       {int32(4), "k-keep"},         // omitted keeps the stored key
+		"SWAP":       {int32(7), "k-swapped"},      // an explicit key replaces it
+		"CLEAR":      none,                         // an explicit empty key clears it
+		"UNFUSE":     none,                         // unfused: the markup and its key go, even omitted
+		"FULL":       {int32(4), "k-full"},         // switched to whole piece: still fused, key stays
+		"ZONEGONE":   {int32(4), "k-zonegone"},     // the zone was cleared, the piece is still fused
+		"ZONEOMIT":   {int32(4), "k-zoneomit"},     // the zone was omitted, so it and its key stay
+		"EDGESGONE":  {int32(5), "k-edgesgone"},    // the strip edges were cleared, still fused
+		"BARE":       {int32(4), "k-bare"},         // whole piece, key omitted: the stored key is carried
+		"BARESWAP":   {int32(8), "k-bare-swapped"}, // whole piece, explicit key: re-keyed («ok»)
+		"BAREUNFUSE": none,                         // whole piece unfused: key cleared, even omitted
+		"NEWOMIT":    {int32(4), "k-newomit"},
 	} {
 		require.Equal(t, want, keys[line], "after update: %s", line)
 	}

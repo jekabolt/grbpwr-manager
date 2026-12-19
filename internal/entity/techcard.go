@@ -4550,14 +4550,15 @@ type TechCardPiece struct {
 	FusingGrainOmitted    bool                `db:"-"`
 	FusingDarts           sql.NullString      `db:"fusing_darts"`
 	FusingDartsOmitted    bool                `db:"-"`
-	// FusingBaseSizeId + FusingBaseSignature are the staleness key of the edges / zone above (0468):
-	// the size whose coordinates the markup is in and the client's signature of that size's contour.
-	// Opaque to the server and deliberately outside the CONSTRUCTION digest. Both valid or both NULL;
-	// NormalizeFusing and the store clear the pair together with the markup it describes.
+	// FusingBaseSizeId + FusingBaseSignature are the staleness key of the piece's fusing (0468): the
+	// size the fusing was checked against and the client's signature of that size's contour. Kept for
+	// any fused piece, whole-piece ('full') included, so a new pattern flags it for a re-check. Opaque
+	// to the server and deliberately outside the CONSTRUCTION digest. Both valid or both NULL;
+	// NormalizeFusing and the store clear the pair only when the piece is unfused.
 	FusingBaseSizeId    sql.NullInt32  `db:"fusing_base_size_id"`
 	FusingBaseSignature sql.NullString `db:"fusing_base_signature"`
 	// FusingBaseOmitted — the key was not on the wire (an older client): the store keeps the stored
-	// pair, IF(:fusing_base_omitted, …), unless the markup it describes is gone after this write.
+	// pair, IF(:fusing_base_omitted, …), unless this write unfuses the piece.
 	FusingBaseOmitted bool          `db:"-"`
 	CalloutNumber     sql.NullInt32 `db:"callout_number"`
 	// Detached is set by the store when the piece's callout_number no longer resolves to a callout on
@@ -4731,29 +4732,6 @@ func (p *TechCardPiece) NormalizeFusing() {
 		p.FusingInsetMm = decimal.NullDecimal{}
 	} else if p.FusingInsetNet.Valid {
 		p.FusingInsetNet = sql.NullBool{}
-	}
-	// The key describes the edges / zone, so it goes with them.
-	if p.fusingMarkupKnownGone() {
-		p.clearFusingBase()
-	}
-}
-
-// fusingMarkupKnownGone reports whether this write is KNOWN to leave the fused piece with neither
-// edges nor a zone. An omitted mode, edge list or zone keeps the stored one, which only the store
-// sees, so those cases are left to the store's own copy of the rule (pieceFusingMarkupKept in
-// internal/store/techcard). On an INSERT nothing is stored and the store clears the key whenever
-// both markup columns are NULL.
-func (p *TechCardPiece) fusingMarkupKnownGone() bool {
-	if p.FusingOmitted {
-		return false
-	}
-	switch PieceFusingModeOrFull(p.FusingMode) {
-	case PieceFusingModeStrip:
-		return len(p.FusingEdges) == 0 && !p.FusingEdgesOmitted
-	case PieceFusingModeZone:
-		return p.FusingZone == nil && !p.FusingZoneOmitted
-	default:
-		return true // full or unset: neither edges nor a zone survive this write
 	}
 }
 

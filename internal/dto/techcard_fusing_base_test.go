@@ -65,9 +65,9 @@ func TestTechCardPieceFusingBasePresentEmptyClears(t *testing.T) {
 	}
 }
 
-// The parser already drops the key with the markup it describes: unfused, mode without markup, and
-// markup explicitly cleared in the same write.
-func TestTechCardPieceFusingBaseClearedWithMarkup(t *testing.T) {
+// The parser drops the key only with the fusing itself: a fused piece keeps it in any mode, with or
+// without markup, so a new pattern can flag a whole-piece fusing for a re-check too.
+func TestTechCardPieceFusingBaseLivesWithFused(t *testing.T) {
 	key := func() *pb_common.TechCardPieceFusingBase {
 		return &pb_common.TechCardPieceFusingBase{BaseSizeId: 4, ContourSignature: "sig"}
 	}
@@ -90,14 +90,13 @@ func TestTechCardPieceFusingBaseClearedWithMarkup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	for i, name := range []string{"unfused", "full", "zone cleared"} {
-		if p := got.Pieces[i]; p.FusingBaseSizeId.Valid || p.FusingBaseSignature.Valid {
-			t.Errorf("%s: key = %v / %v, want cleared", name, p.FusingBaseSizeId, p.FusingBaseSignature)
-		}
+	if p := got.Pieces[0]; p.FusingBaseSizeId.Valid || p.FusingBaseSignature.Valid {
+		t.Errorf("unfused: key = %v / %v, want cleared", p.FusingBaseSizeId, p.FusingBaseSignature)
 	}
-	// An omitted zone is kept by the store, so its key must survive the parse for the store to keep.
-	if p := got.Pieces[3]; !p.FusingBaseSizeId.Valid || !p.FusingBaseSignature.Valid {
-		t.Errorf("zone omitted: key = %v / %v, want kept", p.FusingBaseSizeId, p.FusingBaseSignature)
+	for i, name := range []string{"full", "zone cleared", "zone omitted"} {
+		if p := got.Pieces[i+1]; !p.FusingBaseSizeId.Valid || !p.FusingBaseSignature.Valid {
+			t.Errorf("%s: key = %v / %v, want kept", name, p.FusingBaseSizeId, p.FusingBaseSignature)
+		}
 	}
 }
 
@@ -151,23 +150,30 @@ func TestTechCardPieceFusingBaseOutsideConstructionDigest(t *testing.T) {
 	}
 }
 
-// A release snapshot carries the key with the markup into the cut plan's entity; a snapshot piece
-// without markup carries none.
+// A release snapshot carries the key of any fused piece into the cut plan's entity, markup or not; an
+// unfused snapshot piece carries none.
 func TestTechCardPieceFusingBaseFromReleaseSnapshot(t *testing.T) {
-	noMarkup := fusingBaseZonePiece(&pb_common.TechCardPieceFusingBase{BaseSizeId: 4, ContourSignature: "sig"})
+	sent := func() *pb_common.TechCardPieceFusingBase {
+		return &pb_common.TechCardPieceFusingBase{BaseSizeId: 4, ContourSignature: "sig"}
+	}
+	noMarkup := fusingBaseZonePiece(sent())
 	noMarkup.LineKey, noMarkup.Name = "PLAIN", "PLAIN"
 	noMarkup.FusingZone = nil
+	unfused := fusingBaseZonePiece(sent())
+	unfused.LineKey, unfused.Name = "UNFUSED", "UNFUSED"
+	unfused.Fused, unfused.FusingMode, unfused.FusingZone = false, nil, nil
 	card := CutSpecCardFromReleaseSnapshot(&pb_common.TechCard{TechCard: baseTechCardWithPieces([]*pb_common.TechCardPiece{
-		fusingBaseZonePiece(&pb_common.TechCardPieceFusingBase{BaseSizeId: 4, ContourSignature: "sig"}),
-		noMarkup,
+		fusingBaseZonePiece(sent()), noMarkup, unfused,
 	})})
-	if card == nil || len(card.Pieces) != 2 {
+	if card == nil || len(card.Pieces) != 3 {
 		t.Fatalf("snapshot decode = %#v", card)
 	}
-	if p := card.Pieces[0]; p.FusingBaseSizeId.Int32 != 4 || p.FusingBaseSignature.String != "sig" {
-		t.Fatalf("snapshot key = %v / %v", p.FusingBaseSizeId, p.FusingBaseSignature)
+	for i := range 2 {
+		if p := card.Pieces[i]; p.FusingBaseSizeId.Int32 != 4 || p.FusingBaseSignature.String != "sig" {
+			t.Fatalf("%s: snapshot key = %v / %v", p.LineKey, p.FusingBaseSizeId, p.FusingBaseSignature)
+		}
 	}
-	if p := card.Pieces[1]; p.FusingBaseSizeId.Valid || p.FusingBaseSignature.Valid {
-		t.Fatalf("a snapshot piece without markup must carry no key, got %v / %v", p.FusingBaseSizeId, p.FusingBaseSignature)
+	if p := card.Pieces[2]; p.FusingBaseSizeId.Valid || p.FusingBaseSignature.Valid {
+		t.Fatalf("an unfused snapshot piece must carry no key, got %v / %v", p.FusingBaseSizeId, p.FusingBaseSignature)
 	}
 }
