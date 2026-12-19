@@ -203,15 +203,16 @@ func (r *adminRow) wire(adm *mocks.MockAdmin) {
 			r.super, r.perms = super, perms
 			return nil
 		}).Maybe()
-	adm.EXPECT().SetAccountRole(mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
-		func(_ context.Context, _ string, super bool, fallback []entity.AdminPermission) (bool, error) {
+	// As the store: the super flag only, and a promotion drops the rights; never enabled.
+	adm.EXPECT().SetAccountRole(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+		func(_ context.Context, _ string, super bool) (bool, error) {
 			if !r.exists {
 				return false, nil
 			}
 			r.log = append(r.log, "role")
-			r.super, r.disabled, r.joinPending = super, false, false
-			if !super && len(r.perms) == 0 {
-				r.perms = fallback
+			r.super = super
+			if super {
+				r.perms = nil
 			}
 			return true, nil
 		}).Maybe()
@@ -336,8 +337,17 @@ func TestUnitApplyAccess(t *testing.T) {
 		w := newWorld(t, &adminRow{exists: true, super: true})
 		_, err := w.s.applyAccess(w.ctx, "bob", newRights, accessPlane{revoke: refused(&w.row.log, platformstore.ErrOwnerTarget), role: isMember(roleOwner)})
 		require.Equal(t, "FailedPrecondition owner_full", refusal(err))
+		require.Equal(t, []string{"read", "disable", "rights", "revoke", "role", "read", "enable"}, w.row.log)
 		require.True(t, w.row.super)
 		require.False(t, w.row.disabled)
+		require.Empty(t, w.row.perms, "the lost write's rights are not kept for a later step down")
+		// Removed between the owner read and the enable: the row is turned off again.
+		reads := 0
+		w3 := newWorld(t, &adminRow{exists: true, super: true})
+		_, err = w3.s.applyAccess(w3.ctx, "bob", newRights, accessPlane{revoke: refused(&w3.row.log, platformstore.ErrOwnerTarget),
+			role: func() (string, bool, error) { reads++; return roleOwner, reads == 1, nil }})
+		require.Equal(t, "FailedPrecondition owner_full", refusal(err))
+		require.True(t, w3.row.disabled, "a removal that landed meanwhile wins")
 		w2 := newWorld(t, &adminRow{exists: true, super: true})
 		_, err = w2.s.applyAccess(w2.ctx, "bob", newRights, accessPlane{revoke: refused(&w2.row.log, platformstore.ErrOwnerTarget),
 			role: func() (string, bool, error) { return "", false, errors.New("boom") }})

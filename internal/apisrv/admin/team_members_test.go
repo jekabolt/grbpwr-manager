@@ -348,7 +348,7 @@ func TestTeamMembersFlow(t *testing.T) {
 	// Role change: carl becomes owner, his session dies so the new claims apply.
 	_, live, _ = b.TeamSession(ctx, "scarl000000000000000000000000000", 103, 2)
 	require.True(t, live)
-	adm.EXPECT().SetAccountRole(mock.Anything, "carl", true, []entity.AdminPermission(nil)).Return(true, nil).Once()
+	adm.EXPECT().SetAccountRole(mock.Anything, "carl", true).Return(true, nil).Once()
 	_, err = s.SetTeamMemberRole(ann, &pb_admin.SetTeamMemberRoleRequest{Username: "carl", Role: "owner"})
 	require.NoError(t, err)
 	_, live, _ = b.TeamSession(ctx, "scarl000000000000000000000000000", 103, 2)
@@ -361,14 +361,14 @@ func TestTeamMembersFlow(t *testing.T) {
 	require.Equal(t, "FailedPrecondition last_owner", msg(err))
 	// A retry with the role carl already has repairs his row instead of answering "same role".
 	adm.EXPECT().GetAdminByUsername(mock.Anything, "ann").Return(&entity.Admin{Username: "ann", IsSuper: true}, nil).Once()
-	adm.EXPECT().SetAccountRole(mock.Anything, "carl", true, []entity.AdminPermission(nil)).Return(true, nil).Once()
+	adm.EXPECT().SetAccountRole(mock.Anything, "carl", true).Return(true, nil).Once()
 	_, err = s.SetTeamMemberRole(ann, &pb_admin.SetTeamMemberRoleRequest{Username: "carl", Role: "owner"})
 	require.NoError(t, err)
 
-	// With carl a confirmed owner, ann may step down. Her row keeps whatever rights it holds; the
-	// new-member grant is only the fallback for a row with none (the store decides, under its lock).
+	// With carl a confirmed owner, ann may step down. The role write is the super flag only: no
+	// grant, no enable (the mock is strict: no rights write, no SetAccountDisabled).
 	adm.EXPECT().GetAdminByUsername(mock.Anything, "carl").Return(&entity.Admin{Username: "carl", IsSuper: true}, nil).Once()
-	adm.EXPECT().SetAccountRole(mock.Anything, "ann", false, mock.MatchedBy(func(p []entity.AdminPermission) bool { return len(p) > 0 })).Return(true, nil).Once()
+	adm.EXPECT().SetAccountRole(mock.Anything, "ann", false).Return(true, nil).Once()
 	_, err = s.SetTeamMemberRole(ann, &pb_admin.SetTeamMemberRoleRequest{Username: "ann", Role: "member"})
 	require.NoError(t, err)
 

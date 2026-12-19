@@ -79,9 +79,10 @@ var (
 	}
 )
 
-// newMemberGrant is the one place that says what a new member gets: an invite that names no rights,
-// a join request approved by the link, and an owner made a member who had no rights of their own
-// all take it (DefaultInvitePermissions). Change the default here, in this one line.
+// newMemberGrant is the one place that says what a new member gets: an invite that names no rights
+// and a join request approved by the link take it (DefaultInvitePermissions), and nothing else does.
+// A role change never grants: an owner made a member has no zones until an owner grants some.
+// Change the default here, in this one line.
 var newMemberGrant = grantEverything
 
 // DefaultInvitePermissions is a new member's grant (teams §3): write on every section of the team's
@@ -466,7 +467,7 @@ type joinRequestAdmins interface {
 }
 
 func (s *Server) stageJoinRequest(ctx context.Context, m platformstore.JoinMember, perms []entity.AdminPermission) error {
-	// An owner is a super admin with no rows, the way EnsureAdmin stages one for SetTeamMemberRole.
+	// An owner is a super admin with no rows, the way MirrorRole writes one for SetTeamMemberRole.
 	super := m.Role == roleOwner
 	if super {
 		perms = nil
@@ -879,8 +880,9 @@ func (s *Server) removeMember(ctx context.Context, p peopleCtx, m platformstore.
 
 // SetTeamMemberRole changes a member's role (owner only). Never leaves the team without a working
 // owner. The member's team sessions are revoked so the new claims apply on the next sign-in. The
-// team-side admins row is written after the control plane: a call with the role the member
-// already has re-writes that row, so a retry after a failed mirror repairs it.
+// team-side admins row takes the role after the control plane: a call with the role the member
+// already has writes the super flag again, so a retry after a failed mirror repairs it. It never
+// enables the row and never writes rights.
 func (s *Server) SetTeamMemberRole(ctx context.Context, req *pb_admin.SetTeamMemberRoleRequest) (*pb_admin.SetTeamMemberRoleResponse, error) {
 	if !s.teamsOn() {
 		return nil, errTeamsOff()
@@ -918,19 +920,18 @@ func (s *Server) setRole(ctx context.Context, p peopleCtx, m platformstore.Conso
 		return peopleErr(ctx, "set role", err)
 	}
 	s.dropSessions(ch.RevokedSessions)
-	// The admins row keeps its rights through the role change: an owner made a member again works with
-	// the rights held before the promotion; one who was an owner from the start (no rights) gets the
-	// new-member grant. The rights are not read and written back here, so a rights write that lands
-	// in the same seconds (the screen's next click) is not overwritten.
-	var fallback []entity.AdminPermission
-	if role == roleMember {
-		fallback = DefaultInvitePermissions(p.w.Features)
-	}
-	err = teamsync.EnsureAdmin(ctx, s.repo.Admin(), ch.Handle, role == roleOwner, fallback)
+	// The admins row takes the role only (teamsync.MirrorRole): a promotion drops the rights, a step
+	// down grants none (the member has no zones until an owner grants some), and the row is never
+	// turned on here, so a row an access write staged, a removal or a manual disable turned off stays
+	// off.
+	err = teamsync.MirrorRole(ctx, s.repo.Admin(), ch.Handle, role == roleOwner)
 	s.invalidateAccountAuth(ch.Handle)
 	if err != nil {
-		slog.Default().ErrorContext(ctx, "team members: ensure admin", slog.String("err", err.Error()))
+		slog.Default().ErrorContext(ctx, "team members: mirror role", slog.String("err", err.Error()))
 		return status.Error(codes.Internal, "internal error")
+	}
+	if err := s.refence(ctx, ch.Handle, s.memberPlane(ctx, p, m)); err != nil {
+		return err
 	}
 	if m.Role != role {
 		s.peopleAudit(ctx, p, "member_role", map[string]string{"handle": ch.Handle, "role": role})

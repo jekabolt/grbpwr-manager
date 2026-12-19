@@ -377,9 +377,9 @@ type accessPlane struct {
 //
 // Any failure returns its refusal with the row left disabled; a retry repeats 1–4 (each idempotent)
 // and ends enabled. The one write that is not «leave it disabled»: (2) found the target an owner — a
-// promotion committed after the caller read the member and its own mirror write (super, enabled) may
-// have landed before (1) — so the row is written as SetTeamMemberRole writes an owner's, from a
-// control-plane read made after (1). No path writes back a value read before (1).
+// promotion committed after the caller read the member, and its mirror write (super, rights dropped)
+// may have landed before (1) — so restoreOwner writes the owner's row (super, no rights, enabled) from
+// a control-plane read made after (1). No path writes back a value read before (1).
 //
 // What stays: a sign-in already in flight that read the row before (1) and opens its session after
 // (2) — milliseconds, as for a role change.
@@ -425,9 +425,10 @@ func (s *Server) applyAccess(ctx context.Context, handle string, perms []entity.
 	return ch, nil
 }
 
-// restoreOwner writes an owner's admins row (super, enabled) when the control plane, read now, still
-// has the target as an owner; otherwise the staged row stays disabled. Best effort, logged: the
-// refusal (owner_full) is the answer either way.
+// restoreOwner writes an owner's admins row (teamsync.RestoreOwner: super, no rights, enabled) when
+// the control plane, read now, still has the target as an owner; otherwise the staged row stays
+// disabled. The rights the lost access write staged are dropped, not kept for a later step down.
+// Best effort, logged: the refusal (owner_full) is the answer either way.
 func (s *Server) restoreOwner(ctx context.Context, handle string, plane accessPlane) {
 	role, member, err := plane.role()
 	if err != nil {
@@ -437,8 +438,32 @@ func (s *Server) restoreOwner(ctx context.Context, handle string, plane accessPl
 	if !member || role != roleOwner {
 		return
 	}
-	if err := teamsync.EnsureAdmin(ctx, s.repo.Admin(), handle, true, nil); err != nil {
+	if err := teamsync.RestoreOwner(ctx, s.repo.Admin(), handle); err != nil {
 		slog.Default().ErrorContext(ctx, "team members: access owner mirror", slog.String("err", err.Error()))
 	}
 	s.invalidateAccountAuth(handle)
+	if err := s.refence(ctx, handle, plane); err != nil {
+		slog.Default().ErrorContext(ctx, "team members: access owner fence", slog.String("err", err.Error()))
+	}
+}
+
+// refence closes a mirror write against a removal that committed meanwhile: the control plane is read
+// again and a target no longer a member has their admins row disabled (the removal may have found
+// nothing to disable before the mirror write created the row, or have disabled it before
+// RestoreOwner turned it on). A failed read is an internal error and disables nothing: an active
+// member is not locked out by it.
+func (s *Server) refence(ctx context.Context, handle string, plane accessPlane) error {
+	_, member, err := plane.role()
+	if err != nil {
+		slog.Default().ErrorContext(ctx, "team members: membership re-read", slog.String("err", err.Error()))
+		return status.Error(codes.Internal, "internal error")
+	}
+	if member {
+		return nil
+	}
+	if err := teamsync.DisableAdmin(ctx, s.repo.Admin(), handle); err != nil {
+		slog.Default().ErrorContext(ctx, "team members: re-disable", slog.String("err", err.Error()))
+	}
+	s.invalidateAccountAuth(handle)
+	return nil
 }

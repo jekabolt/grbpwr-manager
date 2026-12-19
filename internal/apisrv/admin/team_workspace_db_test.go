@@ -247,6 +247,30 @@ func TestTeamMemberAccessFlow(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 0, w.count(t, `SELECT COUNT(*) FROM user_session WHERE sid = 'scarl000000000000000000000000000' AND revoked_at IS NULL`))
 	require.Equal(t, 3, w.count(t, `SELECT COUNT(*) FROM platform_audit WHERE team_id = 2 AND action = 'member_access'`))
+
+	// carl is the team's creator, stepped down to member: another owner is refused before anything is
+	// written (strict mocks); an entered operator writes, and the answer carries the creator mark.
+	_, err = w.st.DB().Exec(`UPDATE team SET created_by = 103 WHERE id = 2`)
+	require.NoError(t, err)
+	_, err = w.s.SetTeamMemberAccess(ann, &pb_admin.SetTeamMemberAccessRequest{Username: "carl"})
+	require.Equal(t, "PermissionDenied creator", refusal(err))
+	_, err = w.st.DB().Exec(`UPDATE platform_user SET is_operator = 1 WHERE id = 101`) // the store re-checks an operator
+	require.NoError(t, err)
+	op := authsrv.PutWorkspace(ann, authsrv.Workspace{Team: tenant.Team{ID: 2, Slug: "acme", Name: "Acme", DBName: "lk_t_acme0001", Status: tenant.StatusActive},
+		Role: "owner", UserID: 101, Operator: true, Features: feature.DefaultOn()})
+	w.adm.EXPECT().GetAccountWithPermissions(mock.Anything, "carl").Return(&entity.AdminAccount{Admin: entity.Admin{Username: "carl"},
+		Permissions: newRights}, nil).Once()
+	w.adm.EXPECT().GetAdminByUsername(mock.Anything, "carl").Return(&entity.Admin{Username: "carl"}, nil).Once()
+	w.adm.EXPECT().SetAccountDisabled(mock.Anything, "carl", true).Return(nil).Once()
+	w.adm.EXPECT().SetAccountPermissions(mock.Anything, "carl", false, newRights).Return(nil).Once()
+	w.adm.EXPECT().GetAdminByUsername(mock.Anything, "carl").Return(&entity.Admin{Username: "carl", Disabled: true}, nil).Once()
+	w.adm.EXPECT().SetAccountDisabled(mock.Anything, "carl", false).Return(nil).Once()
+	res, err = w.s.SetTeamMemberAccess(op, &pb_admin.SetTeamMemberAccessRequest{Username: "carl",
+		Permissions: []*pb_admin.AdminPermission{grant(rbac.SectionTasks, read)}})
+	require.NoError(t, err)
+	require.True(t, res.Member.Creator)
+	require.True(t, res.Member.Guarded)
+	require.Equal(t, roleMember, res.Member.Role)
 }
 
 // TestTeamMembersListNeedsMembership: in teams mode the list answers only an active member of the

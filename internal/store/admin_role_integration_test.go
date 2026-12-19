@@ -11,11 +11,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestAdminSetAccountRoleKeepsRights: a role change never rewrites a person's rights. An owner made a
-// member again gets back the rights held before the promotion; the fallback grant is only for a row
-// with none; and an access write racing a role write is not undone by it (the role write no longer
-// reads the rights and writes them back).
-func TestAdminSetAccountRoleKeepsRights(t *testing.T) {
+// TestAdminSetAccountRole: a role write changes the super flag and nothing else. A promotion deletes
+// the per-section rows (an owner holds none, so nothing dormant comes back), a step down writes none,
+// and the row's disabled / join_pending state is never touched: whoever turned the row off turns it
+// on. An access write racing a role write of the same role keeps its rights.
+func TestAdminSetAccountRole(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	cfg := *testCfg
@@ -24,72 +24,88 @@ func TestAdminSetAccountRoleKeepsRights(t *testing.T) {
 	require.NoError(t, err)
 	defer s.Close()
 	adm := s.Admin()
+	joins, ok := adm.(interface {
+		StageJoin(ctx context.Context, username, pwHash string, isSuper bool, perms []entity.AdminPermission) error
+	})
+	require.True(t, ok)
 
-	const user, bare = "set-role-keeps-rights", "set-role-no-rights"
+	const zoned, bare, joining = "set-role-zoned", "set-role-bare", "set-role-joining"
 	t.Cleanup(func() {
-		_ = adm.DeleteAdmin(context.Background(), user)
-		_ = adm.DeleteAdmin(context.Background(), bare)
+		for _, u := range []string{zoned, bare, joining} {
+			_ = adm.DeleteAdmin(context.Background(), u)
+		}
 	})
 	mixed := []entity.AdminPermission{
 		{Section: "models", Access: entity.AccessRead},
 		{Section: "orders", Access: entity.AccessWrite},
 	}
-	fallback := []entity.AdminPermission{{Section: "tasks", Access: entity.AccessWrite}}
-	rights := func(name string) (bool, []entity.AdminPermission) {
+	type state struct {
+		super, disabled, joinPending bool
+		rows                         []entity.AdminPermission
+	}
+	read := func(name string) state {
 		t.Helper()
 		acc, err := adm.GetAccountWithPermissions(ctx, name)
 		require.NoError(t, err)
-		got := append([]entity.AdminPermission(nil), acc.Permissions...)
-		sort.Slice(got, func(i, j int) bool { return got[i].Section < got[j].Section })
-		return acc.IsSuper, got
+		rows := append([]entity.AdminPermission(nil), acc.Permissions...)
+		sort.Slice(rows, func(i, j int) bool { return rows[i].Section < rows[j].Section })
+		return state{acc.IsSuper, acc.Disabled, acc.JoinPending, rows}
+	}
+	role := func(name string, super bool) {
+		t.Helper()
+		found, err := adm.SetAccountRole(ctx, name, super)
+		require.NoError(t, err)
+		require.True(t, found)
 	}
 
 	// No row: not found, nothing written.
-	found, err := adm.SetAccountRole(ctx, "no-such-admin-row", true, nil)
+	found, err := adm.SetAccountRole(ctx, "no-such-admin-row", true)
 	require.NoError(t, err)
 	require.False(t, found)
 
-	require.NoError(t, adm.AddAccount(ctx, user, "unusable-hash", false, mixed))
-	require.NoError(t, adm.SetAccountDisabled(ctx, user, true))
+	// A member with zones: the same role again changes nothing; admin → team leaves no rows.
+	require.NoError(t, adm.AddAccount(ctx, zoned, "unusable-hash", false, mixed))
+	role(zoned, false)
+	require.Equal(t, state{rows: mixed}, read(zoned))
+	role(zoned, true)
+	require.Equal(t, state{super: true}, read(zoned), "a promotion drops the rows")
+	role(zoned, false)
+	require.Equal(t, state{}, read(zoned), "a step down grants nothing")
 
-	// Promote: super and enabled; the rows stay for a later return, but the account carries none.
-	found, err = adm.SetAccountRole(ctx, user, true, nil)
-	require.NoError(t, err)
-	require.True(t, found)
-	acc, err := adm.GetAccountWithPermissions(ctx, user)
-	require.NoError(t, err)
-	require.True(t, acc.IsSuper)
-	require.False(t, acc.Disabled)
-	require.Empty(t, acc.EffectivePermissions())
+	// A member with no zones (none is stored as no rows): the same role again and admin → team leave
+	// none.
+	require.NoError(t, adm.AddAccount(ctx, bare, "unusable-hash", false, nil))
+	role(bare, false)
+	require.Equal(t, state{}, read(bare))
+	role(bare, true)
+	role(bare, false)
+	require.Equal(t, state{}, read(bare))
 
-	// Back to member: the rights from before, not the fallback, not "write everywhere".
-	found, err = adm.SetAccountRole(ctx, user, false, fallback)
-	require.NoError(t, err)
-	require.True(t, found)
-	super, got := rights(user)
-	require.False(t, super)
-	require.Equal(t, mixed, got)
+	// A row turned off stays off through any role write.
+	require.NoError(t, adm.SetAccountDisabled(ctx, zoned, true))
+	role(zoned, true)
+	role(zoned, false)
+	require.Equal(t, state{disabled: true}, read(zoned))
+	require.NoError(t, joins.StageJoin(ctx, joining, "unusable-hash", false, mixed))
+	role(joining, false)
+	require.Equal(t, state{disabled: true, joinPending: true, rows: mixed}, read(joining), "an unfinished join keeps its marker and rights")
+	role(joining, true)
+	require.Equal(t, state{super: true, disabled: true, joinPending: true}, read(joining))
 
-	// A member with no rights at all (a first owner seeded without rows) gets the fallback.
-	require.NoError(t, adm.AddAccount(ctx, bare, "unusable-hash", true, nil))
-	_, err = adm.SetAccountRole(ctx, bare, false, fallback)
-	require.NoError(t, err)
-	_, got = rights(bare)
-	require.Equal(t, fallback, got)
-
-	// An access write and a role write at once: whatever the order, the access write's rights stand.
+	// An access write and a same-role write at once: whatever the order, the access write's rights
+	// stand.
+	require.NoError(t, adm.SetAccountDisabled(ctx, zoned, false))
 	next := []entity.AdminPermission{{Section: "models", Access: entity.AccessWrite}}
 	for range 5 {
-		require.NoError(t, adm.SetAccountPermissions(ctx, user, false, mixed))
+		require.NoError(t, adm.SetAccountPermissions(ctx, zoned, false, mixed))
 		var wg sync.WaitGroup
 		var errA, errR error
 		wg.Add(2)
-		go func() { defer wg.Done(); errA = adm.SetAccountPermissions(ctx, user, false, next) }()
-		go func() { defer wg.Done(); _, errR = adm.SetAccountRole(ctx, user, false, fallback) }()
+		go func() { defer wg.Done(); errA = adm.SetAccountPermissions(ctx, zoned, false, next) }()
+		go func() { defer wg.Done(); _, errR = adm.SetAccountRole(ctx, zoned, false) }()
 		wg.Wait()
 		require.NoError(t, errA)
 		require.NoError(t, errR)
-		_, got = rights(user)
-		require.Equal(t, next, got)
+		require.Equal(t, next, read(zoned).rows)
 	}
 }

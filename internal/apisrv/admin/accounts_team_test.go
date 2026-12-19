@@ -102,7 +102,7 @@ func TestLegacyAccountsTeamsMode(t *testing.T) {
 	// revoked, never the last working owner), then the rights as a member's.
 	w.adm.EXPECT().GetAccountWithPermissions(mock.Anything, "dave").Return(&entity.AdminAccount{Admin: entity.Admin{Username: "dave", IsSuper: true}}, nil).Once()
 	w.adm.EXPECT().GetAdminByUsername(mock.Anything, "ann").Return(&entity.Admin{Username: "ann", IsSuper: true}, nil).Once()
-	w.adm.EXPECT().SetAccountRole(mock.Anything, "dave", false, mock.Anything).Return(true, nil).Once()
+	w.adm.EXPECT().SetAccountRole(mock.Anything, "dave", false).Return(true, nil).Once()
 	w.adm.EXPECT().GetAdminByUsername(mock.Anything, "dave").Return(&entity.Admin{Username: "dave"}, nil).Once()
 	w.adm.EXPECT().SetAccountDisabled(mock.Anything, "dave", true).Return(nil).Once()
 	w.adm.EXPECT().SetAccountPermissions(mock.Anything, "dave", false, cut).Return(nil).Once()
