@@ -257,24 +257,3 @@ func (s *Service) RevokeMyOtherSessions(ctx context.Context, token string, _ *au
 	s.audit(ctx, c.UserID, c.TeamID, "devices_signout_others", map[string]string{"devices": strconv.Itoa(out.Devices)})
 	return &auth.RevokeMyOtherSessionsResponse{SignedOut: int32(out.Devices)}, nil
 }
-
-// signOutDevice ends the whole chain of a team token's session (the profile's log out): the root
-// session it was handed off from and every team session of that chain. false when the session is
-// not the user's (the caller falls back to ending the one session).
-func (s *Service) signOutDevice(ctx context.Context, sid string, userID int64, now time.Time) bool {
-	chain, ok, err := s.d.Store.SessionChain(ctx, sid, userID)
-	if err != nil {
-		s.log(ctx, "sign-out chain", err)
-		return false
-	}
-	if !ok {
-		return false
-	}
-	sids, err := s.d.Store.SignOutRoot(ctx, chain, userID, now)
-	if err != nil {
-		s.log(ctx, "sign-out device", err)
-		return false
-	}
-	s.revoked(ctx, sids)
-	return true
-}

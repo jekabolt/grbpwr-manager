@@ -94,14 +94,15 @@ func TestProviderSignInToNewTeam(t *testing.T) {
 		}
 	}
 
-	// Sign-out is account-wide, including the other root session.
+	// Log out ends this device only: the other root session stays.
 	if _, err := f.svc.SignOut(ctx, second, false); err != nil {
 		t.Fatal(err)
 	}
 	_, err = f.svc.ListMyTeams(ctx, second, &auth.ListMyTeamsRequest{})
 	wantCode(t, err, codes.Unauthenticated, "your teams after the root sign-out")
-	_, err = f.svc.ListMyTeams(ctx, root, &auth.ListMyTeamsRequest{})
-	wantCode(t, err, codes.Unauthenticated, "other root after account sign-out")
+	if _, err = f.svc.ListMyTeams(ctx, root, &auth.ListMyTeamsRequest{}); err != nil {
+		t.Fatalf("other root after this device's log out: %v", err)
+	}
 
 	// A code dies after 60 s.
 	f.clock = f.clock.Add(SignInCodeTTL + time.Second)

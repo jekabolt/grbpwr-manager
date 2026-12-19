@@ -59,6 +59,8 @@ type fakeTeams struct {
 	loseEnableResult bool
 	// dropped: handle → sessions a password reset handed to the edge to drop.
 	dropped map[string][]string
+	// edge: sessions handed to the edge without a password change (a log out, a device signed out).
+	edge []string
 }
 
 // adminDisable is an admin (or a removal) disabling the row: the marker goes in the same write.
@@ -176,6 +178,11 @@ func newFlowWith(t *testing.T, approval bool) *flow {
 				f.teams.mu.Lock()
 				defer f.teams.mu.Unlock()
 				f.teams.dropped[handle] = append(f.teams.dropped[handle], sids...)
+			},
+			SessionsRevoked: func(_ context.Context, sids []string) {
+				f.teams.mu.Lock()
+				defer f.teams.mu.Unlock()
+				f.teams.edge = append(f.teams.edge, sids...)
 			},
 		},
 		SignupApproval: approval,

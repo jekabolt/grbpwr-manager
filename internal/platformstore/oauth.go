@@ -511,31 +511,43 @@ func (s *Store) SignOutRoot(ctx context.Context, sid string, userID int64, now t
 	}
 	var sids []string
 	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+		sids = nil
 		if _, err := lockUserByID(ctx, tx, userID); err != nil {
 			if errors.Is(err, ErrUserNotFound) {
 				return nil
 			}
 			return err
 		}
-		sids = nil
-		if err := tx.SelectContext(ctx, &sids, `SELECT sid FROM user_session
-WHERE user_id = ? AND (sid = ? OR parent_sid = ?) AND revoked_at IS NULL FOR UPDATE`, userID, sid, sid); err != nil {
-			return fmt.Errorf("platformstore: root sign-out: sessions: %w", err)
-		}
-		if len(sids) > 0 {
-			if _, err := tx.ExecContext(ctx, `UPDATE user_session SET revoked_at = ?
-WHERE user_id = ? AND (sid = ? OR parent_sid = ?) AND revoked_at IS NULL`, now, userID, sid, sid); err != nil {
-				return fmt.Errorf("platformstore: root sign-out: revoke: %w", err)
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE email_token SET used_at = ?
-WHERE user_id = ? AND parent_sid = ? AND purpose IN ('handoff', 'signin') AND used_at IS NULL`, now, userID, sid); err != nil {
-			return fmt.Errorf("platformstore: root sign-out: codes: %w", err)
-		}
-		return nil
+		var err error
+		sids, err = revokeChainTx(ctx, tx, userID, sid, now)
+		return err
 	})
 	if err != nil {
 		return nil, err
+	}
+	return sids, nil
+}
+
+// revokeChainTx ends the device chain whose root is sid: the session sid and every session whose
+// parent_sid is it (revoked), then the unused hand-off and sign-in codes it issued (expired). Returns
+// the revoked sids for the edge cache. Inside the caller's transaction, which holds the account FOR
+// UPDATE.
+func revokeChainTx(ctx context.Context, tx *sqlx.Tx, userID int64, sid string, now time.Time) ([]string, error) {
+	now = now.UTC()
+	var sids []string
+	if err := tx.SelectContext(ctx, &sids, `SELECT sid FROM user_session
+WHERE user_id = ? AND (sid = ? OR parent_sid = ?) AND revoked_at IS NULL FOR UPDATE`, userID, sid, sid); err != nil {
+		return nil, fmt.Errorf("platformstore: device sign-out: sessions: %w", err)
+	}
+	if len(sids) > 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE user_session SET revoked_at = ?
+WHERE user_id = ? AND (sid = ? OR parent_sid = ?) AND revoked_at IS NULL`, now, userID, sid, sid); err != nil {
+			return nil, fmt.Errorf("platformstore: device sign-out: revoke: %w", err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE email_token SET used_at = ?
+WHERE user_id = ? AND parent_sid = ? AND purpose IN ('handoff', 'signin') AND used_at IS NULL`, now, userID, sid); err != nil {
+		return nil, fmt.Errorf("platformstore: device sign-out: codes: %w", err)
 	}
 	return sids, nil
 }

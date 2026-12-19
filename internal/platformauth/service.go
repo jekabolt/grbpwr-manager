@@ -48,6 +48,8 @@ type Hooks struct {
 	PasswordChanged func(ctx context.Context, handle string, sids []string)
 	// CredentialsRevoked runs after a full-account sign-out advanced credential_gen and revoked
 	// every session. It drops both session and legacy-token generation caches on this instance.
+	// Log out no longer runs one (it ends this device only, SessionsRevoked): kept for an
+	// «everywhere» sign-out (platformstore.SignOutAccount).
 	CredentialsRevoked func(ctx context.Context, handle string, sids []string)
 	// SessionsRevoked runs after a transaction revoked these sessions without a password change (a
 	// root sign-out with its children, a provider claim of a pending account): the edge drops them
@@ -978,8 +980,12 @@ func (s *Service) ExchangeHandoff(ctx context.Context, req *auth.ExchangeHandoff
 	return &auth.ExchangeHandoffResponse{Token: tok}, nil
 }
 
-// SignOut revokes every session of the account on every device and advances credential_gen, so old
-// legacy grbpwr tokens (which have no session row) die too. Always {} to an invalid token.
+// SignOut is log out: it ends this device only (accounts-flow S3), whatever device says — the chain
+// of the token's session, COALESCE(parent_sid, sid): the root session, every team session handed off
+// from it and the codes it issued. A team token of one team leaves every team on this device; other
+// devices, legacy grbpwr tokens and credential_gen stay. Signing out everywhere is the profile's
+// «sign out other devices» (RevokeMyOtherSessions) or a password change. Always {}; an invalid,
+// stale or removed-member token changes nothing.
 func (s *Service) SignOut(ctx context.Context, token string, _ bool) (*auth.SignOutResponse, error) {
 	if token == "" {
 		return &auth.SignOutResponse{}, nil
@@ -991,7 +997,7 @@ func (s *Service) SignOut(ctx context.Context, token string, _ bool) (*auth.Sign
 	if claims.UserID <= 0 {
 		return &auth.SignOutResponse{}, nil
 	}
-	out, err := s.d.Store.SignOutAccount(ctx, platformstore.AccountSignOut{
+	out, err := s.d.Store.SignOutDevice(ctx, platformstore.AccountSignOut{
 		UserID: claims.UserID, SID: claims.SessionID, TeamID: claims.TeamID,
 		Audience: claims.Audience, Operator: claims.Operator,
 	}, s.now())
@@ -999,12 +1005,7 @@ func (s *Service) SignOut(ctx context.Context, token string, _ bool) (*auth.Sign
 		s.log(ctx, "sign-out", err)
 		return &auth.SignOutResponse{}, nil
 	}
-	if !out.Valid {
-		return &auth.SignOutResponse{}, nil
-	}
-	if s.d.Hooks.CredentialsRevoked != nil {
-		s.d.Hooks.CredentialsRevoked(ctx, out.Handle, out.SIDs)
-	} else {
+	if out.Valid {
 		s.revoked(ctx, out.SIDs)
 	}
 	return &auth.SignOutResponse{}, nil

@@ -140,7 +140,9 @@ func TestDevicesFlow(t *testing.T) {
 		t.Fatalf("list after revoke others = %v, %v", ls, err)
 	}
 
-	// Log out with device: the team token ends its whole chain (the root too); boris is untouched.
+	// Log out with device: the team token ends its whole chain (the root too); boris is untouched;
+	// no credential generation change, so nothing but this device ends.
+	edgeBefore := len(f.teams.edge)
 	if _, err := f.svc.SignOut(alpha, anna, true); err != nil {
 		t.Fatal(err)
 	}
@@ -148,33 +150,38 @@ func TestDevicesFlow(t *testing.T) {
 		t.Fatal("log out did not end this device")
 	}
 	var annaGen int64
-	if err := f.st.DB().Get(&annaGen, `SELECT credential_gen FROM platform_user WHERE id = 301`); err != nil || annaGen != 1 {
+	if err := f.st.DB().Get(&annaGen, `SELECT credential_gen FROM platform_user WHERE id = 301`); err != nil || annaGen != 0 {
 		t.Fatalf("anna credential generation after logout = %d, %v", annaGen, err)
 	}
-	if got := len(f.teams.dropped["prof-anna"]); got != 2 {
+	if got := len(f.teams.edge) - edgeBefore; got != 2 {
 		t.Fatalf("logout invalidated %d live session caches, want 2", got)
 	}
 	_, err = f.svc.ListMySessions(alpha, anna, &auth.ListMySessionsRequest{})
 	wantCode(t, err, codes.Unauthenticated, "list after log out")
 
-	// Any log out is account-wide: legacy tokens have no device/session row, so the generation and
-	// every session must move together.
-	borisRootSID := "profborisroot0000000000000000000"
+	// Log out without device is the same: this device only. boris on two devices: the header log
+	// out with his team token ends its chain (the root it came from too), his phone stays.
+	borisRootSID, borisPhoneSID := "profborisroot0000000000000000000", "profborisphone000000000000000000"
 	if _, err := f.st.DB().Exec(`UPDATE user_session SET parent_sid = ? WHERE sid = ?`, borisRootSID, profBorisTeamSID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.st.DB().Exec(`INSERT INTO user_session (sid, user_id, aud) VALUES (?, 302, 'root')`, borisRootSID); err != nil {
+	if _, err := f.st.DB().Exec(`INSERT INTO user_session (sid, user_id, team_id, aud) VALUES (?, 302, NULL, 'root'), (?, 302, 30, 'team')`,
+		borisRootSID, borisPhoneSID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.svc.SignOut(alpha, boris, false); err != nil {
 		t.Fatal(err)
 	}
-	if f.revokedSIDs(profBorisTeamSID, borisRootSID) != 2 {
-		t.Fatal("account log out left a session live")
+	if f.revokedSIDs(profBorisTeamSID, borisRootSID) != 2 || f.revokedSIDs(borisPhoneSID) != 0 {
+		t.Fatal("log out ended the wrong sessions")
 	}
 	var borisGen int64
-	if err := f.st.DB().Get(&borisGen, `SELECT credential_gen FROM platform_user WHERE id = 302`); err != nil || borisGen != 1 {
+	if err := f.st.DB().Get(&borisGen, `SELECT credential_gen FROM platform_user WHERE id = 302`); err != nil || borisGen != 0 {
 		t.Fatalf("boris credential generation after logout = %d, %v", borisGen, err)
+	}
+	phone := profToken(t, f, 302, "prof-boris", borisPhoneSID, 30, false)
+	if ls, err := f.svc.ListMySessions(alpha, phone, &auth.ListMySessionsRequest{}); err != nil || len(ls.GetSessions()) != 1 {
+		t.Fatalf("boris's phone after the log out = %v, %v", ls, err)
 	}
 }
 
@@ -337,5 +344,32 @@ func TestGoogleConnectFlow(t *testing.T) {
 	}
 	if key := f.svc.CompleteGoogleLink(context.Background(), 301, started, google("g-anna", "anna.other@gmail.com")); key != KeyExpired {
 		t.Fatalf("connect older than the password change = %q", key)
+	}
+}
+
+// Signing out everywhere is the profile's «sign out other devices» and then log out: nothing of the
+// account stays live. Each step on its own ends only what it says.
+func TestLogOutEverywhere(t *testing.T) {
+	f := newFlow(t)
+	seedSecurity(t, f)
+	alpha := ctxFrom("10.9.0.1", "prof-alpha")
+	anna := profToken(t, f, 301, "prof-anna", profAnnaTeamSID, 30, false)
+	live := func() int {
+		return f.count(`SELECT COUNT(*) FROM user_session WHERE user_id = 301 AND revoked_at IS NULL`)
+	}
+	if live() != 5 {
+		t.Fatalf("seeded %d live sessions", live())
+	}
+	if ro, err := f.svc.RevokeMyOtherSessions(alpha, anna, &auth.RevokeMyOtherSessionsRequest{}); err != nil || ro.GetSignedOut() != 2 {
+		t.Fatalf("revoke others = %v, %v", ro, err)
+	}
+	if live() != 2 || f.revokedSIDs(profAnnaRootSID, profAnnaTeamSID) != 0 {
+		t.Fatal("sign out others ended this device or left another")
+	}
+	if _, err := f.svc.SignOut(alpha, anna, false); err != nil {
+		t.Fatal(err)
+	}
+	if live() != 0 || f.revokedSIDs(profBorisTeamSID) != 0 {
+		t.Fatal("everywhere left a session live or ended boris")
 	}
 }

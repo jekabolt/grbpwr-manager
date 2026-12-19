@@ -242,55 +242,77 @@ type AccountSignOut struct {
 	Operator bool
 }
 
+// signOutShapeOK: the token's claims can name a platform session at all (team token ⇔ team id; an
+// operator flag only on a team token; root, team or console audience).
+func signOutShapeOK(p AccountSignOut) bool {
+	return p.UserID > 0 && p.SID != "" &&
+		(p.Audience == SessionTeam) == (p.TeamID > 0) &&
+		(!p.Operator || p.Audience == SessionTeam) &&
+		(p.Audience == SessionTeam || p.Audience == SessionRoot || p.Audience == SessionConsole)
+}
+
+// lockPresentedSessionTx locks, in this order, the account (FOR UPDATE), for an ordinary team token
+// its active membership, and the presented session, and returns the account and the session's device
+// chain COALESCE(parent_sid, sid). ok=false when the token no longer stands for a live session of an
+// active account (and, for a team token, of an active member): a sign-out then changes nothing, so a
+// stale or removed-member token never ends sessions opened after it (the client signs out after a
+// leave with the token the leave just revoked).
+func lockPresentedSessionTx(ctx context.Context, tx *sqlx.Tx, p AccountSignOut) (User, string, bool, error) {
+	u, err := lockUserByID(ctx, tx, p.UserID)
+	if errors.Is(err, ErrUserNotFound) {
+		return User{}, "", false, nil
+	}
+	if err != nil {
+		return User{}, "", false, err
+	}
+	if u.Status != UserActive || ((p.Operator || p.Audience == SessionConsole) && !u.IsOperator) {
+		return User{}, "", false, nil
+	}
+	if p.Audience == SessionTeam && !p.Operator {
+		var members []int64
+		if err := tx.SelectContext(ctx, &members, `SELECT user_id FROM team_member
+WHERE team_id = ? AND user_id = ? AND status = 'active' FOR UPDATE`, p.TeamID, p.UserID); err != nil {
+			return User{}, "", false, fmt.Errorf("platformstore: sign-out membership: %w", err)
+		}
+		if len(members) == 0 {
+			return User{}, "", false, nil
+		}
+	}
+	var chains []string
+	if p.Audience == SessionTeam {
+		err = tx.SelectContext(ctx, &chains, `SELECT COALESCE(parent_sid, sid) FROM user_session
+WHERE sid = ? AND user_id = ? AND team_id = ? AND aud = ? AND revoked_at IS NULL FOR UPDATE`,
+			p.SID, p.UserID, p.TeamID, p.Audience)
+	} else {
+		err = tx.SelectContext(ctx, &chains, `SELECT COALESCE(parent_sid, sid) FROM user_session
+WHERE sid = ? AND user_id = ? AND team_id IS NULL AND aud = ? AND revoked_at IS NULL FOR UPDATE`,
+			p.SID, p.UserID, p.Audience)
+	}
+	if err != nil {
+		return User{}, "", false, fmt.Errorf("platformstore: sign-out session: %w", err)
+	}
+	if len(chains) == 0 {
+		return User{}, "", false, nil
+	}
+	return u, chains[0], true, nil
+}
+
 // SignOutAccount requires the presented session, active account and (for an ordinary team token)
 // active membership under the same transaction that ends every session and advances credential_gen.
 // A stale, revoked or removed-member token returns Valid=false and changes nothing. Platform tokens
 // die through their session rows; legacy grbpwr tokens, which have no session id, die through the
-// generation change.
+// generation change. The public log out no longer calls it (SignOutDevice): it is the «everywhere»
+// sign-out, kept for a caller that asks for it.
 func (s *Store) SignOutAccount(ctx context.Context, p AccountSignOut, now time.Time) (AccountSignedOut, error) {
-	if p.UserID <= 0 || p.SID == "" ||
-		(p.Audience == SessionTeam) != (p.TeamID > 0) ||
-		(p.Operator && p.Audience != SessionTeam) ||
-		(p.Audience != SessionTeam && p.Audience != SessionRoot && p.Audience != SessionConsole) {
+	if !signOutShapeOK(p) {
 		return AccountSignedOut{}, nil
 	}
 	var out AccountSignedOut
 	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
-		u, err := lockUserByID(ctx, tx, p.UserID)
-		if errors.Is(err, ErrUserNotFound) {
-			return nil
-		}
-		if err != nil {
+		out = AccountSignedOut{}
+		u, _, ok, err := lockPresentedSessionTx(ctx, tx, p)
+		if err != nil || !ok {
 			return err
-		}
-		if u.Status != UserActive || ((p.Operator || p.Audience == SessionConsole) && !u.IsOperator) {
-			return nil
-		}
-		if p.Audience == SessionTeam && !p.Operator {
-			var members []int64
-			if err := tx.SelectContext(ctx, &members, `SELECT user_id FROM team_member
-WHERE team_id = ? AND user_id = ? AND status = 'active' FOR UPDATE`, p.TeamID, p.UserID); err != nil {
-				return fmt.Errorf("platformstore: sign-out membership: %w", err)
-			}
-			if len(members) == 0 {
-				return nil
-			}
-		}
-		var sessions []string
-		if p.Audience == SessionTeam {
-			err = tx.SelectContext(ctx, &sessions, `SELECT sid FROM user_session
-WHERE sid = ? AND user_id = ? AND team_id = ? AND aud = ? AND revoked_at IS NULL FOR UPDATE`,
-				p.SID, p.UserID, p.TeamID, p.Audience)
-		} else {
-			err = tx.SelectContext(ctx, &sessions, `SELECT sid FROM user_session
-WHERE sid = ? AND user_id = ? AND team_id IS NULL AND aud = ? AND revoked_at IS NULL FOR UPDATE`,
-				p.SID, p.UserID, p.Audience)
-		}
-		if err != nil {
-			return fmt.Errorf("platformstore: sign-out session: %w", err)
-		}
-		if len(sessions) == 0 {
-			return nil
 		}
 		c, err := changeCredentialsTx(ctx, tx, p.UserID, "", now)
 		if err != nil {
@@ -301,6 +323,48 @@ WHERE sid = ? AND user_id = ? AND team_id IS NULL AND aud = ? AND revoked_at IS 
 	})
 	if err != nil {
 		return AccountSignedOut{}, err
+	}
+	return out, nil
+}
+
+// DeviceSignedOut is a committed log out of the caller's device: the sessions it ended, for the
+// edge cache. Valid=false: the token stood for nothing live and nothing changed.
+type DeviceSignedOut struct {
+	Valid bool
+	SIDs  []string
+}
+
+// SignOutDevice is the public log out (accounts-flow S3): it ends only the device of the presented
+// session, its chain COALESCE(parent_sid, sid) — the root session, every team session handed off from
+// it, a team session opened on its own — with the chain's unused hand-off and sign-in codes, and every
+// Google connect in flight (bound to the account, not to a device, as RevokeMySession ends them).
+// Other devices of the account and credential_gen are untouched: legacy grbpwr tokens and the other
+// devices keep working. Same checks as SignOutAccount, in the same transaction and lock order (the
+// account first, as SignOutRoot: a hand-off or sign-in exchange either commits before and its new
+// session is ended here, or starts after and finds its code spent).
+func (s *Store) SignOutDevice(ctx context.Context, p AccountSignOut, now time.Time) (DeviceSignedOut, error) {
+	if !signOutShapeOK(p) {
+		return DeviceSignedOut{}, nil
+	}
+	var out DeviceSignedOut
+	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+		out = DeviceSignedOut{}
+		_, chain, ok, err := lockPresentedSessionTx(ctx, tx, p)
+		if err != nil || !ok {
+			return err
+		}
+		sids, err := revokeChainTx(ctx, tx, p.UserID, chain, now)
+		if err != nil {
+			return err
+		}
+		if err := expireLinkFlowsTx(ctx, tx, p.UserID, now); err != nil {
+			return err
+		}
+		out = DeviceSignedOut{Valid: true, SIDs: sids}
+		return nil
+	})
+	if err != nil {
+		return DeviceSignedOut{}, err
 	}
 	return out, nil
 }
