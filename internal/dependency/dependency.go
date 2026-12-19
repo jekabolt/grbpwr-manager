@@ -2219,6 +2219,10 @@ type (
 		SetAccountPermissions(ctx context.Context, username string, isSuper bool, perms []entity.AdminPermission) error
 		// SetAccountDisabled toggles whether an account may authenticate or use existing tokens.
 		SetAccountDisabled(ctx context.Context, username string, disabled bool) error
+		// SetAccountRole writes a team member's role (super flag), enabled, under the row's lock and
+		// keeps the per-section rows: a former super works with the rights held before. fallback is
+		// written only when a non-super has no rows at all. false = no such account.
+		SetAccountRole(ctx context.Context, username string, isSuper bool, fallback []entity.AdminPermission) (bool, error)
 		DeleteAdmin(ctx context.Context, username string) error
 		ChangePassword(ctx context.Context, un, newHash string) error
 		PasswordHashByUsername(ctx context.Context, un string) (string, error)

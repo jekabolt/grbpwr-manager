@@ -97,6 +97,48 @@ func (s *Store) SetAccountDisabled(ctx context.Context, username string, disable
 	})
 }
 
+// SetAccountRole writes a team member's role onto the account, enabled (join_pending cleared), in
+// one transaction under the row's lock, and leaves the per-section rows alone. A super ignores them,
+// so an owner who becomes a member again works with the rights held before the promotion. fallback
+// is written only when a member is left with no rows at all (an owner from the start). The rows are
+// never read and rewritten, so a rights write that lands meanwhile is not lost. false = no account.
+func (s *Store) SetAccountRole(ctx context.Context, username string, isSuper bool, fallback []entity.AdminPermission) (bool, error) {
+	found := false
+	err := s.txFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
+		found = false
+		var id int
+		err := rep.DB().QueryRowxContext(ctx,
+			`SELECT id FROM admins WHERE username = ? FOR UPDATE`, username).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("failed to read admin row: %w", err)
+		}
+		found = true
+		if _, err := rep.DB().ExecContext(ctx,
+			`UPDATE admins SET is_super = ?, disabled = FALSE, join_pending = FALSE WHERE id = ?`, isSuper, id); err != nil {
+			return fmt.Errorf("failed to set admin role: %w", err)
+		}
+		if isSuper {
+			return nil
+		}
+		var rows int
+		if err := rep.DB().QueryRowxContext(ctx,
+			`SELECT COUNT(*) FROM admin_permission WHERE admin_id = ?`, id).Scan(&rows); err != nil {
+			return fmt.Errorf("failed to count admin permissions: %w", err)
+		}
+		if rows > 0 {
+			return nil
+		}
+		return insertPermissions(ctx, rep, id, fallback)
+	})
+	if err != nil {
+		return false, err
+	}
+	return found, nil
+}
+
 // StageJoin writes a team invite's admins row DISABLED with join_pending set and these rights,
 // in one transaction: an existing row is locked, disabled and re-granted; a missing one is created
 // with pwHash (a hash nobody can match). Only FinishJoin turns the row on.

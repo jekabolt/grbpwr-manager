@@ -60,6 +60,16 @@ type AdminAccount struct {
 	Specialties []string
 }
 
+// EffectivePermissions are the rights the account works with: none listed for a super, who has
+// every section. A team owner's row may keep the rights held before the promotion, for a return to
+// member; they never reach an owner's token or an account screen.
+func (a AdminAccount) EffectivePermissions() []AdminPermission {
+	if a.IsSuper {
+		return nil
+	}
+	return a.Permissions
+}
+
 // AdminRef is a person as every picker in the panel shows them. Deliberately
 // narrower than AdminAccount: no permissions, no timestamps, nothing that would
 // make a picker response a description of who can do what.

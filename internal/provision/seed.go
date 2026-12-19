@@ -24,7 +24,10 @@ const workshopDefaults = `INSERT IGNORE INTO workshop_settings (id) VALUES (1)`
 const ownerUpsert = `INSERT INTO admins (username, password_hash, is_super) VALUES (?, ?, TRUE)
 	ON DUPLICATE KEY UPDATE is_super = TRUE, disabled = FALSE, join_pending = FALSE`
 
-// ownerPerms: a super has no per-section rows (teamsync.EnsureAdmin clears them the same way).
+// ownerPerms: the team's first owner starts with no per-section rows of their own (a spare database
+// may hold a scrubbed row of the same name), so a later step down gives the new-member grant.
+// teamsync.EnsureAdmin keeps an existing member's rows on a promotion instead: those are the rights
+// they return to.
 const ownerPerms = `DELETE FROM admin_permission WHERE admin_id IN (SELECT id FROM admins WHERE username = ?)`
 
 // unusableOwnerHash marks a password hash nothing can match: pwhash.Validate needs five '$' fields

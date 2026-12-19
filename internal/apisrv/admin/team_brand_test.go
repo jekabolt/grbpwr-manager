@@ -203,6 +203,18 @@ func (r *adminRow) wire(adm *mocks.MockAdmin) {
 			r.super, r.perms = super, perms
 			return nil
 		}).Maybe()
+	adm.EXPECT().SetAccountRole(mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+		func(_ context.Context, _ string, super bool, fallback []entity.AdminPermission) (bool, error) {
+			if !r.exists {
+				return false, nil
+			}
+			r.log = append(r.log, "role")
+			r.super, r.disabled, r.joinPending = super, false, false
+			if !super && len(r.perms) == 0 {
+				r.perms = fallback
+			}
+			return true, nil
+		}).Maybe()
 	adm.EXPECT().AddAccount(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
 		func(_ context.Context, _ string, _ string, super bool, perms []entity.AdminPermission) error {
 			r.log = append(r.log, "add")

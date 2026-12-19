@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -64,13 +65,35 @@ func JoinRequestRef(pepper string, id int64) string {
 	return platformstore.JoinRequestRef(pepper, id)
 }
 
-// DefaultInvitePermissions is a new member's grant (teams §3): write on every section of the
-// team's grantable set (teamSections: every section whose feature is on for the team or is core,
-// except accounts), in screen order. on is the team's switched-on features.
+// Grants a new member can start from: the sections they write in, of those the team has. nil =
+// every section of the team's grantable set.
+var (
+	grantEverything []string
+	// grantWorkshop is the people screen's "workshop" zone with the shared sections every member has
+	// and dictionaries: no shop, no money (analytics, accounting).
+	grantWorkshop = []string{
+		rbac.SectionTasks, rbac.SectionFiles, rbac.SectionContent,
+		rbac.SectionModels, rbac.SectionFittings, rbac.SectionTechCards, rbac.SectionInventory,
+		rbac.SectionProduction, rbac.SectionCosting,
+		rbac.SectionDictionaries,
+	}
+)
+
+// newMemberGrant is the one place that says what a new member gets: an invite that names no rights,
+// a join request approved by the link, and an owner made a member who had no rights of their own
+// all take it (DefaultInvitePermissions). Change the default here, in this one line.
+var newMemberGrant = grantEverything
+
+// DefaultInvitePermissions is a new member's grant (teams §3): write on every section of the team's
+// grantable set (teamSections: every section whose feature is on for the team or is core, except
+// accounts) that newMemberGrant names, in screen order. on is the team's switched-on features.
 func DefaultInvitePermissions(on []feature.Key) []entity.AdminPermission {
 	sections := teamSections(on)
 	out := make([]entity.AdminPermission, 0, len(sections))
 	for _, sec := range sections {
+		if newMemberGrant != nil && !slices.Contains(newMemberGrant, sec.Key) {
+			continue
+		}
 		out = append(out, entity.AdminPermission{Section: sec.Key, Access: entity.AccessWrite})
 	}
 	return out
@@ -803,17 +826,15 @@ func (s *Server) SetTeamMemberRole(ctx context.Context, req *pb_admin.SetTeamMem
 		return nil, peopleErr(ctx, "set role", err)
 	}
 	s.dropSessions(ch.RevokedSessions)
-	var perms []entity.AdminPermission
+	// The admins row keeps its rights through the role change: an owner made a member again works with
+	// the rights held before the promotion; one who was an owner from the start (no rights) gets the
+	// new-member grant. The rights are not read and written back here, so a rights write that lands
+	// in the same seconds (the screen's next click) is not overwritten.
+	var fallback []entity.AdminPermission
 	if role == roleMember {
-		// The admins row keeps the grants it had; a former owner (super, no rows) gets the default.
-		if acc, err := s.repo.Admin().GetAccountWithPermissions(ctx, ch.Handle); err == nil && acc != nil {
-			perms = acc.Permissions
-		}
-		if len(perms) == 0 {
-			perms = DefaultInvitePermissions(p.w.Features)
-		}
+		fallback = DefaultInvitePermissions(p.w.Features)
 	}
-	if err := teamsync.EnsureAdmin(ctx, s.repo.Admin(), ch.Handle, role == roleOwner, perms); err != nil {
+	if err := teamsync.EnsureAdmin(ctx, s.repo.Admin(), ch.Handle, role == roleOwner, fallback); err != nil {
 		slog.Default().ErrorContext(ctx, "team members: ensure admin", slog.String("err", err.Error()))
 		return nil, status.Error(codes.Internal, "internal error")
 	}

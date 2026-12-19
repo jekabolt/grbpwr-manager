@@ -361,7 +361,7 @@ func (s *Server) Login(ctx context.Context, req *auth.LoginRequest) (*auth.Login
 	}
 
 	token, err := jwt.NewAdminToken(s.JwtAuth, s.jwtTTL, username,
-		account.IsSuper, rbac.EncodePermissions(account.Permissions), s.issueOpts(gen))
+		account.IsSuper, rbac.EncodePermissions(account.EffectivePermissions()), s.issueOpts(gen))
 	if err != nil {
 		slog.Default().ErrorContext(ctx, "failed to create jwt token",
 			slog.String("err", err.Error()),
@@ -563,7 +563,7 @@ func (s *Server) ChangePassword(ctx context.Context, req *auth.ChangePasswordReq
 	// password change never widens or drops the caller's permissions) and, in teams mode, the new
 	// credential generation, so it is valid at once while every older token is not.
 	token, err := jwt.NewAdminToken(s.JwtAuth, s.jwtTTL, username,
-		account.IsSuper, rbac.EncodePermissions(account.Permissions), s.issueOpts(gen))
+		account.IsSuper, rbac.EncodePermissions(account.EffectivePermissions()), s.issueOpts(gen))
 	if err != nil {
 		slog.Default().ErrorContext(ctx, "failed to create jwt token",
 			slog.String("err", err.Error()),

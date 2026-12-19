@@ -554,8 +554,9 @@ func toProtoAccess(a entity.AccessLevel) pb_admin.AccessLevel {
 }
 
 func toProtoAccount(a *entity.AdminAccount) *pb_admin.AdminAccount {
-	perms := make([]*pb_admin.AdminPermission, 0, len(a.Permissions))
-	for _, p := range a.Permissions {
+	effective := a.EffectivePermissions()
+	perms := make([]*pb_admin.AdminPermission, 0, len(effective))
+	for _, p := range effective {
 		perms = append(perms, &pb_admin.AdminPermission{Section: p.Section, Access: toProtoAccess(p.Access)})
 	}
 	acc := &pb_admin.AdminAccount{

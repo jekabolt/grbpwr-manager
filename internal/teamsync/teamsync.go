@@ -25,9 +25,13 @@ import (
 // unusablePrefix marks a password hash nothing can match: pwhash.Validate needs five '$' fields.
 const unusablePrefix = "!unusable$"
 
-// EnsureAdmin creates or updates the member's admins row in the ctx team's database: present,
-// enabled, with this super flag and these permissions (ignored for a super).
-func EnsureAdmin(ctx context.Context, admins dependency.Admin, handle string, super bool, perms []entity.AdminPermission) error {
+// EnsureAdmin mirrors a member's role onto their admins row in the ctx team's database: present,
+// enabled, with this super flag. The row's per-section rights are kept: a super ignores them, and an
+// owner who becomes a member again gets back the rights held before the promotion. fallback is the
+// grant of a member with no rights at all (an owner from the start) and of a new row; it is ignored
+// for a super. The rights are never read and written back, so a rights change that lands meanwhile
+// is not overwritten.
+func EnsureAdmin(ctx context.Context, admins dependency.Admin, handle string, super bool, fallback []entity.AdminPermission) error {
 	if _, ok := tenant.From(ctx); !ok {
 		return tenant.ErrNoTenant
 	}
@@ -35,30 +39,21 @@ func EnsureAdmin(ctx context.Context, admins dependency.Admin, handle string, su
 	if handle == "" {
 		return errors.New("teamsync: empty handle")
 	}
-	cur, err := admins.GetAdminByUsername(ctx, handle)
-	switch {
-	case err == nil:
-		if err := admins.SetAccountPermissions(ctx, handle, super, perms); err != nil {
-			return fmt.Errorf("teamsync: set permissions of %s: %w", handle, err)
-		}
-		if cur.Disabled {
-			if err := admins.SetAccountDisabled(ctx, handle, false); err != nil {
-				return fmt.Errorf("teamsync: enable %s: %w", handle, err)
-			}
-		}
-		return nil
-	case errors.Is(err, sql.ErrNoRows):
-		hash, err := unusableHash()
-		if err != nil {
-			return err
-		}
-		if err := admins.AddAccount(ctx, handle, hash, super, perms); err != nil {
-			return fmt.Errorf("teamsync: add %s: %w", handle, err)
-		}
-		return nil
-	default:
-		return fmt.Errorf("teamsync: read %s: %w", handle, err)
+	found, err := admins.SetAccountRole(ctx, handle, super, fallback)
+	if err != nil {
+		return fmt.Errorf("teamsync: set role of %s: %w", handle, err)
 	}
+	if found {
+		return nil
+	}
+	hash, err := unusableHash()
+	if err != nil {
+		return err
+	}
+	if err := admins.AddAccount(ctx, handle, hash, super, fallback); err != nil {
+		return fmt.Errorf("teamsync: add %s: %w", handle, err)
+	}
+	return nil
 }
 
 // DisableAdmin disables the member's admins row in the ctx team's database. A member with no row
