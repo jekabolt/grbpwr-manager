@@ -43,8 +43,10 @@ func TestTeamLogoHandlerUsesTrustedProxyClientIP(t *testing.T) {
 	request := func(client string) int {
 		t.Helper()
 		r := httptest.NewRequest(http.MethodGet, "/api/auth/team-logo/acme", nil)
+		// The DO edge's shape on a raw route (measured on beta, see middleware/clientid_test.go):
+		// XFF is the client, the peer is the ingress.
 		r.RemoteAddr = "198.51.100.10:443"
-		r.Header.Set("X-Forwarded-For", client+", 198.51.100.10")
+		r.Header.Set("X-Forwarded-For", client)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		return w.Code

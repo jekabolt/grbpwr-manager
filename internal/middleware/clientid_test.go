@@ -1,33 +1,150 @@
 package middleware
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
+	"google.golang.org/grpc/metadata"
 )
 
-// !!! UNRESOLVED CONTRADICTION — VERIFY ON BETA BEFORE TRUSTING THIS !!!
+// Measured on beta, 2026-12-19 (PR #174 review), before this fix: 20 requests to the
+// unauthenticated /api/p/{token} route, half with a forged X-Forwarded-For, read back
+// from the app's "pattern access denied" log lines.
 //
-// These tests pin the CURRENT behaviour of the hop math; they do NOT prove it is right.
-// The package's own comments disagree about the shape of X-Forwarded-For behind
-// DigitalOcean App Platform:
+//   - The DO edge sends a ONE-element XFF (the client) on the raw HTTP request, and the
+//     peer (RemoteAddr) is a DO ingress address, one of several. With hops=1 an honest
+//     request on a raw HTTP route (/api/p, the OAuth start and callback, file links)
+//     fell back to the ingress address: clients shared a few buckets.
+//   - A forged XFF on that route arrived as "<forged>, <client>" and the forged value
+//     was selected.
+//   - A gRPC method reached through the REST gateway saw "<original XFF>, <ingress>"
+//     (grpc-gateway appends the peer on its loopback call), so the same hops=1 selected
+//     the client there, forged header or not.
 //
-//   - clientid.go:22   says the edge appends the real client IP as the RIGHT-MOST entry;
-//   - clientid.go:~90  says the chain is [client, edge] and hops=1 selects len-2.
-//
-// Both cannot hold. If the first is right, an honest request arrives with a ONE-element
-// XFF, idx = -1, and every client on the internet collapses into the RemoteAddr bucket
-// (the load balancer) — while an attacker who sends his own XFF lands on idx=0, i.e. his
-// own forged value, escaping the shared bucket and rotating it at will. That matters more
-// now than it used to: this function is the only limiter identity in front of the
-// UNAUTHENTICATED /api/p/{token} endpoint, and it also stamps the audit log's "ip" field.
-//
-// Settle it against the real edge, then fix the math (and this test) if needed:
-//
-//	curl -H 'X-Forwarded-For: 9.9.9.9' https://backend-beta.grbpwr.com/api/p/<valid-token>
-//
-// and read the `ip` field of the emitted "pattern access" log line. 9.9.9.9 in the log
-// means the code trusts a client-supplied value and the hop count is off by one.
+// The fix appends a non-loopback peer to the chain, so both paths evaluate
+// "<…forged>, <client>, <ingress>". TestClientIPBehindTheEdge pins both paths with the
+// real gateway annotation; TestGetClientIPHopMath pins the arithmetic.
+
+const (
+	testClient  = "203.0.113.7"   // the real client the edge saw
+	testIngress = "10.244.3.17"   // the DO ingress, the app's peer on a raw request
+	testForged  = "198.51.100.9"  // a value the client wrote itself
+	testForged2 = "198.51.100.10" // a second one
+	testLAN     = "192.168.1.20"  // a local run's browser on the LAN, no proxy
+	testOwnPort = ":41000"
+)
+
+// edgeRequest is what the DO edge hands the app: the client's own X-Forwarded-For lines
+// (if any) with the client appended, from an ingress peer.
+func edgeRequest(clientXFF []string) *http.Request {
+	r := httptest.NewRequest(http.MethodPost, "/api/p/x", nil)
+	r.RemoteAddr = testIngress + ":5000"
+	switch len(clientXFF) {
+	case 0:
+		r.Header.Set("X-Forwarded-For", testClient)
+	default:
+		for i, v := range clientXFF {
+			if i == len(clientXFF)-1 {
+				v += ", " + testClient
+			}
+			r.Header.Add("X-Forwarded-For", v)
+		}
+	}
+	return r
+}
+
+// gatewayCall is the request the REST gateway makes on the client's behalf: grpc-gateway's
+// own annotation of the outer request, sent back to this server over loopback.
+func gatewayCall(t *testing.T, outer *http.Request, loopback string) *http.Request {
+	t.Helper()
+	ctx, err := runtime.AnnotateContext(context.Background(), runtime.NewServeMux(), outer, "/admin.AdminService/X")
+	if err != nil {
+		t.Fatal(err)
+	}
+	md, _ := metadata.FromOutgoingContext(ctx)
+	inner := httptest.NewRequest(http.MethodPost, "/admin.AdminService/X", nil)
+	inner.RemoteAddr = loopback
+	for _, v := range md.Get("x-forwarded-for") {
+		inner.Header.Add("X-Forwarded-For", v)
+	}
+	return inner
+}
+
+// throughMiddleware is what a handler reads: ClientIdentifier's context value.
+func throughMiddleware(r *http.Request) string {
+	var got string
+	ClientIdentifier(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got = GetClientIP(r.Context())
+	})).ServeHTTP(httptest.NewRecorder(), r)
+	return got
+}
+
+func TestClientIPBehindTheEdge(t *testing.T) {
+	t.Cleanup(func() { SetTrustedProxyHops(defaultTrustedProxyHops) })
+	SetTrustedProxyHops(1)
+
+	headers := []struct {
+		name string
+		xff  []string
+	}{
+		{"no header", nil},
+		{"forged one address", []string{testForged}},
+		{"forged two addresses", []string{testForged + ", " + testForged2}},
+		{"forged two lines", []string{testForged, testForged2}},
+		{"junk", []string{"not-an-ip, ;;, " + testForged + ":80"}},
+		{"empty entries", []string{" , ,"}},
+	}
+	for _, h := range headers {
+		t.Run("raw handler/"+h.name, func(t *testing.T) {
+			if got := ClientIPFromRequest(edgeRequest(h.xff)); got != testClient {
+				t.Errorf("ClientIPFromRequest = %q, want the client %q", got, testClient)
+			}
+			if got := throughMiddleware(edgeRequest(h.xff)); got != testClient {
+				t.Errorf("GetClientIP = %q, want the client %q", got, testClient)
+			}
+		})
+		for _, lo := range []string{"127.0.0.1" + testOwnPort, "[::1]" + testOwnPort, "[::ffff:127.0.0.1]" + testOwnPort} {
+			t.Run("gateway "+lo+"/"+h.name, func(t *testing.T) {
+				// The outer REST request passes ClientIdentifier too: the gateway's own
+				// limiter and the gRPC method must see the same client.
+				if got := throughMiddleware(edgeRequest(h.xff)); got != testClient {
+					t.Errorf("outer GetClientIP = %q, want %q", got, testClient)
+				}
+				if got := throughMiddleware(gatewayCall(t, edgeRequest(h.xff), lo)); got != testClient {
+					t.Errorf("gRPC GetClientIP = %q, want the client %q", got, testClient)
+				}
+			})
+		}
+	}
+}
+
+// A local run with no proxy: the peer is the whole chain.
+func TestClientIPLocalRunNoProxy(t *testing.T) {
+	t.Cleanup(func() { SetTrustedProxyHops(defaultTrustedProxyHops) })
+	SetTrustedProxyHops(1)
+
+	for _, peer := range []string{testLAN, "127.0.0.1", "::1"} {
+		r := httptest.NewRequest(http.MethodGet, "/api/p/x", nil)
+		r.RemoteAddr = peer + testOwnPort
+		if peer == "::1" {
+			r.RemoteAddr = "[::1]" + testOwnPort
+		}
+		if got := throughMiddleware(r); got != peer {
+			t.Errorf("raw from %s: %q", peer, got)
+		}
+	}
+	// Through the gateway on a local run the gRPC side sees the loopback dial, as it did
+	// before this fix (one bucket on a developer's machine).
+	outer := httptest.NewRequest(http.MethodPost, "/api/admin/x", nil)
+	outer.RemoteAddr = "127.0.0.1:52000"
+	if got := throughMiddleware(gatewayCall(t, outer, "127.0.0.1"+testOwnPort)); got != "127.0.0.1" {
+		t.Errorf("gateway on a local run: %q", got)
+	}
+}
+
 func TestGetClientIPHopMath(t *testing.T) {
 	t.Cleanup(func() { SetTrustedProxyHops(defaultTrustedProxyHops) })
 	SetTrustedProxyHops(1)
@@ -38,40 +155,18 @@ func TestGetClientIPHopMath(t *testing.T) {
 		remoteAddr string
 		want       string
 	}{
-		{
-			// The interpretation the code implements: [client, edge], one trusted hop,
-			// so the entry one from the right is the client.
-			name: "two element chain picks the left entry", xff: "203.0.113.7, 10.0.0.1",
-			remoteAddr: "10.0.0.1:5000", want: "203.0.113.7",
-		},
-		{
-			// The interpretation the header comment implies. Under it the honest case
-			// yields idx = -1 and everyone shares the RemoteAddr bucket.
-			name: "single element chain falls back to RemoteAddr", xff: "203.0.113.7",
-			remoteAddr: "10.0.0.1:5000", want: "10.0.0.1",
-		},
-		{
-			// A forged header on a single-hop platform: the attacker's own left entry is
-			// selected. This is the case the beta curl above is meant to expose.
-			name: "forged two element chain is trusted", xff: "9.9.9.9, 203.0.113.7",
-			remoteAddr: "10.0.0.1:5000", want: "9.9.9.9",
-		},
-		{
-			name: "no xff uses RemoteAddr", xff: "",
-			remoteAddr: "198.51.100.4:1234", want: "198.51.100.4",
-		},
-		{
-			name: "invalid selected entry falls back", xff: "not-an-ip, 10.0.0.1",
-			remoteAddr: "198.51.100.4:1234", want: "198.51.100.4",
-		},
-		{
-			name: "spaces are trimmed", xff: "  203.0.113.7 ,  10.0.0.1 ",
-			remoteAddr: "10.0.0.1:5000", want: "203.0.113.7",
-		},
-		{
-			name: "bare RemoteAddr host", xff: "",
-			remoteAddr: "198.51.100.4", want: "198.51.100.4",
-		},
+		{name: "one element from a non-loopback peer picks the element", xff: testClient,
+			remoteAddr: testIngress + ":5000", want: testClient},
+		{name: "two elements from loopback pick the left one", xff: testClient + ", " + testIngress,
+			remoteAddr: "127.0.0.1:5000", want: testClient},
+		{name: "one element from loopback falls back to the peer", xff: testClient,
+			remoteAddr: "127.0.0.1:5000", want: "127.0.0.1"},
+		{name: "no xff uses RemoteAddr", remoteAddr: "198.51.100.4:1234", want: "198.51.100.4"},
+		{name: "invalid selected entry falls back", xff: "not-an-ip",
+			remoteAddr: testIngress + ":5000", want: testIngress},
+		{name: "spaces are trimmed", xff: "  " + testClient + " ,  " + testIngress + " ",
+			remoteAddr: "127.0.0.1:5000", want: testClient},
+		{name: "bare RemoteAddr host", remoteAddr: "198.51.100.4", want: "198.51.100.4"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -96,12 +191,25 @@ func TestSetTrustedProxyHopsIgnoresNonPositive(t *testing.T) {
 	SetTrustedProxyHops(-3)
 
 	r := httptest.NewRequest(http.MethodGet, "/api/p/x", nil)
-	r.RemoteAddr = "10.0.0.1:5000"
-	r.Header.Set("X-Forwarded-For", "9.9.9.9, 203.0.113.7, 10.0.0.1")
+	r.RemoteAddr = testIngress + ":5000"
+	r.Header.Set("X-Forwarded-For", testForged+", "+testClient)
 	// A non-positive value does not merely fail to apply — it restores the secure
 	// DEFAULT (one hop), so the entry one from the right wins, never the left-most
 	// (attacker-controllable) one.
-	if got := ClientIPFromRequest(r); got != "203.0.113.7" {
+	if got := ClientIPFromRequest(r); got != testClient {
 		t.Fatalf("non-positive hops must fall back to the default, got %q", got)
+	}
+}
+
+// SECURITY_TRUST_PROXY_HOPS keeps its meaning: two trusted hops skip two from the right
+// of the same chain.
+func TestTrustedProxyHopsTwo(t *testing.T) {
+	t.Cleanup(func() { SetTrustedProxyHops(defaultTrustedProxyHops) })
+	SetTrustedProxyHops(2)
+	r := httptest.NewRequest(http.MethodGet, "/api/p/x", nil)
+	r.RemoteAddr = testIngress + ":5000"
+	r.Header.Set("X-Forwarded-For", testForged+", "+testClient+", 10.0.0.2")
+	if got := ClientIPFromRequest(r); got != testClient {
+		t.Fatalf("hops=2: %q, want %q", got, testClient)
 	}
 }
