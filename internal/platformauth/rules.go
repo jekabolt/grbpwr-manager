@@ -38,8 +38,9 @@ const (
 	MaxLettersPerEmailHr = 3
 	// MaxOwnerResetLettersHr caps the reset letters a team owner sends a member's address
 	// (SendTeamMemberPasswordReset), counted with the other reset letters to that address in the
-	// hour (invites and the rest do not count): one place under MaxLettersPerEmailHr always stays
-	// with the person's own «forgot password», which counts reset letters only too.
+	// hour (invites and the rest do not count): since the last password change, and twice it in
+	// all (platformstore resetRoomTx). One place under MaxLettersPerEmailHr, on both counts,
+	// always stays with the person's own «forgot password», which counts reset letters only too.
 	MaxOwnerResetLettersHr = MaxLettersPerEmailHr - 1
 	MaxSignUpsPerIPHr      = 5
 	// MaxResetRequestsPerIPMin bounds the public, generic password-reset request path before its

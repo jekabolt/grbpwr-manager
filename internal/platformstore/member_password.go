@@ -111,8 +111,8 @@ type MemberPasswordParams struct {
 	Now            time.Time
 	// Set: the new password's hash, the letter's "by" name and its sign-in link (the team's home).
 	Hash, From, Link string
-	// Reset: the address's hourly cap of reset letters (resetLettersTx: those since the account's last
-	// password change) and the reset letter (platformauth.ResetLetter).
+	// Reset: the address's hourly cap of reset letters since the account's last password change
+	// (resetRoomTx; twice it in all) and the reset letter (platformauth.ResetLetter).
 	MaxPerHour int
 	Letter     MakeLetter
 	// The audit row, written in the same transaction: the caller's IP and whether the caller is an
@@ -138,7 +138,8 @@ type MemberPasswordChange struct {
 // the team FOR SHARE and active (a deleted or missing one is not found, a suspended one read-only),
 // the actor an active owner (or operator) of it, the target not the actor, the target's membership
 // active FOR UPDATE, the target's account FOR UPDATE and active. Lock order team, member rows,
-// account: the same as the joins (team, account) never wait in a cycle with it.
+// account: the same as the joins (team, account) never wait in a cycle with it. The actor check
+// reads plainly before the account lock, so both actions run in inTxFresh: their caps count after it.
 func memberPasswordTargetTx(ctx context.Context, tx *sqlx.Tx, p MemberPasswordParams) (User, TeamBrief, error) {
 	var team TeamBrief
 	st, err := shareTeamTx(ctx, tx, p.TeamID)
@@ -205,7 +206,7 @@ func (p MemberPasswordParams) action() passwordAction {
 
 // memberPasswordCapTx refuses ErrMemberPasswordCap when the team already took MemberPasswordPairCap
 // actions of this kind on this account inside the window, through any door. Called with the
-// account locked FOR UPDATE, so two calls at once count one after the other.
+// account locked FOR UPDATE inside inTxFresh, so two calls at once count one after the other.
 func memberPasswordCapTx(ctx context.Context, tx *sqlx.Tx, a passwordAction, userID int64, action string) error {
 	var n int
 	if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) FROM platform_audit
@@ -310,8 +311,8 @@ WHERE id = ?`, a.TeamID, nullID(a.ActorID), a.Now.UTC(), u.ID); err != nil {
 // SendMemberReset queues the «forgot password» letter (the same token and letter as
 // RequestPasswordReset) for a member of the team, on an owner's request. Nothing about the account
 // changes until the member uses the letter. Refused: ErrNoEmail (no address to send to),
-// ErrLetterCap (the address got the hourly maximum of reset letters since the account's last
-// password change, resetLettersTx: invites and other letters do not count), ErrMemberPasswordCap
+// ErrLetterCap (no room under the address's reset caps, resetRoomTx: invites and other letters
+// do not count), ErrMemberPasswordCap
 // (the team's hourly maximum on this member), and the shared checks of memberPasswordTargetTx. The audit row goes in
 // the same transaction. Answers the member's handle.
 func (s *Store) SendMemberReset(ctx context.Context, p MemberPasswordParams) (string, error) {
@@ -319,7 +320,7 @@ func (s *Store) SendMemberReset(ctx context.Context, p MemberPasswordParams) (st
 		return "", errors.New("platformstore: member reset without a letter")
 	}
 	var handle string
-	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxFresh(ctx, func(tx *sqlx.Tx) error {
 		u, _, err := memberPasswordTargetTx(ctx, tx, p)
 		if err != nil {
 			return err
@@ -327,19 +328,17 @@ func (s *Store) SendMemberReset(ctx context.Context, p MemberPasswordParams) (st
 		if !u.Email.Valid || u.Email.String == "" {
 			return ErrNoEmail
 		}
-		if p.MaxPerHour > 0 {
-			n, err := resetLettersTx(ctx, tx, u, p.Now)
-			if err != nil {
-				return err
-			}
-			if n >= p.MaxPerHour {
-				return ErrLetterCap
-			}
+		at, room, err := resetRoomTx(ctx, tx, u, p.Now, p.MaxPerHour)
+		if err != nil {
+			return err
+		}
+		if !room {
+			return ErrLetterCap
 		}
 		if err := memberPasswordCapTx(ctx, tx, p.action(), u.ID, auditMemberPasswordReset); err != nil {
 			return err
 		}
-		if err := sendLetterTx(ctx, tx, u.ID, nil, u.Email.String, p.Letter, p.Now); err != nil {
+		if err := sendResetLetterTx(ctx, tx, u, p.Letter, p.Now, at); err != nil {
 			return err
 		}
 		handle = u.Handle
@@ -356,7 +355,7 @@ func (s *Store) SetMemberPassword(ctx context.Context, p MemberPasswordParams) (
 		return MemberPasswordChange{}, errors.New("platformstore: member password without a usable hash")
 	}
 	var out MemberPasswordChange
-	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxFresh(ctx, func(tx *sqlx.Tx) error {
 		out = MemberPasswordChange{}
 		u, team, err := memberPasswordTargetTx(ctx, tx, p)
 		if err != nil {

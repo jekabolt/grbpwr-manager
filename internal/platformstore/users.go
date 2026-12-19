@@ -225,7 +225,21 @@ func shareUserByID(ctx context.Context, tx *sqlx.Tx, id int64) (User, error) {
 
 // inTx runs fn in a transaction, committing on nil and rolling back otherwise.
 func (s *Store) inTx(ctx context.Context, fn func(tx *sqlx.Tx) error) error {
-	tx, err := s.db.BeginTxx(ctx, nil)
+	return s.inTxWith(ctx, nil, fn)
+}
+
+// inTxFresh is inTx at READ COMMITTED: each read sees what committed before it. A transaction that
+// counts a cap after the account's lock runs here (the reset letters, a team's password actions on
+// one person), so the counts see every row the lock waited for. At REPEATABLE READ the first plain
+// read fixes the snapshot, and one before the lock (the owner check's join, the operator check, a
+// lookup by handle) leaves every count after it blind to what the requests ahead of it committed:
+// requests at once would each find room under the cap.
+func (s *Store) inTxFresh(ctx context.Context, fn func(tx *sqlx.Tx) error) error {
+	return s.inTxWith(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, fn)
+}
+
+func (s *Store) inTxWith(ctx context.Context, opts *sql.TxOptions, fn func(tx *sqlx.Tx) error) error {
+	tx, err := s.db.BeginTxx(ctx, opts)
 	if err != nil {
 		return fmt.Errorf("platformstore: begin: %w", err)
 	}
@@ -403,30 +417,70 @@ func nullID(id int64) any {
 	return id
 }
 
-// ResetLetterWindow is the reset letters' cap window (resetLettersTx). A reset link lives at least
-// this long (platformauth.ResetTTL, pinned by its test): a cap still counting letters whose links
-// had died would leave the person no live link to reset by until the window moved on.
+// ResetLetterWindow is the window of the reset letters' caps (resetRoomTx). A reset link lives at
+// least this long (platformauth.ResetTTL, pinned by its test): a cap still counting letters whose
+// links had died would leave the person no live link to reset by until the window moved on.
 const ResetLetterWindow = time.Hour
 
-// resetLettersTx counts the reset letters to the account's address in the last ResetLetterWindow
-// sent after its last password change: the cap of the reset paths (RequestPasswordReset,
-// SendMemberReset). Every password write (own, an admin's, by a reset letter, by the master
-// password) expires each unused reset letter (changeCredentialsTx), so a letter from before it holds
-// no live link and holds no place either: else a stranger's three «forgot password» letters, then an
-// admin's set, would leave neither the person nor the admin a live link for the rest of the hour.
-// Each new reset letter retires the one before (insertTokenTx) and wrong codes burn none, so while
-// the cap is full the latest letter's link is live. Invites, verify and join letters never take a
-// reset's place: a stranger team inviting a marked person's address must not keep the mark on by
-// leaving no letter to reset by. The other letters still count the resets (lettersSinceTx).
-func resetLettersTx(ctx context.Context, tx *sqlx.Tx, u User, now time.Time) (int, error) {
-	var n int
-	if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) FROM platform_email e JOIN platform_user u ON u.id = ?
-WHERE e.to_email = ? AND e.template = 'reset' AND e.created_at > ?
-AND (u.password_changed_at IS NULL OR e.created_at > u.password_changed_at)`,
-		u.ID, u.Email.String, now.Add(-ResetLetterWindow)); err != nil {
-		return 0, fmt.Errorf("platformstore: count reset letters: %w", err)
+// resetRoomTx answers whether the account's address has room for one more reset letter, and the
+// time to send it at: the caps of the reset paths (RequestPasswordReset, SendMemberReset). The
+// caller holds the account FOR UPDATE inside inTxFresh, so the counts see every letter committed
+// before the lock. Two caps over the last ResetLetterWindow (perChange <= 0: none):
+//   - perChange letters sent after the account's last password change. Every password write
+//     expires each unused reset link (changeCredentialsTx: own, an owner's set, the master
+//     password, a reset by letter), so a letter from before it holds no live link and no place here:
+//     else a stranger's three «forgot password», then an owner's set, would leave the person no
+//     live link for the rest of the hour. Each new letter retires the one before (insertTokenTx)
+//     and wrong codes burn none, so while this cap is full the latest letter's link is live.
+//   - twice perChange letters in all, whatever changed: a change frees the places once a window,
+//     not each time. Else whoever knows the password (an owner who set it) could change it over and
+//     over and send a letter after each.
+//
+// The window full and then one more password write leaves no live link until the window's oldest
+// letter is an hour old: that takes letters on both sides of a change and a second change.
+// The letter goes at now, or just after the last change when now is not after it (sendResetLetterTx):
+// now was read before the lock, and a request that waited for a change lands after it, so it counts.
+// Invites, verify and join letters never take a reset's place: a stranger team inviting a marked
+// person's address must not keep the mark on by leaving no letter to reset by. The other letters
+// still count the resets (lettersSinceTx).
+func resetRoomTx(ctx context.Context, tx *sqlx.Tx, u User, now time.Time, perChange int) (time.Time, bool, error) {
+	var changed sql.NullTime
+	if err := tx.GetContext(ctx, &changed, `SELECT password_changed_at FROM platform_user WHERE id = ? FOR UPDATE`, u.ID); err != nil {
+		return time.Time{}, false, fmt.Errorf("platformstore: last password change: %w", err)
 	}
-	return n, nil
+	at := now.UTC().Truncate(time.Millisecond) // DATETIME(3): stored as compared
+	if changed.Valid && !at.After(changed.Time) {
+		at = changed.Time.UTC().Add(time.Millisecond)
+	}
+	if perChange <= 0 {
+		return at, true, nil
+	}
+	var n struct {
+		Window int `db:"in_window"`
+		Since  int `db:"since_change"`
+	}
+	if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) AS in_window, COALESCE(SUM(? IS NULL OR created_at > ?), 0) AS since_change
+FROM platform_email WHERE to_email = ? AND template = 'reset' AND created_at > ?`,
+		changed, changed, u.Email.String, at.Add(-ResetLetterWindow)); err != nil {
+		return time.Time{}, false, fmt.Errorf("platformstore: count reset letters: %w", err)
+	}
+	return at, n.Since < perChange && n.Window < 2*perChange, nil
+}
+
+// sendResetLetterTx queues a reset letter at the time resetRoomTx gave. A letter it moved past the
+// last change keeps its link alive as long past now as it moved, so the link still outlives the
+// letter's place in the caps' window.
+func sendResetLetterTx(ctx context.Context, tx *sqlx.Tx, u User, mk MakeLetter, now, at time.Time) error {
+	late := at.Sub(now)
+	if late > 0 {
+		inner := mk
+		mk = func(userID int64, team *TeamBrief) (NewToken, Letter, error) {
+			tok, l, err := inner(userID, team)
+			tok.ExpiresAt = tok.ExpiresAt.Add(late)
+			return tok, l, err
+		}
+	}
+	return sendLetterTx(ctx, tx, u.ID, nil, u.Email.String, mk, at)
 }
 
 func lettersSinceTx(ctx context.Context, tx *sqlx.Tx, email string, since time.Time) (int, error) {
@@ -730,12 +784,13 @@ WHERE created_by = ? AND status = 'pending' AND pending_expires_at > ? ORDER BY 
 	return sent, err
 }
 
-// RequestPasswordReset queues a reset letter for an active account, at most maxPerHour reset letters
-// to the address an hour, counted from its last password change (resetLettersTx). It reports
+// RequestPasswordReset queues a reset letter for an active account under the address's reset caps
+// (resetRoomTx: maxPerHour since its last password change, twice that in the window). It reports
 // whether one was queued.
 func (s *Store) RequestPasswordReset(ctx context.Context, email string, now time.Time, maxPerHour int, mk MakeLetter) (bool, error) {
 	sent := false
-	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxFresh(ctx, func(tx *sqlx.Tx) error {
+		sent = false
 		u, err := lockUserByEmail(ctx, tx, email)
 		if errors.Is(err, ErrUserNotFound) {
 			return nil
@@ -746,14 +801,14 @@ func (s *Store) RequestPasswordReset(ctx context.Context, email string, now time
 		if u.Status != UserActive {
 			return nil
 		}
-		n, err := resetLettersTx(ctx, tx, u, now)
+		at, room, err := resetRoomTx(ctx, tx, u, now, maxPerHour)
 		if err != nil {
 			return err
 		}
-		if n >= maxPerHour {
+		if !room {
 			return nil
 		}
-		if err := sendLetterTx(ctx, tx, u.ID, nil, u.Email.String, mk, now); err != nil {
+		if err := sendResetLetterTx(ctx, tx, u, mk, now, at); err != nil {
 			return err
 		}
 		sent = true

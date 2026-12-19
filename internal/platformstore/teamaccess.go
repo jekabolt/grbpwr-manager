@@ -235,7 +235,7 @@ func (s *Store) SetPasswordAndRevokeSessions(ctx context.Context, p TeamOneChang
 		return TeamOneChanged{}, errors.New("platformstore: a password change without the current password")
 	}
 	var out TeamOneChanged
-	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxFresh(ctx, func(tx *sqlx.Tx) error {
 		out = TeamOneChanged{}
 		team, err := shareTeamOneTx(ctx, tx)
 		if err != nil {
@@ -288,7 +288,8 @@ const (
 
 // lockTeamOneMemberTx locks the team #1 account under handle as the guarded writes do, after team
 // #1 FOR SHARE: the id read plainly through team #1 membership, then the membership row and the
-// account FOR UPDATE, and the handle re-checked. ErrUserNotFound when there is none.
+// account FOR UPDATE, and the handle re-checked. ErrUserNotFound when there is none. The plain
+// first read comes before the lock, so its callers run in inTxFresh: the pair cap counts after it.
 func lockTeamOneMemberTx(ctx context.Context, tx *sqlx.Tx, handle string) (User, error) {
 	var ids []int64
 	if err := tx.SelectContext(ctx, &ids, `SELECT m.user_id FROM team_member m JOIN platform_user u ON u.id = m.user_id
@@ -387,7 +388,7 @@ func (s *Store) ResetTeamOneByAdmin(ctx context.Context, handle, hash string, by
 		return CredentialChange{}, fmt.Errorf("platformstore: reset without a usable hash")
 	}
 	var c CredentialChange
-	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxFresh(ctx, func(tx *sqlx.Tx) error {
 		c = CredentialChange{}
 		team, err := shareTeamOneTx(ctx, tx)
 		if err != nil {

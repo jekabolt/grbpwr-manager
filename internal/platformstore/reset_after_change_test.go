@@ -9,83 +9,246 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
 )
 
-// The reset letters' cap counts only the letters sent after the account's last password change: a
-// change expires every reset link before it, so those letters hold no place. Three «forgot password»
-// letters by anyone, then an owner's set: the owner's reset and the person's own request get a letter
-// again, and its link works. With no change between, the cap holds as before, and its latest
-// letter's link stays live.
+// resetDoor is the «forgot password» door to one address, with the letters' cap of the platform
+// (platformauth.MaxLettersPerEmailHr), and the reset links of its account.
+type resetDoor struct {
+	t      *testing.T
+	st     *platformstore.Store
+	email  string
+	userID int64
+}
+
+const resetPerAddress, resetByOwner = 3, 2 // platformauth.MaxLettersPerEmailHr, MaxOwnerResetLettersHr
+
+func resetLetter(h byte, at time.Time) platformstore.MakeLetter {
+	return func(int64, *platformstore.TeamBrief) (platformstore.NewToken, platformstore.Letter, error) {
+		return platformstore.NewToken{Purpose: "reset", TokenHash: hex64(h), CodeHash: hex64(h - 32), ExpiresAt: at.Add(time.Hour)},
+			platformstore.Letter{Template: "reset", Link: "https://beta.example/reset#token=x", Code: "123456"}, nil
+	}
+}
+
+func (d resetDoor) forgot(h byte, at time.Time) bool {
+	d.t.Helper()
+	sent, err := d.st.RequestPasswordReset(context.Background(), d.email, at, resetPerAddress, resetLetter(h, at))
+	if err != nil {
+		d.t.Fatalf("forgot password: %v", err)
+	}
+	return sent
+}
+
+func (d resetDoor) live(h byte, at time.Time) bool {
+	d.t.Helper()
+	return countRows(d.t, d.st, `SELECT COUNT(*) FROM email_token WHERE user_id = ? AND purpose = 'reset'
+AND token_hash = ? AND used_at IS NULL AND expires_at > ?`, d.userID, hex64(h), at) == 1
+}
+
+func (d resetDoor) letters() int {
+	d.t.Helper()
+	return countRows(d.t, d.st, `SELECT COUNT(*) FROM platform_email WHERE to_email = ? AND template = 'reset'`, d.email)
+}
+
+func ownerResetAlfa(st *platformstore.Store, h byte, at time.Time) error {
+	_, err := st.SendMemberReset(context.Background(), platformstore.MemberPasswordParams{TeamID: 5, UserID: 104,
+		Actor: platformstore.Actor{UserID: 106}, Now: at, MaxPerHour: resetByOwner, IP: "203.0.113.9", Letter: resetLetter(h, at)})
+	return err
+}
+
+// The reset letters have two caps an hour: the cap since the account's last password change, and
+// twice it in all. A change expires every reset link before it, so those letters hold no place in
+// the first: three «forgot password» letters by anyone, then an owner's set, and the owner's reset
+// and the person's own request get a letter again, whose link works. The second never resets: the
+// window holds six letters at most however often the password changes, until its oldest letter is
+// an hour old. With no change between, the first cap holds, and its latest letter's link stays live.
 func TestResetCapCountsFromLastPasswordChange(t *testing.T) {
 	st := openFresh(t)
 	ctx := context.Background()
 	now, _ := seedSetTeam(t, st)
-	const perAddress, byOwner = 3, 2 // platformauth.MaxLettersPerEmailHr, MaxOwnerResetLettersHr
-	letter := func(h byte, at time.Time) platformstore.MakeLetter {
-		return func(int64, *platformstore.TeamBrief) (platformstore.NewToken, platformstore.Letter, error) {
-			return platformstore.NewToken{Purpose: "reset", TokenHash: hex64(h), CodeHash: hex64(h - 32), ExpiresAt: at.Add(time.Hour)},
-				platformstore.Letter{Template: "reset", Link: "https://beta.example/reset#token=x", Code: "123456"}, nil
-		}
-	}
-	forgot := func(h byte, at time.Time) bool {
-		t.Helper()
-		sent, err := st.RequestPasswordReset(ctx, "new@x.io", at, perAddress, letter(h, at))
-		if err != nil {
-			t.Fatalf("forgot password: %v", err)
-		}
-		return sent
-	}
-	ownerReset := func(h byte, at time.Time) error {
-		_, err := st.SendMemberReset(ctx, platformstore.MemberPasswordParams{TeamID: 5, UserID: 104,
-			Actor: platformstore.Actor{UserID: 106}, Now: at, MaxPerHour: byOwner, IP: "203.0.113.9", Letter: letter(h, at)})
-		return err
-	}
-	live := func(h byte, at time.Time) bool {
-		return countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE user_id = 104 AND purpose = 'reset'
-AND token_hash = ? AND used_at IS NULL AND expires_at > ?`, hex64(h), at) == 1
-	}
+	d := resetDoor{t: t, st: st, email: "new@x.io", userID: 104}
 
-	for i := 0; i < perAddress; i++ {
-		if !forgot(byte('m'+i), now.Add(time.Duration(1+i)*time.Minute)) {
+	for i := 0; i < resetPerAddress; i++ {
+		if !d.forgot(byte('m'+i), now.Add(time.Duration(1+i)*time.Minute)) {
 			t.Fatalf("forgot password %d did not go", i)
 		}
 	}
-	if forgot('p', now.Add(4*time.Minute)) {
+	if d.forgot('p', now.Add(4*time.Minute)) {
 		t.Fatal("forgot password over the cap went with no change")
 	}
-	if err := ownerReset('q', now.Add(4*time.Minute)); !errors.Is(err, platformstore.ErrLetterCap) {
+	if err := ownerResetAlfa(st, 'q', now.Add(4*time.Minute)); !errors.Is(err, platformstore.ErrLetterCap) {
 		t.Fatalf("owner reset with the cap full = %v, want ErrLetterCap", err)
 	}
-	if !live('o', now.Add(4*time.Minute)) {
+	if !d.live('o', now.Add(4*time.Minute)) {
 		t.Fatal("with the cap full the latest letter's link is not live")
 	}
 
 	if _, err := setByAlfa(st, 106, tpw(1), now.Add(5*time.Minute)); err != nil {
 		t.Fatalf("set: %v", err)
 	}
-	if live('o', now.Add(5*time.Minute)) {
+	if d.live('o', now.Add(5*time.Minute)) {
 		t.Fatal("a reset link outlived the set")
 	}
-	if err := ownerReset('r', now.Add(6*time.Minute)); err != nil {
+	if err := ownerResetAlfa(st, 'r', now.Add(6*time.Minute)); err != nil {
 		t.Fatalf("owner reset after the set: %v", err)
 	}
-	if !forgot('s', now.Add(7*time.Minute)) || !forgot('t', now.Add(8*time.Minute)) {
+	// Four in the window: the owner's whole cap in all (twice resetByOwner), one since the set.
+	if err := ownerResetAlfa(st, 'v', now.Add(6*time.Minute)); !errors.Is(err, platformstore.ErrLetterCap) {
+		t.Fatalf("owner reset with four in the window = %v, want ErrLetterCap", err)
+	}
+	if !d.forgot('s', now.Add(7*time.Minute)) || !d.forgot('t', now.Add(8*time.Minute)) {
 		t.Fatal("forgot password after the set did not go")
 	}
-	// Three since the set: full again, for both doors.
-	if forgot('u', now.Add(9*time.Minute)) {
+	// Three since the set, six in the window: full for both doors.
+	if d.forgot('u', now.Add(9*time.Minute)) {
 		t.Fatal("forgot password over the cap went after the set")
 	}
-	if err := ownerReset('v', now.Add(9*time.Minute)); !errors.Is(err, platformstore.ErrLetterCap) {
-		t.Fatalf("owner reset over the cap after the set = %v, want ErrLetterCap", err)
-	}
-	// The latest letter's link works; the reset by it is a password change too and frees the places.
+	// The latest letter's link works, and the reset by it lifts the mark.
 	if _, err := st.ResetByLink(ctx, hex64('t'), tpw(2), now.Add(10*time.Minute)); err != nil {
 		t.Fatalf("reset by the latest letter: %v", err)
 	}
-	if !forgot('w', now.Add(11*time.Minute)) {
-		t.Fatal("forgot password after the reset by letter did not go")
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_user WHERE id = 104 AND password_set_team IS NULL`); n != 1 {
+		t.Fatal("the reset by letter left the mark")
 	}
-	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_email WHERE to_email = 'new@x.io' AND template = 'reset'`); n != 7 {
+	// The reset is a password change too, but the window still holds six.
+	if d.forgot('w', now.Add(11*time.Minute)) {
+		t.Fatal("forgot password went with six letters in the window")
+	}
+	if err := ownerResetAlfa(st, 'x', now.Add(11*time.Minute)); !errors.Is(err, platformstore.ErrLetterCap) {
+		t.Fatalf("owner reset with six in the window = %v, want ErrLetterCap", err)
+	}
+	// The oldest letter an hour old: a place again.
+	if !d.forgot('y', now.Add(time.Hour+time.Minute+time.Second)) {
+		t.Fatal("forgot password did not go once the oldest letter left the window")
+	}
+	if n := d.letters(); n != 7 {
 		t.Fatalf("reset letters = %d, want 7", n)
+	}
+}
+
+// An owner who set the password knows it and can change it as the person, over and over: each own
+// change expires the person's reset links and frees the places since the change, never the window.
+// So letters to the address stop at six an hour, and an owner's reset letter waits as well.
+func TestResetCapHoldsAcrossOwnChanges(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	now, _ := seedSetTeam(t, st)
+	d := resetDoor{t: t, st: st, email: "new@x.io", userID: 104}
+	if _, err := setByAlfa(st, 106, tpw(1), now.Add(time.Minute)); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud) VALUES (?, 104, NULL, 'root')`, sid("own104"))
+	own := func(n int, at time.Time) {
+		t.Helper()
+		if _, err := st.ChangePassword(ctx, platformstore.PasswordChange{UserID: 104, Hash: tpw(10 + n), KeepChain: sid("own104"),
+			Live: s23Live(at), Verify: func(string, bool) error { return nil }, Now: at}); err != nil {
+			t.Fatalf("own change %d: %v", n, err)
+		}
+	}
+
+	for i, h := range []byte("abc") {
+		if !d.forgot(h, now.Add(time.Duration(2+i)*time.Minute)) {
+			t.Fatalf("forgot password %c did not go", h)
+		}
+	}
+	if d.forgot('d', now.Add(5*time.Minute)) {
+		t.Fatal("forgot password over the cap went")
+	}
+	own(1, now.Add(6*time.Minute))
+	if d.live('c', now.Add(6*time.Minute)) {
+		t.Fatal("a reset link outlived the own change")
+	}
+	for i, h := range []byte("efg") {
+		if !d.forgot(h, now.Add(time.Duration(7+i)*time.Minute)) {
+			t.Fatalf("forgot password %c after the own change did not go", h)
+		}
+	}
+	for i, h := range []byte("hij") {
+		own(2+i, now.Add(time.Duration(10+2*i)*time.Minute))
+		if d.forgot(h, now.Add(time.Duration(11+2*i)*time.Minute)) {
+			t.Fatalf("forgot password %c went after own change %d with six in the window", h, 2+i)
+		}
+	}
+	if d.live('g', now.Add(16*time.Minute)) {
+		t.Fatal("a reset link outlived the later own changes")
+	}
+	if err := ownerResetAlfa(st, 'k', now.Add(16*time.Minute)); !errors.Is(err, platformstore.ErrLetterCap) {
+		t.Fatalf("owner reset with six in the window = %v, want ErrLetterCap", err)
+	}
+	if n := d.letters(); n != 6 {
+		t.Fatalf("reset letters = %d, want 6", n)
+	}
+}
+
+// The master password writes a team #1 account's password by someone else's hand: it expires the
+// account's reset links (a stranger holding an older one must not take the account back), frees the
+// places since it, and never the window.
+func TestResetCapHoldsAcrossMasterWrites(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	ids := seedTeamOneChange(t, st)
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	d := resetDoor{t: t, st: st, email: "plain@x.io", userID: ids["plain"]}
+
+	for i, h := range []byte("abc") {
+		if !d.forgot(h, now.Add(time.Duration(1+i)*time.Minute)) {
+			t.Fatalf("forgot password %c did not go", h)
+		}
+	}
+	if d.forgot('d', now.Add(4*time.Minute)) {
+		t.Fatal("forgot password over the cap went")
+	}
+	if _, err := st.SetPasswordAndRevokeSessions(ctx, masterChange("plain", tpw(3), now.Add(5*time.Minute))); err != nil {
+		t.Fatalf("master write: %v", err)
+	}
+	if d.live('c', now.Add(5*time.Minute)) {
+		t.Fatal("a reset link outlived the master write")
+	}
+	for i, h := range []byte("efg") {
+		if !d.forgot(h, now.Add(time.Duration(6+i)*time.Minute)) {
+			t.Fatalf("forgot password %c after the master write did not go", h)
+		}
+	}
+	if !d.live('g', now.Add(9*time.Minute)) {
+		t.Fatal("the latest letter's link is not live")
+	}
+	if _, err := st.SetPasswordAndRevokeSessions(ctx, masterChange("plain", tpw(4), now.Add(10*time.Minute))); err != nil {
+		t.Fatalf("second master write: %v", err)
+	}
+	if d.forgot('h', now.Add(11*time.Minute)) {
+		t.Fatal("forgot password went after a second master write with six in the window")
+	}
+	if n := d.letters(); n != 6 {
+		t.Fatalf("reset letters = %d, want 6", n)
+	}
+}
+
+// A «forgot password» reads its time before the account's lock. One that waited behind a password
+// change, or reads the same millisecond, is sent just after the change: it counts since the change
+// and its link lives its whole hour from the letter.
+func TestResetLetterLandsAfterTheChangeItWaitedFor(t *testing.T) {
+	st := openFresh(t)
+	now, _ := seedSetTeam(t, st)
+	d := resetDoor{t: t, st: st, email: "new@x.io", userID: 104}
+	changed := now.Add(5 * time.Minute)
+	if _, err := setByAlfa(st, 106, tpw(1), changed); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	for i, at := range []time.Time{changed.Add(-time.Second), changed, changed.Add(-2 * time.Second)} {
+		if !d.forgot(byte('a'+i), at) {
+			t.Fatalf("forgot password %d did not go", i)
+		}
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_email e JOIN platform_user u ON u.id = 104
+WHERE e.to_email = 'new@x.io' AND e.template = 'reset' AND e.created_at > u.password_changed_at`); n != 3 {
+		t.Fatalf("letters after the change = %d, want 3", n)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE user_id = 104 AND purpose = 'reset'
+AND expires_at >= created_at + INTERVAL 1 HOUR`); n != 3 {
+		t.Fatalf("links living an hour from their letter = %d, want 3", n)
+	}
+	if !d.live('c', changed) {
+		t.Fatal("the latest letter's link is not live")
+	}
+	if d.forgot('d', changed.Add(-time.Second)) {
+		t.Fatal("a fourth letter since the change went")
 	}
 }
 
