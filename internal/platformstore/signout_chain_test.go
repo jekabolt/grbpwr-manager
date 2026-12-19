@@ -55,7 +55,7 @@ func TestSignUpHandoffEndsWithItsDevice(t *testing.T) {
 		if err != nil || !out.Valid || len(out.SIDs) != 1 {
 			t.Fatalf("log out = %+v, %v", out, err)
 		}
-		if _, err := st.ExchangeHandoff(ctx, "h-s3chainl", su.TeamID, team, now.Add(2*time.Second)); !errors.Is(err, platformstore.ErrTokenInvalid) {
+		if _, err := st.ExchangeHandoff(ctx, "h-s3chainl", su.TeamID, team, platformstore.SessionLiveness{}, now.Add(2*time.Second)); !errors.Is(err, platformstore.ErrTokenInvalid) {
 			t.Fatalf("exchange after log out = %v, want ErrTokenInvalid", err)
 		}
 		if countRows(t, st, `SELECT COUNT(*) FROM user_session WHERE user_id = ? AND revoked_at IS NULL`, su.UserID) != 0 {
@@ -67,7 +67,7 @@ func TestSignUpHandoffEndsWithItsDevice(t *testing.T) {
 		st := openFresh(t)
 		root, team := s3SID("vroote"), s3SID("vteame")
 		su := confirmS3SignUp(t, st, "s3chaine", root, now)
-		if _, err := st.ExchangeHandoff(ctx, "h-s3chaine", su.TeamID, team, now.Add(time.Second)); err != nil {
+		if _, err := st.ExchangeHandoff(ctx, "h-s3chaine", su.TeamID, team, platformstore.SessionLiveness{}, now.Add(time.Second)); err != nil {
 			t.Fatal(err)
 		}
 		out, err := st.SignOutDevice(ctx, s3RootOut(su.UserID, root), now.Add(2*time.Second))
@@ -92,7 +92,7 @@ func TestSignUpHandoffEndsWithItsDevice(t *testing.T) {
 			wg.Add(2)
 			go func() {
 				defer wg.Done()
-				_, exErr = st.ExchangeHandoff(ctx, "h-"+name, su.TeamID, team, now.Add(time.Second))
+				_, exErr = st.ExchangeHandoff(ctx, "h-"+name, su.TeamID, team, platformstore.SessionLiveness{}, now.Add(time.Second))
 			}()
 			go func() {
 				defer wg.Done()

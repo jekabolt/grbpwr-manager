@@ -164,7 +164,7 @@ func TestCreateTeamRechecksRootSession(t *testing.T) {
 	seedCreateTeamSessions(t, st)
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	sid := rootSID(101)
-	if live, err := st.RootSessionLive(ctx, sid, 101, now.Add(-30*24*time.Hour)); err != nil || !live {
+	if _, live, err := st.RootSessionChain(ctx, sid, 101, platformstore.SessionLiveness{RootNotBefore: now.Add(-30 * 24 * time.Hour)}); err != nil || !live {
 		t.Fatalf("preflight root session = %v, %v", live, err)
 	}
 	if _, err := st.SignOutRoot(ctx, sid, 101, now); err != nil {

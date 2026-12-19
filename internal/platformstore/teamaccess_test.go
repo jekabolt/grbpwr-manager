@@ -77,7 +77,7 @@ func TestTeamSessionRevokeAndPassword(t *testing.T) {
 		t.Fatalf("%d live sessions after a password change (%v)", live, err)
 	}
 	// The issued hand-off died with the password; a new one from the revoked root session is refused.
-	if _, err := st.ExchangeHandoff(ctx, "handoff-before", 1, "s4000000000000000000000000000000", now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeHandoff(ctx, "handoff-before", 1, "s4000000000000000000000000000000", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("hand-off issued before the change: %v", err)
 	}
 	if err := st.IssueHandoff(ctx, boss, root, platformstore.NewToken{TeamID: 1, TokenHash: "handoff-after", ExpiresAt: now.Add(time.Hour)}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {

@@ -30,7 +30,7 @@ func deletePaths(st *platformstore.Store, now time.Time) map[string]func(ctx con
 				platformstore.NewToken{TeamID: 2, TokenHash: h(tag, "e"), ExpiresAt: now.Add(time.Hour)}, now)
 		},
 		"exchange hand-off": func(ctx context.Context, tag string) error {
-			_, err := st.ExchangeHandoff(ctx, h(tag, "f"), 2, sid(tag, "sbobx"), now)
+			_, err := st.ExchangeHandoff(ctx, h(tag, "f"), 2, sid(tag, "sbobx"), platformstore.SessionLiveness{}, now)
 			return err
 		},
 		"operator enter": func(ctx context.Context, tag string) error {

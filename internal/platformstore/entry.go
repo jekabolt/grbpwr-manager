@@ -34,8 +34,8 @@ WHERE team_id = ? AND user_id = ? AND status = 'active' AND entry_pending = 1`, 
 }
 
 // TeamSessionChain is TeamSession for the account RPCs (P0 §1.4): the team session sid of uid in tid
-// is live (unrevoked, account active, membership active, any role, any team status) and its chain is
-// the root session it was opened from, or the session itself when it has none.
+// is live (unrevoked, account active, membership active, any role, any team status; a bridged one
+// with its head unrevoked) and its chain is the session it was opened from, or itself when none.
 func (s *Store) TeamSessionChain(ctx context.Context, sid string, uid, tid int64) (string, bool, error) {
 	if sid == "" || uid <= 0 || tid <= 0 {
 		return "", false, nil
@@ -46,8 +46,9 @@ SELECT COALESCE(s.parent_sid, s.sid)
 FROM user_session s
 JOIN platform_user u ON u.id = s.user_id
 JOIN team_member m ON m.team_id = s.team_id AND m.user_id = s.user_id
+`+bridgeHeadJoin+`
 WHERE s.sid = ? AND s.user_id = ? AND s.team_id = ? AND s.aud = 'team' AND s.revoked_at IS NULL
-  AND u.status = 'active' AND m.status = 'active'`, sid, uid, tid); err != nil {
+  AND u.status = 'active' AND m.status = 'active' AND `+bridgeHeadLive, sid, uid, tid); err != nil {
 		return "", false, fmt.Errorf("platformstore: team session chain: %w", err)
 	}
 	if len(chains) == 0 {

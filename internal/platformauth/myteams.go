@@ -25,19 +25,28 @@ func errSlugTaken() error {
 
 // rootCaller checks a root token: audience root, not legacy, its session live and opened less than
 // RootSessionTTL ago (absolute: a root session is never renewed), the account active. Every refusal
-// is the generic one.
+// is the generic one, but a root opened by the bridge (IssueRootSignInCode), which is full_sign_in:
+// it lists the teams and hands off into them (rootCallerOf with bridged) and does nothing else.
 func (s *Service) rootCaller(ctx context.Context, token string) (platformstore.User, string, error) {
+	return s.rootCallerOf(ctx, token, false)
+}
+
+// rootCallerOf is rootCaller; bridged lets a bridged root through (ListMyTeams, IssueHandoff).
+func (s *Service) rootCallerOf(ctx context.Context, token string, bridged bool) (platformstore.User, string, error) {
 	claims, err := jwt.VerifyTeamToken(s.d.JWT, token, &jwt.Expectations{Audience: jwt.AudRoot})
 	if err != nil || claims.Legacy || claims.Audience != jwt.AudRoot || claims.SessionID == "" || claims.UserID <= 0 {
 		return platformstore.User{}, "", errAuth()
 	}
-	live, err := s.d.Store.RootSessionLive(ctx, claims.SessionID, claims.UserID, s.now().Add(-RootSessionTTL))
+	rs, live, err := s.d.Store.RootSessionChain(ctx, claims.SessionID, claims.UserID, s.liveness(s.now()))
 	if err != nil {
 		s.log(ctx, "root session", err)
 		return platformstore.User{}, "", errInternal()
 	}
 	if !live {
 		return platformstore.User{}, "", errAuth()
+	}
+	if rs.Bridged && !bridged {
+		return platformstore.User{}, "", errFullSignIn()
 	}
 	u, err := s.d.Store.UserByID(ctx, claims.UserID)
 	if err != nil || u.Status != platformstore.UserActive {
@@ -100,7 +109,7 @@ func (s *Service) ListMyTeams(ctx context.Context, rootToken string, _ *auth.Lis
 	if err := s.usable(); err != nil {
 		return nil, err
 	}
-	u, _, err := s.rootCaller(ctx, rootToken)
+	u, _, err := s.rootCallerOf(ctx, rootToken, true)
 	if err != nil {
 		return nil, err
 	}

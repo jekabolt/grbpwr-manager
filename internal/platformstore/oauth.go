@@ -463,17 +463,22 @@ WHERE token_hash = ? AND purpose = 'signin' AND used_at IS NULL`, now.UTC(), tok
 }
 
 // SignInExchange is an exchanged sign-in code: the account (its root session is open) and, when the
-// code was issued after an invite, the team to enter (0 = none).
+// code was issued after an invite, the team to enter (0 = none). Bridge is set when the code came
+// from a team session (IssueRootCode): the head of the device chain the root session joined.
 type SignInExchange struct {
 	User        User
 	EnterTeamID int64
+	Bridge      *BridgeHead
 }
 
 // ExchangeSignInCode spends a sign-in code once, within its lifetime, and opens the root session
 // sid in the same transaction: the account (FOR SHARE) before the code (FOR UPDATE), the session
 // only on the credential generation read there. Unknown, used, expired, an account that is not
-// active or is an operator's: ErrTokenInvalid.
-func (s *Store) ExchangeSignInCode(ctx context.Context, tokenHash, sid string, now time.Time) (SignInExchange, error) {
+// active or is an operator's: ErrTokenInvalid. A code with a parent_sid came from a team session
+// (IssueRootCode): it is spent only with the verifier of the challenge it was issued for (a wrong
+// one leaves it for its own browser), that session must still be an unrevoked team session live
+// within l, and so must the head of its chain; the root session joins the chain (see bridge.go).
+func (s *Store) ExchangeSignInCode(ctx context.Context, tokenHash, sid, verifier string, l SessionLiveness, now time.Time) (SignInExchange, error) {
 	now = now.UTC()
 	var uids []int64
 	if err := s.db.SelectContext(ctx, &uids, `SELECT user_id FROM email_token WHERE token_hash = ? AND purpose = 'signin'`,
@@ -503,16 +508,31 @@ WHERE token_hash = ? AND purpose = 'signin' FOR UPDATE`, tokenHash); err != nil 
 		if t.UsedAt.Valid || !t.ExpiresAt.After(now) || t.UserID != u.ID || u.Status != UserActive || u.IsOperator {
 			return ErrTokenInvalid
 		}
+		var parent string
+		var bridge *BridgeHead
+		if t.ParentSID.Valid {
+			if !t.CodeHash.Valid || !VerifierMatches(t.CodeHash.String, verifier) {
+				return ErrTokenInvalid // not the browser that asked: left for its own
+			}
+			o, head, ok, err := bridgeChainTx(ctx, tx, t.ParentSID.String, u.ID, l)
+			if err != nil {
+				return err
+			}
+			if !ok || o.Aud != SessionTeam {
+				return ErrTokenInvalid
+			}
+			parent, bridge = o.Chain, &head
+		}
 		if err := consumeTx(ctx, tx, t.ID, now); err != nil {
 			return err
 		}
-		if err := createSessionTx(ctx, tx, sid, u.ID, 0, SessionRoot, "", u.CredGen, now); err != nil {
+		if err := createSessionTx(ctx, tx, sid, u.ID, 0, SessionRoot, parent, u.CredGen, now); err != nil {
 			if errors.Is(err, ErrCredentialsChanged) {
 				return ErrTokenInvalid
 			}
 			return err
 		}
-		res = SignInExchange{User: u, EnterTeamID: t.TeamID.Int64}
+		res = SignInExchange{User: u, EnterTeamID: t.TeamID.Int64, Bridge: bridge}
 		return nil
 	})
 	if err != nil {
@@ -521,18 +541,46 @@ WHERE token_hash = ? AND purpose = 'signin' FOR UPDATE`, tokenHash); err != nil 
 	return res, nil
 }
 
-// RootSessionLive reports whether sid is a live root session of the user opened after notBefore
-// (now minus the root session's absolute lifetime): a root session is never renewed.
-func (s *Store) RootSessionLive(ctx context.Context, sid string, userID int64, notBefore time.Time) (bool, error) {
+// RootSession is a live root session: its device chain, COALESCE(parent_sid, sid), and whether it
+// was opened by the bridge from a team session (the only root sessions with a parent_sid).
+type RootSession struct {
+	Chain   string
+	Bridged bool
+}
+
+type rootSessionRow struct {
+	Chain       string         `db:"chain"`
+	Bridged     bool           `db:"bridged"`
+	HeadAud     sql.NullString `db:"head_aud"`
+	HeadCreated sql.NullTime   `db:"head_created"`
+	HeadRevoked sql.NullTime   `db:"head_revoked"`
+}
+
+// RootSessionChain reports whether sid is a live root session of the user: unrevoked and live within
+// l (opened less than the root session's absolute lifetime ago: a root session is never renewed).
+// A bridged one also needs the head of its chain present, unrevoked and live within l: ending the
+// device's first session ends the root the bridge opened from it.
+func (s *Store) RootSessionChain(ctx context.Context, sid string, userID int64, l SessionLiveness) (RootSession, bool, error) {
 	if sid == "" || userID <= 0 {
-		return false, nil
+		return RootSession{}, false, nil
 	}
-	var n int
-	if err := s.db.GetContext(ctx, &n, `SELECT COUNT(*) FROM user_session
-WHERE sid = ? AND user_id = ? AND aud = 'root' AND revoked_at IS NULL AND created_at > ?`, sid, userID, notBefore.UTC()); err != nil {
-		return false, fmt.Errorf("platformstore: root session: %w", err)
+	var rows []rootSessionRow
+	if err := s.db.SelectContext(ctx, &rows, `SELECT COALESCE(s.parent_sid, s.sid) AS chain, s.parent_sid IS NOT NULL AS bridged,
+  h.aud AS head_aud, h.created_at AS head_created, h.revoked_at AS head_revoked
+FROM user_session s
+LEFT JOIN user_session h ON h.sid = s.parent_sid AND h.user_id = s.user_id
+WHERE s.sid = ? AND s.user_id = ? AND s.aud = 'root' AND s.revoked_at IS NULL AND s.created_at > ?`,
+		sid, userID, l.RootNotBefore.UTC()); err != nil {
+		return RootSession{}, false, fmt.Errorf("platformstore: root session: %w", err)
 	}
-	return n > 0, nil
+	if len(rows) == 0 {
+		return RootSession{}, false, nil
+	}
+	r := rows[0]
+	if r.Bridged && (!r.HeadAud.Valid || r.HeadRevoked.Valid || !l.live(r.HeadAud.String, r.HeadCreated.Time)) {
+		return RootSession{}, false, nil
+	}
+	return RootSession{Chain: r.Chain, Bridged: r.Bridged}, true, nil
 }
 
 // SignOutRoot ends a root session and everything opened from it, in one transaction: the account

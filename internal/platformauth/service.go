@@ -106,6 +106,8 @@ type Service struct {
 	restoreIP, accountDelete *ratelimit.Limiter
 	// createTeam: `new team` per account (MaxCreateTeamsPerHr); logoSet: logo changes per account.
 	createTeam, logoSet *ratelimit.Limiter
+	// rootCode: team → root sign-in codes per account (MaxRootCodesPerHr).
+	rootCode *ratelimit.Limiter
 	// profileRead, profileWrite, avatarSet: the account RPCs per account (P0 §1.4).
 	profileRead, profileWrite, avatarSet *ratelimit.Limiter
 	// sessionRead, sessionWrite: the device list and its sign-outs; passwordChange: change / set
@@ -167,6 +169,7 @@ func New(d Deps) (*Service, error) {
 		restoreIP:      ratelimit.NewLimiter(time.Minute, 10),
 		createTeam:     ratelimit.NewLimiter(time.Hour, MaxCreateTeamsPerHr),
 		logoSet:        ratelimit.NewLimiter(time.Hour, MaxLogoSetsPerHr),
+		rootCode:       ratelimit.NewLimiter(time.Hour, MaxRootCodesPerHr),
 		logoSlots:      make(chan struct{}, MaxLogoDecodes),
 
 		accountDelete: ratelimit.NewLimiter(time.Hour, MaxAccountDeletesPerHr),
@@ -210,7 +213,7 @@ func (s *Service) Ready() error { return s.ready }
 func (s *Service) Close() {
 	for _, l := range []*ratelimit.Limiter{s.codeIP, s.signUpIP, s.joinIP, s.signInIP, s.signInLogin, s.slugIP, s.resetIP, s.resetRequestIP, s.createTeam, s.logoSet,
 		s.profileRead, s.profileWrite, s.avatarSet, s.sessionRead, s.sessionWrite, s.passwordChange, s.googleLink,
-		s.restoreIP, s.accountDelete} {
+		s.restoreIP, s.accountDelete, s.rootCode} {
 		l.Stop()
 	}
 	if s.guard != nil {
@@ -839,14 +842,20 @@ func (s *Service) mint(ctx context.Context, u platformstore.User, sid string, te
 }
 
 // IssueHandoff hands a root-host session over to one of the person's teams: a 60-second code in
-// the fragment of the team host's /auth page.
+// the fragment of the team host's /auth page. A bridged root may (it is how the switcher enters a
+// team). req.challenge, when set, binds the code to the browser that asked (bad_challenge unless 64
+// lowercase hex); ExchangeHandoff then needs its verifier.
 func (s *Service) IssueHandoff(ctx context.Context, rootToken string, req *auth.IssueHandoffRequest) (*auth.IssueHandoffResponse, error) {
 	if err := s.usable(); err != nil {
 		return nil, err
 	}
-	u, rootSID, err := s.rootCaller(ctx, rootToken)
+	u, rootSID, err := s.rootCallerOf(ctx, rootToken, true)
 	if err != nil {
 		return nil, err
+	}
+	challenge := req.GetChallenge()
+	if challenge != "" && !isChallenge(challenge) {
+		return nil, errBad("bad_challenge")
 	}
 	slug := strings.ToLower(strings.TrimSpace(req.GetTeamSlug()))
 	if slug == "" || len(slug) > maxSlugLen {
@@ -873,7 +882,7 @@ func (s *Service) IssueHandoff(ctx context.Context, rootToken string, req *auth.
 		s.log(ctx, "hand-off token", err)
 		return nil, errInternal()
 	}
-	nt.TeamID = team.ID
+	nt.TeamID, nt.CodeHash = team.ID, challenge
 	if err := s.d.Store.IssueHandoff(ctx, u.ID, rootSID, nt, now); err != nil {
 		if errors.Is(err, platformstore.ErrTokenInvalid) {
 			return nil, errAuth()
@@ -905,14 +914,15 @@ func (s *Service) awaitingOrNoAccess(ctx context.Context, userID, teamID int64) 
 }
 
 // ExchangeHandoff turns a hand-off code into a team token on the team host (x-team). A team still
-// being provisioned answers UNAVAILABLE and keeps the code alive.
+// being provisioned answers UNAVAILABLE and keeps the code alive. A code bound by IssueHandoff's
+// challenge is spent only with its verifier.
 func (s *Service) ExchangeHandoff(ctx context.Context, req *auth.ExchangeHandoffRequest) (*auth.ExchangeHandoffResponse, error) {
 	if err := s.usable(); err != nil {
 		return nil, err
 	}
 	slug := tenant.HeaderSlug(ctx)
 	code := strings.TrimSpace(req.GetCode())
-	if slug == "" || code == "" {
+	if slug == "" || code == "" || len(req.GetVerifier()) > maxVerifier {
 		return nil, errCode()
 	}
 	dir := s.d.Store.Directory()
@@ -940,7 +950,7 @@ func (s *Service) ExchangeHandoff(ctx context.Context, req *auth.ExchangeHandoff
 	}
 	ctx = withSessionClient(ctx)
 	now := s.now()
-	res, err := s.d.Store.ExchangeHandoff(ctx, HashToken(code), team.ID, sid, now)
+	res, err := s.d.Store.ExchangeHandoffFor(ctx, HashToken(code), req.GetVerifier(), team.ID, sid, s.liveness(now), now)
 	switch {
 	case errors.Is(err, platformstore.ErrTeamNotReady):
 		dir.Invalidate(team.ID)
@@ -976,7 +986,7 @@ func (s *Service) ExchangeHandoff(ctx context.Context, req *auth.ExchangeHandoff
 		}
 		return nil, errCode()
 	}
-	tok, err := s.mint(ctx, res.User, sid, team.ID, jwt.AudTeam, s.d.TeamTTL, acc.Super, rbac.EncodePermissions(acc.Perms), now)
+	tok, err := s.mint(ctx, res.User, sid, team.ID, jwt.AudTeam, s.bridgedTTL(res.Bridge, s.d.TeamTTL, now), acc.Super, rbac.EncodePermissions(acc.Perms), now)
 	if err != nil {
 		return nil, err
 	}
