@@ -11,6 +11,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/dependency"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -42,7 +43,7 @@ type Deps struct {
 	// APIBase is the scheme and host of the API (platformstore.Config.APIBase): the Connect redirect
 	// and the webhook addresses live there.
 	APIBase string
-	// BaseDomain is PLATFORM_BASE_DOMAIN: a team's admin is https://<slug>.<BaseDomain>.
+	// BaseDomain is PLATFORM_BASE_DOMAIN: the platformurl workspace base.
 	BaseDomain string
 	Store      Store
 	Teams      Teams
@@ -366,14 +367,6 @@ func storeErr(err error) error {
 }
 
 // adminURL is the page on team t's admin the owner lands on.
-func (s *Service) adminURL(t tenant.Team, path string, q url.Values) string {
-	u := "https://" + t.Slug + "." + s.d.BaseDomain + path
-	if len(q) > 0 {
-		sep := "?"
-		if strings.Contains(path, "?") {
-			sep = "&"
-		}
-		u += sep + q.Encode()
-	}
-	return u
+func (s *Service) adminURL(t tenant.Team, path string, q url.Values, fragment string) string {
+	return platformurl.Workspace(s.d.BaseDomain, t.Slug, path, q, fragment)
 }

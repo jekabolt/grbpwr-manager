@@ -107,7 +107,7 @@ func TestTeamStart(t *testing.T) {
 	}{
 		{"signin on its team host", "target=signin&team=acme", acmeOrigin, http.StatusSeeOther, ""},
 		{"signin, team in capitals", "target=signin&team=ACME", acmeOrigin, http.StatusSeeOther, ""},
-		{"signin from root naming a team", "target=signin&team=acme", rootOrigin, http.StatusForbidden, ""},
+		{"signin from base naming a team", "target=signin&team=acme", rootOrigin, http.StatusSeeOther, ""},
 		{"signin from another team's host", "target=signin&team=acme", "https://other.beta.lekalo.studio", http.StatusForbidden, ""},
 		{"signin from a foreign site", "target=signin&team=acme", "https://evil.example", http.StatusForbidden, ""},
 		{"signin from a deeper subdomain", "target=signin&team=acme", "https://x.acme.beta.lekalo.studio", http.StatusForbidden, ""},
@@ -115,7 +115,7 @@ func TestTeamStart(t *testing.T) {
 		{"signin naming no team", "target=signin&team=ghost", "https://ghost.beta.lekalo.studio", http.StatusForbidden, ""},
 		{"signin, team not a host label", "target=signin&team=acme.evil.example", acmeOrigin, http.StatusBadRequest, ""},
 		{"join on its team host", joinBody, acmeOrigin, http.StatusSeeOther, ""},
-		{"join from root", joinBody, rootOrigin, http.StatusForbidden, ""},
+		{"join from base", joinBody, rootOrigin, http.StatusSeeOther, ""},
 		{"join from another team", joinBody, "https://other.beta.lekalo.studio", http.StatusForbidden, ""},
 		{"join without origin", joinBody, "", http.StatusForbidden, ""},
 		{"join without team", "target=join_link&link=join-link-value&terms_accepted=true", acmeOrigin, http.StatusBadRequest, ""},
@@ -253,7 +253,7 @@ func TestJoinLinkFlow(t *testing.T) {
 // nothing, and a row whose join fields are broken never reaches the completion.
 func TestTeamCallbackTrustsOnlyTheRow(t *testing.T) {
 	r := newTeamRig(t)
-	rec, cookie := r.start(t, "google", "target=signin&team=acme", acmeOrigin)
+	rec, cookie := r.start(t, "google", "target=signin&team=acme", rootOrigin)
 	code, state := r.authorize(t, rec.Header().Get("Location"))
 	req := googleCallback(code, state, cookie)
 	q := req.URL.Query()

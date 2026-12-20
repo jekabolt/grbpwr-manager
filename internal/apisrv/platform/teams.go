@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/apisrv/auth"
@@ -12,6 +11,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/middleware"
 	"github.com/jekabolt/grbpwr-manager/internal/platformauth"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	pb_admin "github.com/jekabolt/grbpwr-manager/proto/gen/admin"
 	"github.com/shopspring/decimal"
@@ -274,7 +274,7 @@ func (s *Server) ApproveTeam(ctx context.Context, req *pb_admin.ApproveTeamReque
 	if t.Status != string(tenant.StatusReview) {
 		return nil, status.Error(codes.FailedPrecondition, "wrong_status")
 	}
-	link := "https://" + t.Slug + "." + strings.ToLower(strings.TrimSpace(s.cfg.BaseDomain)) + "/"
+	link := platformurl.Workspace(s.cfg.BaseDomain, t.Slug, "/", nil, "")
 	if err := s.st.ApproveTeam(ctx, t.ID, link, s.nowUTC()); err != nil {
 		return nil, storeErr(ctx, "approve team", err)
 	}

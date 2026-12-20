@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 )
 
@@ -123,7 +124,7 @@ func TestLinkStartOrigin(t *testing.T) {
 		want   int
 	}{
 		{"team ticket from its host", tenant.Team{ID: 7, Slug: "acme"}, acmeOrigin, http.StatusSeeOther},
-		{"team ticket from root", tenant.Team{ID: 7, Slug: "acme"}, rootOrigin, http.StatusForbidden},
+		{"team ticket from base", tenant.Team{ID: 7, Slug: "acme"}, rootOrigin, http.StatusSeeOther},
 		{"team ticket from another team", tenant.Team{ID: 7, Slug: "acme"}, "https://other.beta.lekalo.studio", http.StatusForbidden},
 		{"team ticket from elsewhere", tenant.Team{ID: 7, Slug: "acme"}, "https://evil.example", http.StatusForbidden},
 		{"root ticket from root", tenant.Team{}, rootOrigin, http.StatusSeeOther},
@@ -213,8 +214,25 @@ func TestProfileURL(t *testing.T) {
 		"a@b":         "https://beta.lekalo.studio/profile",
 		"x.evil.test": "https://beta.lekalo.studio/profile",
 	} {
-		if got := h.profileURL(slug); got != want {
+		if got := h.profileURL(slug, ""); got != want {
 			t.Errorf("profileURL(%q) = %q, want %q", slug, got, want)
 		}
+	}
+}
+
+func TestPathStyleGoogleLinkReturn(t *testing.T) {
+	original := platformurl.WorkspaceStyle
+	platformurl.WorkspaceStyle = platformurl.PathStyle
+	t.Cleanup(func() { platformurl.WorkspaceStyle = original })
+
+	r := newRig(t, true, false)
+	rec, cookie := r.start(t, "google", "target=link&ticket=link-ticket-value", rootOrigin)
+	code, state := r.authorize(t, rec.Header().Get("Location"))
+	wantProfile(t, r.serve(googleCallback(code, state, cookie)), "https://beta.lekalo.studio/acme/me", "linked")
+
+	h := New(Deps{BaseDomain: "beta.lekalo.studio"})
+	defer h.Close()
+	if got := h.profileURL("", "linked"); got != "https://beta.lekalo.studio/profile?google=linked" {
+		t.Fatalf("root profile moved to %q", got)
 	}
 }

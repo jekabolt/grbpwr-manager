@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/middleware"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 	"github.com/jekabolt/grbpwr-manager/internal/ratelimit"
 	"github.com/jekabolt/grbpwr-manager/internal/rbac"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
@@ -250,11 +252,11 @@ func (s *Service) audit(ctx context.Context, userID, teamID int64, action string
 }
 
 func (s *Service) rootURL(path, key, secret string) string {
-	return "https://" + s.base + path + "#" + key + "=" + secret
+	return platformurl.Root(s.base, path, nil, url.Values{key: {secret}}.Encode())
 }
 
 func (s *Service) teamURL(slug, path, key, secret string) string {
-	return "https://" + slug + "." + s.base + path + "#" + key + "=" + secret
+	return platformurl.Workspace(s.base, slug, path, nil, url.Values{key: {secret}}.Encode())
 }
 
 // letter builds a verify or reset letter: one token row with a link AND a code.
@@ -277,7 +279,7 @@ func (s *Service) letter(purpose, email string, ttl time.Duration, now time.Time
 		case PurposeVerifyJoin:
 			l.Template = "join_code"
 			if team != nil {
-				l.Link = "https://" + team.Slug + "." + s.base + "/join"
+				l.Link = platformurl.Workspace(s.base, team.Slug, platformurl.Path("join"), nil, "")
 			}
 		case PurposeReset:
 			l.Link = s.rootURL("/reset", "token", tok)

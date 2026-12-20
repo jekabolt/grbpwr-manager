@@ -80,7 +80,8 @@ func TestEdgeOrigins(t *testing.T) {
 	if !o.RootOriginAllowed("https://beta.lekalo.studio") || o.RootOriginAllowed("https://acme.beta.lekalo.studio") {
 		t.Fatal("root rule not the edge's")
 	}
-	if !o.OriginAllowed("https://acme.beta.lekalo.studio", acme, false) || o.OriginAllowed("https://beta.lekalo.studio", acme, false) {
+	if !o.OriginAllowed("https://acme.beta.lekalo.studio", acme, false) || !o.OriginAllowed("https://beta.lekalo.studio", acme, false) ||
+		o.OriginAllowed("https://evil.example", acme, false) {
 		t.Fatal("team rule not the edge's")
 	}
 	if got := o.CanonicalOrigin("HTTPS://Beta.Lekalo.Studio"); got != "canon:HTTPS://Beta.Lekalo.Studio" {

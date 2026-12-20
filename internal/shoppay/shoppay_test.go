@@ -15,11 +15,29 @@ import (
 
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	"github.com/stripe/stripe-go/v79"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+func TestAdminURLStyles(t *testing.T) {
+	original := platformurl.WorkspaceStyle
+	t.Cleanup(func() { platformurl.WorkspaceStyle = original })
+	s := &Service{d: Deps{BaseDomain: "example.com"}}
+	team := tenant.Team{Slug: "alpha"}
+	q := url.Values{"stripe": {"finish"}}
+
+	platformurl.WorkspaceStyle = platformurl.SubdomainStyle
+	if got := s.adminURL(team, "/shop?tab=pay", q, "token=x"); got != "https://alpha.example.com/shop?tab=pay&stripe=finish#token=x" {
+		t.Fatalf("subdomain admin URL = %q", got)
+	}
+	platformurl.WorkspaceStyle = platformurl.PathStyle
+	if got := s.adminURL(team, "/shop?tab=pay", q, "token=x"); got != "https://example.com/alpha/shop?tab=pay&stripe=finish#token=x" {
+		t.Fatalf("path admin URL = %q", got)
+	}
+}
 
 func post(h http.Handler, path string, payload []byte, sig string) int {
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(payload))

@@ -63,7 +63,10 @@ func (o edgeOrigins) RootOriginAllowed(origin string) bool {
 }
 
 func (o edgeOrigins) OriginAllowed(origin string, t tenant.Team, legacy bool) bool {
-	return o.s.edge != nil && strings.TrimSpace(origin) != "" && o.s.edge.OriginAllowed(origin, t, legacy)
+	if o.s.edge == nil || strings.TrimSpace(origin) == "" {
+		return false
+	}
+	return o.RootOriginAllowed(origin) || o.s.edge.OriginAllowed(origin, t, legacy)
 }
 
 // CanonicalOrigin is the binder's form of an origin (the start limiter's key). An edge without it

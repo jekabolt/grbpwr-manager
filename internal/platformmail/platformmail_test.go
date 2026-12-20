@@ -10,7 +10,29 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/jekabolt/grbpwr-manager/internal/mail"
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 )
+
+func TestWorkspaceAddressStyles(t *testing.T) {
+	original := platformurl.WorkspaceStyle
+	t.Cleanup(func() { platformurl.WorkspaceStyle = original })
+	tpl, err := parseTemplates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Payload{Code: "482913", Link: "https://beta.lekalo.studio/confirm#token=abc", Slug: "atelier"}
+
+	platformurl.WorkspaceStyle = platformurl.SubdomainStyle
+	oldStyle, err := tpl.render(KindVerify, p, "beta.lekalo.studio")
+	if err != nil || !strings.Contains(oldStyle.Text, "atelier.beta.lekalo.studio") {
+		t.Fatalf("subdomain address: %q, %v", oldStyle.Text, err)
+	}
+	platformurl.WorkspaceStyle = platformurl.PathStyle
+	pathStyle, err := tpl.render(KindVerify, p, "beta.lekalo.studio")
+	if err != nil || !strings.Contains(pathStyle.Text, "beta.lekalo.studio/atelier") {
+		t.Fatalf("path address: %q, %v", pathStyle.Text, err)
+	}
+}
 
 func TestRenderLetters(t *testing.T) {
 	tpl, err := parseTemplates()

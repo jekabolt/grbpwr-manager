@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
@@ -49,7 +50,7 @@ func (s *Service) Callback() http.Handler {
 			return
 		}
 		back := func(res, fragment string) {
-			http.Redirect(w, r, s.adminURL(t, st.Return, url.Values{"stripe": {res}})+fragment, http.StatusSeeOther)
+			http.Redirect(w, r, s.adminURL(t, st.Return, url.Values{"stripe": {res}}, strings.TrimPrefix(fragment, "#")), http.StatusSeeOther)
 		}
 		result := func(res string) { back(res, "") }
 		if !s.nonces.use(st.Nonce, time.Unix(st.Exp, 0), now) {

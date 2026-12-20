@@ -8,6 +8,7 @@ import (
 
 	"github.com/jekabolt/grbpwr-manager/internal/middleware"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	"github.com/jekabolt/grbpwr-manager/proto/gen/auth"
 	"google.golang.org/grpc/codes"
@@ -15,7 +16,7 @@ import (
 )
 
 func (s *Service) joinRequestLink(slug string) string {
-	return "https://" + slug + "." + s.base + "/workspace#people"
+	return platformurl.Workspace(s.base, slug, platformurl.Path("workspace"), nil, "people")
 }
 
 func (s *Service) signUpForJoin(ctx context.Context, req *auth.SignUpRequest, email, link string) (*auth.SignUpResponse, error) {

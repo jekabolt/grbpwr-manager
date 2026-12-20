@@ -7,7 +7,34 @@ import (
 	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 )
+
+func TestTeamOnePasswordLetterPathStyle(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	if err := st.EnsureTeamOne(ctx, "grbpwr_test", []platformstore.TeamOneAdmin{
+		{Username: "boss", PasswordHash: "h-boss", Super: true},
+		{Username: "helper", PasswordHash: "h-helper"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`UPDATE platform_user SET email = 'helper@x.io', email_verified_at = UTC_TIMESTAMP(3) WHERE handle = 'helper'`); err != nil {
+		t.Fatal(err)
+	}
+	original := platformurl.WorkspaceStyle
+	platformurl.WorkspaceStyle = platformurl.PathStyle
+	t.Cleanup(func() { platformurl.WorkspaceStyle = original })
+	if _, err := st.ResetTeamOneByHandle(ctx, "helper", "h-helper-2", platformstore.TeamOneSet{
+		ActorHandle: "boss", IP: "203.0.113.9", Via: "accounts_reset", Base: "beta.example",
+	}, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_email WHERE to_email = 'helper@x.io' AND template = 'password_set'
+ AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.link')) = 'https://beta.example/grbpwr/'`); n != 1 {
+		t.Fatalf("path-style password letters = %d", n)
+	}
+}
 
 // The live tuple behind a team token, its revocation, and the authoritative password write
 // (review items 3 and 8). Runs against the test MySQL (CI); skipped without one.

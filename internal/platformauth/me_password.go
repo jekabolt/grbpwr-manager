@@ -10,6 +10,7 @@ import (
 
 	"github.com/jekabolt/grbpwr-manager/internal/middleware"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 	"github.com/jekabolt/grbpwr-manager/proto/gen/auth"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -137,7 +138,7 @@ func (s *Service) passwordChangedLetter(ctx context.Context, userID int64, email
 	if email == "" {
 		return
 	}
-	link := "https://" + s.base + "/reset#email=" + url.QueryEscape(email)
+	link := platformurl.Root(s.base, platformurl.Path("reset"), nil, url.Values{"email": {email}}.Encode())
 	if _, err := s.d.Store.QueuePasswordChangedLetter(ctx, userID, link, now, MaxLettersPerEmailHr); err != nil {
 		s.log(ctx, "password changed letter", err)
 	}

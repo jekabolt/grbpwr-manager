@@ -86,6 +86,7 @@ func TestEdgeRequestedTeamMustBeTheTokenTeam(t *testing.T) {
 	legacy := legacyToken(t, srv)
 
 	ok := []struct{ name, tok, origin, host, xteam string }{
+		{"base origin, own X-Team", acme, baseOrigin, "lekalo.studio", "acme"},
 		{"api host, own X-Team", acme, acmeOrigin, "api.lekalo.studio", "acme"},
 		{"own team host", acme, acmeOrigin, "acme.lekalo.studio", ""},
 		{"no host, no header", acme, acmeOrigin, "", ""},
@@ -97,6 +98,8 @@ func TestEdgeRequestedTeamMustBeTheTokenTeam(t *testing.T) {
 		}
 	}
 	bad := []struct{ name, tok, origin, host, xteam string }{
+		{"base origin without X-Team", acme, baseOrigin, "lekalo.studio", ""},
+		{"base origin, X-Team of B", acme, baseOrigin, "lekalo.studio", "grbpwr"},
 		{"team-A token, X-Team of B", acme, "", "", "grbpwr"},
 		{"team-A token on B's host", acme, "", "grbpwr.lekalo.studio", ""},
 		{"host and header disagree", acme, "", "acme.lekalo.studio", "grbpwr"},

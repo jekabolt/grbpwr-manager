@@ -17,6 +17,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/health"
 	"github.com/jekabolt/grbpwr-manager/internal/platformmail"
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 	"github.com/jekabolt/grbpwr-manager/internal/saferun"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 )
@@ -69,7 +70,7 @@ func (w *Worker) Name() string { return "taskremind" }
 // LastSuccess implements health.Reporter.
 func (w *Worker) LastSuccess() time.Time { return w.tracker.LastSuccess() }
 
-// New builds the worker; base is the platform's base domain (team links are <slug>.<base>).
+// New builds the worker; base is the platform's base domain.
 func New(c Config, tasks dependency.Tasks, out Outbox, base string) (*Worker, error) {
 	d := DefaultConfig()
 	if c.Timezone == "" {
@@ -167,7 +168,7 @@ func (w *Worker) TeamTick(ctx context.Context) bool {
 	if err != nil {
 		return w.fail(ctx, err)
 	}
-	link := "https://" + team.Slug + "." + w.base + "/tasks"
+	link := w.taskLink(team, "")
 	ok = true
 	for _, p := range people {
 		to := emails[p.Username]
@@ -182,7 +183,7 @@ func (w *Worker) TeamTick(ctx context.Context) bool {
 		if !w.digest(ctx, team, p, to, link, today, tasks) {
 			ok = false
 		}
-		if now.Hour() >= w.c.DueHour && !w.dueTomorrow(ctx, team, p, to, link, today, tasks) {
+		if now.Hour() >= w.c.DueHour && !w.dueTomorrow(ctx, team, p, to, today, tasks) {
 			ok = false
 		}
 	}
@@ -212,7 +213,7 @@ func (w *Worker) digest(ctx context.Context, team tenant.Team, p entity.TaskRemi
 		Link: link, TeamName: team.Name, Slug: team.Slug, Event: strings.Join(summary, ", "), Groups: groups})
 }
 
-func (w *Worker) dueTomorrow(ctx context.Context, team tenant.Team, p entity.TaskReminderPerson, to, link string, today time.Time, tasks []entity.TaskDigestTask) bool {
+func (w *Worker) dueTomorrow(ctx context.Context, team tenant.Team, p entity.TaskReminderPerson, to string, today time.Time, tasks []entity.TaskDigestTask) bool {
 	tomorrow := today.AddDate(0, 0, 1).Format(time.DateOnly)
 	ok := true
 	for _, t := range tasks {
@@ -231,12 +232,16 @@ func (w *Worker) dueTomorrow(ctx context.Context, team tenant.Team, p entity.Tas
 		g := platformmail.TaskGroup{Name: "due tomorrow", Count: shortDay(t.DueDate, w.loc),
 			Rows: []platformmail.TaskLine{{Ticker: t.Ticker, Title: t.Title, Note: string(t.Status)}}}
 		if !w.send(ctx, team, p, to, platformmail.KindTaskDue, noticeDue, key, platformmail.Payload{
-			Link: link + "/" + t.Ticker, TeamName: team.Name, Slug: team.Slug,
+			Link: w.taskLink(team, t.Ticker), TeamName: team.Name, Slug: team.Slug,
 			Event: strings.TrimSpace(t.Ticker + " " + t.Title), Groups: []platformmail.TaskGroup{g}}) {
 			ok = false
 		}
 	}
 	return ok
+}
+
+func (w *Worker) taskLink(team tenant.Team, ticker string) string {
+	return platformurl.Workspace(w.base, team.Slug, platformurl.Path("tasks", ticker), nil, "")
 }
 
 func (w *Worker) send(ctx context.Context, team tenant.Team, p entity.TaskReminderPerson, to, kind, notice, key string, pl platformmail.Payload) bool {

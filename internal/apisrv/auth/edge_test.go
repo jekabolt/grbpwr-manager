@@ -40,6 +40,7 @@ type fakeEdge struct {
 const (
 	legacyOrigin = "https://admin.grbpwr.com"
 	acmeOrigin   = "https://acme.lekalo.studio"
+	baseOrigin   = "https://lekalo.studio"
 )
 
 func (e *fakeEdge) TeamsMode() bool               { return true }
@@ -58,8 +59,9 @@ func (e *fakeEdge) OriginAllowed(origin string, t tenant.Team, legacy bool) bool
 	if t.ID == 1 && origin == legacyOrigin {
 		return true
 	}
-	return !legacy && origin == "https://"+t.Slug+".lekalo.studio"
+	return !legacy && (origin == baseOrigin || origin == "https://"+t.Slug+".lekalo.studio")
 }
+func (*fakeEdge) RootOriginAllowed(origin string) bool { return origin == baseOrigin }
 func (e *fakeEdge) SessionActive(_ context.Context, sid string) (bool, error) {
 	return e.sessions[sid], nil
 }
