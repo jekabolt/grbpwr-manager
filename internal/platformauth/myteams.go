@@ -175,6 +175,17 @@ func (s *Service) AcceptMyInvite(ctx context.Context, rootToken string, req *aut
 	if !s.myInvite.Allow("u:" + strconv.FormatInt(u.ID, 10)) {
 		return nil, errBusy()
 	}
+	// The invite first, as the letter's path finds it by its token: a team the account holds no live
+	// invite to answers no access whether it exists, is updating or not, so the call is no oracle.
+	now := s.now()
+	invited, err := s.d.Store.HasMyInvite(ctx, u.ID, slug, now)
+	if err != nil {
+		s.log(ctx, "find my invite", err)
+		return nil, errInternal()
+	}
+	if !invited {
+		return nil, errNoAccess()
+	}
 	// As AcceptInvite: refused before anything is spent while the team's database is behind.
 	team, err := s.d.Store.Directory().BySlug(ctx, slug)
 	if err != nil {
@@ -183,7 +194,6 @@ func (s *Service) AcceptMyInvite(ctx context.Context, rootToken string, req *aut
 	if s.schemaBehind(team) {
 		return nil, errUpdating()
 	}
-	now := s.now()
 	code, nt, err := handoffToken(HandoffTTL, now)
 	if err != nil {
 		s.log(ctx, "hand-off token", err)

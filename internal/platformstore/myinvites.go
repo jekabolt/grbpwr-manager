@@ -74,25 +74,49 @@ func (s *Store) AcceptMyInvite(ctx context.Context, p MyAcceptParams) (AcceptRes
 	if p.Root.UserID <= 0 || p.Root.SID == "" || p.Slug == "" {
 		return AcceptResult{}, errors.New("platformstore: accept my invite needs an account, its root session and a team")
 	}
-	var hashes []string
-	if err := s.db.SelectContext(ctx, &hashes, `SELECT i.token_hash
-FROM platform_user u
-JOIN team_invite i ON i.email = u.email
-JOIN team t ON t.id = i.team_id
-WHERE u.id = ? AND t.slug = ? AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ?
-  AND t.status IN `+enterableStatuses+`
-ORDER BY i.id DESC LIMIT 1`, p.Root.UserID, p.Slug, p.Now.UTC()); err != nil {
-		return AcceptResult{}, fmt.Errorf("platformstore: find my invite: %w", err)
+	hash, err := s.myInviteHash(ctx, p.Root.UserID, p.Slug, p.Now)
+	if err != nil {
+		return AcceptResult{}, err
 	}
-	if len(hashes) == 0 {
+	if hash == "" {
 		return AcceptResult{}, ErrTokenInvalid
 	}
 	root := p.Root
 	h := p.Handoff
 	h.ParentSID = root.SID
 	return s.AcceptInvite(ctx, AcceptParams{
-		TokenHash: hashes[0], Now: p.Now, Root: &root, Handoff: h, Stage: p.Stage, Enable: p.Enable,
+		TokenHash: hash, Now: p.Now, Root: &root, Handoff: h, Stage: p.Stage, Enable: p.Enable,
 	})
+}
+
+// HasMyInvite reports whether the active account userID, its email verified, holds a live invite
+// (not accepted, revoked or expired at now) to the team at slug, open to entry (active or
+// suspended). AcceptMyInvite's caller asks it before reading anything about the team, so a slug the
+// account is not invited to answers like one that does not exist: no oracle of a stranger's team
+// or of its database's state. Not a lock: AcceptInvite re-checks everything under its locks.
+func (s *Store) HasMyInvite(ctx context.Context, userID int64, slug string, now time.Time) (bool, error) {
+	hash, err := s.myInviteHash(ctx, userID, slug, now)
+	return hash != "", err
+}
+
+// myInviteHash is the token hash of the newest live invite of the active, verified account userID
+// to the enterable team at slug; "" when there is none.
+func (s *Store) myInviteHash(ctx context.Context, userID int64, slug string, now time.Time) (string, error) {
+	var hashes []string
+	if err := s.db.SelectContext(ctx, &hashes, `SELECT i.token_hash
+FROM platform_user u
+JOIN team_invite i ON i.email = u.email
+JOIN team t ON t.id = i.team_id
+WHERE u.id = ? AND u.status = 'active' AND u.email_verified_at IS NOT NULL
+  AND t.slug = ? AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ?
+  AND t.status IN `+enterableStatuses+`
+ORDER BY i.id DESC LIMIT 1`, userID, slug, now.UTC()); err != nil {
+		return "", fmt.Errorf("platformstore: find my invite: %w", err)
+	}
+	if len(hashes) == 0 {
+		return "", nil
+	}
+	return hashes[0], nil
 }
 
 // reserveRootAccountTx is step 1's account on the root path (AcceptParams.Root), inside the

@@ -160,6 +160,24 @@ func TestAcceptMyInvite(t *testing.T) {
 		_, err := accept(root, c.slug)
 		wantKey(t, err, c.code, c.key, c.what)
 	}
+	// No oracle: a team whose database is behind answers no access to an account it has not invited
+	// (as a team that does not exist), updating only to one it has.
+	lagOut := j.c2bTeam("c2b-lag-out", "Lag out", "active")
+	j.inviteTo(lagOut, "delivered+c2b-zed@resend.dev", "member", viewRights, far)
+	lagIn := j.c2bTeam("c2b-lag-in", "Lag in", "active")
+	lagInvite := j.inviteTo(lagIn, c2bEve, "member", viewRights, far)
+	j.behind[lagOut], j.behind[lagIn] = true, true
+	_, err = accept(root, "c2b-lag-out")
+	wantKey(t, err, codes.PermissionDenied, "no access", "a lagging team the account is not invited to")
+	_, err = accept(root, "c2b-lag-nope")
+	wantKey(t, err, codes.PermissionDenied, "no access", "no such team")
+	_, err = accept(root, "c2b-lag-in")
+	wantKey(t, err, codes.Unavailable, "team is being updated", "a lagging team the account is invited to")
+	j.behind[lagOut], j.behind[lagIn] = false, false
+	if _, err := j.st.DB().Exec(`UPDATE team_invite SET revoked_at = ? WHERE id = ?`, j.clock, lagInvite); err != nil {
+		t.Fatal(err)
+	}
+
 	if n := j.count(`SELECT COUNT(*) FROM team_member m JOIN platform_user u ON u.id = m.user_id WHERE u.email = ? AND m.team_id <> ?`, c2bEve, j.teamID); n != 0 {
 		t.Fatalf("memberships after the refusals: %d", n)
 	}
