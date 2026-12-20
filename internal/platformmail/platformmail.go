@@ -26,6 +26,7 @@ import (
 	"log/slog"
 	"net/http"
 	netmail "net/mail"
+	"sort"
 	"strings"
 	texttemplate "text/template"
 	"time"
@@ -383,16 +384,12 @@ WHERE id = ? AND status = 'pending' AND lease_until = ?`, args...)
 	return nil
 }
 
-// Sweep blanks code and link in payloads whose letter has expired: verify after 24 h; reset,
-// restore and an added address's code after 1 h; invite after 7 days. No live secret sits in plain
-// text past its expiry.
+// Sweep blanks code and link in payloads whose way in has expired (letterTable's expiry per kind):
+// no live secret sits in plain text past its expiry.
 func (w *Worker) Sweep(ctx context.Context) (int64, error) {
-	now := w.clock()
+	cond, args := sweepSQL(w.clock())
 	r, err := w.db.ExecContext(ctx, `UPDATE platform_email SET payload = JSON_REMOVE(payload, '$.code', '$.link')
-WHERE JSON_CONTAINS_PATH(payload, 'one', '$.code', '$.link')
-  AND ((template IN ('verify','join_code') AND created_at < ?) OR (template = 'reset' AND created_at < ?) OR (template = 'invite' AND created_at < ?)
-    OR (template IN ('restore','email_add') AND created_at < ?))`,
-		now.Add(-24*time.Hour), now.Add(-time.Hour), now.Add(-7*24*time.Hour), now.Add(-time.Hour))
+WHERE JSON_CONTAINS_PATH(payload, 'one', '$.code', '$.link') AND (`+cond+`)`, args...)
 	if err != nil {
 		return 0, fmt.Errorf("platformmail: sweep: %w", err)
 	}
@@ -457,24 +454,97 @@ const (
 	KindEmailAdd = "email_add"
 )
 
-// letterKinds are the kinds this worker has templates for. claim takes only these from the queue: a
-// letter of a kind an older worker does not know (a rollout runs both for minutes) stays pending for
-// the new one instead of being marked failed.
-var letterKinds = []string{KindVerify, KindReset, KindInvite, KindJoinCode, KindJoinRequest, KindJoinApproved, KindTeamRequest,
-	KindTeamApproved, KindRestore, KindAccountDeleted, KindOperatorSetup, KindOperatorAlert, KindTaskDigest, KindTaskDue,
-	KindPasswordSet, KindPasswordChanged, KindEmailAdd}
+// need is what a queued letter must still carry to go out.
+type need int
+
+const (
+	needNothing need = iota // a notice: no link, no code (operator_alert)
+	needLink                // the link it prints as its button (and the code beside it, if any)
+	needCode                // the code it prints, no link (operator_setup, email_add)
+)
+
+// letterKind is one kind of letter: what it needs to be sent and how long its way in lives. expiry 0
+// = nothing secret in it (a plain link to a page, or none): Sweep never blanks it. A letter whose
+// need was swept (or never queued) is marked failed, «expired before send».
+type letterKind struct {
+	needs  need
+	expiry time.Duration
+}
+
+// letterTable has a row for every kind in the platform_email.template ENUM and a template for each
+// (TestLetterTableMatchesTemplateEnum turns a kind without a row red). claim takes only these kinds
+// from the queue: a letter of a kind an older worker does not know (a rollout runs both for minutes)
+// stays pending for the new one instead of being marked failed.
+var letterTable = map[string]letterKind{
+	KindVerify:          {needLink, 24 * time.Hour},
+	KindJoinCode:        {needLink, 24 * time.Hour},
+	KindReset:           {needLink, time.Hour},
+	KindRestore:         {needLink, time.Hour},
+	KindInvite:          {needLink, 7 * 24 * time.Hour},
+	KindEmailAdd:        {needCode, time.Hour},
+	KindOperatorSetup:   {needCode, 10 * time.Minute}, // the second-step ticket's life (platformauth.SecondStepPolicy)
+	KindOperatorAlert:   {needNothing, 0},
+	KindJoinRequest:     {needLink, 0},
+	KindJoinApproved:    {needLink, 0},
+	KindTeamRequest:     {needLink, 0},
+	KindTeamApproved:    {needLink, 0},
+	KindAccountDeleted:  {needLink, 0}, // the root site's /restore page, no token
+	KindTaskDigest:      {needLink, 0},
+	KindTaskDue:         {needLink, 0},
+	KindPasswordSet:     {needLink, 0},
+	KindPasswordChanged: {needLink, 0},
+}
+
+// letterKinds are letterTable's kinds, sorted (templates are parsed and claimed in this order).
+var letterKinds = func() []string {
+	ks := make([]string, 0, len(letterTable))
+	for k := range letterTable {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks)
+	return ks
+}()
 
 // kindsSQL is a quoted SQL list of kinds for claim (constants: no user input).
 func kindsSQL(kinds []string) string { return "'" + strings.Join(kinds, "', '") + "'" }
 
-// sendable reports whether a payload still carries what its letter prints as the way in: the code
-// of an added address (email_add has no link), the link of every other letter. Sweep blanks both
-// once a letter has expired.
+// sendable reports whether a payload still carries what its kind needs (letterTable).
 func sendable(kind string, p Payload) bool {
-	if kind == KindEmailAdd {
-		return p.Code != ""
+	k, ok := letterTable[kind]
+	if !ok {
+		return false
 	}
-	return p.Link != ""
+	switch k.needs {
+	case needLink:
+		return p.Link != ""
+	case needCode:
+		return p.Code != ""
+	default:
+		return true
+	}
+}
+
+// sweepSQL is Sweep's condition and its cut-offs: per expiry, the kinds whose way in lives that
+// long, older than now minus it. Built from letterTable (constants: no user input).
+func sweepSQL(now time.Time) (string, []any) {
+	byExpiry := map[time.Duration][]string{}
+	for _, k := range letterKinds {
+		if e := letterTable[k].expiry; e > 0 {
+			byExpiry[e] = append(byExpiry[e], k)
+		}
+	}
+	expiries := make([]time.Duration, 0, len(byExpiry))
+	for e := range byExpiry {
+		expiries = append(expiries, e)
+	}
+	sort.Slice(expiries, func(i, j int) bool { return expiries[i] < expiries[j] })
+	parts := make([]string, 0, len(expiries))
+	args := make([]any, 0, len(expiries))
+	for _, e := range expiries {
+		parts = append(parts, "(template IN ("+kindsSQL(byExpiry[e])+") AND created_at < ?)")
+		args = append(args, now.Add(-e))
+	}
+	return strings.Join(parts, " OR "), args
 }
 
 type buttonData struct{ Link, Label string }
