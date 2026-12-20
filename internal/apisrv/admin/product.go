@@ -429,10 +429,15 @@ func colorwayWriteError(ctx context.Context, op string, id int, err error) error
 // afterColorwayWrite refreshes the server-side hero cache and dictionary counts and triggers storefront
 // revalidation after a colourway create/update (matches the legacy UpsertColorway side effects).
 func (s *Server) afterColorwayWrite(ctx context.Context, id int) {
+	s.afterColorwaysWrite(ctx, []int{id})
+}
+
+// afterColorwaysWrite is afterColorwayWrite for several colourways at once (a colour rename).
+func (s *Server) afterColorwaysWrite(ctx context.Context, ids []int) {
 	if err := s.repo.Hero().RefreshHero(ctx); err != nil {
 		slog.Default().ErrorContext(ctx, "can't refresh hero", slog.String("err", err.Error()))
 	}
-	s.afterColorwayLifecycleChange(ctx, id)
+	s.afterColorwaysLifecycleChange(ctx, ids)
 }
 
 // ArchiveColorwayByID retires a colourway (archive-not-delete, R6): ACTIVE|HIDDEN -> ARCHIVED. Was
@@ -617,12 +622,18 @@ func colorwayTransitionError(ctx context.Context, op string, id int, err error) 
 // afterColorwayLifecycleChange refreshes dictionary counts and triggers storefront revalidation after
 // a colourway's visibility changes.
 func (s *Server) afterColorwayLifecycleChange(ctx context.Context, id int) {
+	s.afterColorwaysLifecycleChange(ctx, []int{id})
+}
+
+// afterColorwaysLifecycleChange is afterColorwayLifecycleChange for several colourways at once:
+// one dictionary refresh, one revalidation naming them all.
+func (s *Server) afterColorwaysLifecycleChange(ctx context.Context, ids []int) {
 	if di, err := s.repo.Cache().GetDictionaryInfo(ctx); err != nil {
 		slog.Default().ErrorContext(ctx, "can't refresh dictionary counts", slog.String("err", err.Error()))
 	} else {
 		cache.RefreshDictionary(ctx, di)
 	}
-	s.revalidateAsync(ctx, &dto.RevalidationData{Products: []int{id}, Hero: true})
+	s.revalidateAsync(ctx, &dto.RevalidationData{Products: ids, Hero: true})
 }
 
 // getPbColorway loads a colourway and projects the admin Colorway (the nested message of ColorwayFull)

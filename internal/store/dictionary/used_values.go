@@ -127,6 +127,10 @@ type countRow struct {
 	N int `db:"n"`
 }
 
+type productIDRow struct {
+	ID int `db:"product_id"`
+}
+
 // RenameUsedValue rewrites every stored spelling of key(from) to `to` across the group's columns in
 // one transaction. `to` is normalised (entity.ValidateUsedValueTarget); places already holding
 // exactly `to` are not rewritten and not counted. Frozen places are counted in Skipped.
@@ -180,16 +184,17 @@ func (s *Store) RenameUsedValue(ctx context.Context, group entity.UsedValueGroup
 }
 
 // The three colourway columns, each as (FROM … WHERE match) so the counting and the updating
-// statements cannot drift apart. `cond` is the live/mutable/frozen filter.
+// statements cannot drift apart. `cond` is the live/mutable/frozen filter. One row per place:
+// (style_id, product_id) of the colourway holding it.
 func colourwayPlaces(cond string) string {
 	return `
-		SELECT p.style_id FROM product p LEFT JOIN tech_card tc ON tc.id = p.style_id
+		SELECT p.style_id, p.id AS product_id FROM product p LEFT JOIN tech_card tc ON tc.id = p.style_id
 		WHERE ` + cond + ` AND CAST(p.color AS BINARY) IN (:vals) AND CAST(p.color AS BINARY) <> CAST(:to AS BINARY)
 		UNION ALL
-		SELECT p.style_id FROM product p LEFT JOIN tech_card tc ON tc.id = p.style_id
+		SELECT p.style_id, p.id FROM product p LEFT JOIN tech_card tc ON tc.id = p.style_id
 		WHERE ` + cond + ` AND CAST(p.dev_name AS BINARY) IN (:vals) AND CAST(p.dev_name AS BINARY) <> CAST(:to AS BINARY)
 		UNION ALL
-		SELECT p.style_id FROM product_colour pc JOIN product p ON p.id = pc.product_id
+		SELECT p.style_id, p.id FROM product_colour pc JOIN product p ON p.id = pc.product_id
 		LEFT JOIN tech_card tc ON tc.id = p.style_id
 		WHERE ` + cond + ` AND CAST(pc.label AS BINARY) IN (:vals) AND CAST(pc.label AS BINARY) <> CAST(:to AS BINARY)`
 }
@@ -215,6 +220,17 @@ func renameColourwayColour(ctx context.Context, db dependency.DB, params map[str
 	}
 	if want == 0 {
 		return res, nil
+	}
+	// The colourways about to be rewritten, read before the updates under the same match shape.
+	renamed, err := storeutil.QueryListNamed[productIDRow](ctx, db, `
+		SELECT DISTINCT x.product_id FROM (`+colourwayPlaces(colourwayMutable)+`) x
+		ORDER BY x.product_id`, params)
+	if err != nil {
+		return res, fmt.Errorf("list renamed colourways: %w", err)
+	}
+	ids := make([]int, 0, len(renamed))
+	for _, r := range renamed {
+		ids = append(ids, r.ID)
 	}
 
 	updates := []struct{ col, q string }{
@@ -245,6 +261,7 @@ func renameColourwayColour(ctx context.Context, db dependency.DB, params map[str
 		// The counts were read under the same transaction; a mismatch means the statements drifted.
 		return res, fmt.Errorf("rename colourway colour: counted %d places, rewrote %d", want, res.Changed)
 	}
+	res.ColorwayIDs = ids
 
 	styleIDs := make([]int, 0, len(perStyle))
 	for _, r := range perStyle {

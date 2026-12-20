@@ -100,7 +100,14 @@ func TestUsedValuesColourwayListAndRename(t *testing.T) {
 
 	res, err := D.RenameUsedValue(ctx, entity.UsedValueGroupColorwayColour, " ZORBLUE ", "  Midnight   Zor ", "uv-tester")
 	require.NoError(t, err)
-	require.Equal(t, entity.UsedValueRenameResult{Changed: 4, Skipped: 1}, res)
+	// The storefront redraws the rewritten colourways only: not the released style's, not the archived one.
+	wantIDs := []int{legacy, named}
+	if wantIDs[0] > wantIDs[1] {
+		wantIDs[0], wantIDs[1] = wantIDs[1], wantIDs[0]
+	}
+	require.Equal(t, entity.UsedValueRenameResult{Changed: 4, Skipped: 1, ColorwayIDs: wantIDs}, res)
+	require.NotContains(t, res.ColorwayIDs, frozen)
+	require.NotContains(t, res.ColorwayIDs, archived)
 
 	// The legacy colourway gets the word as its own name in the same statement, so the next colourway
 	// write's display-name refresh keeps it (TestUsedValuesRenameSticksOnLegacyColourway).
@@ -213,6 +220,7 @@ func TestUsedValuesMaterialListAndRename(t *testing.T) {
 	res, err := D.RenameUsedValue(ctx, entity.UsedValueGroupMaterialColour, "ZorGreen", "Zorgreen", "uv-tester")
 	require.NoError(t, err)
 	require.Equal(t, entity.UsedValueRenameResult{Changed: 1}, res, "only the one spelling that differs is rewritten")
+	require.Empty(t, res.ColorwayIDs, "a material rename redraws no colourway")
 	color, lock, by := read(b)
 	require.Equal(t, "Zorgreen", color)
 	require.Equal(t, sql.NullString{String: "uv-tester", Valid: true}, by)

@@ -292,6 +292,9 @@ type UsedValueRenameResult struct {
 	// Skipped is the number of places that hold a matching spelling but are frozen (a released
 	// style's colourway) and were left as they are.
 	Skipped int
+	// ColorwayIDs are the colourways (product ids) with at least one rewritten place, distinct and
+	// ascending — the storefront pages to redraw. Always empty for the material group.
+	ColorwayIDs []int
 }
 
 // ColorwayFace is a colourway's read-only face for messages that only carry its code: the display

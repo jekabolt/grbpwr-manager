@@ -76,6 +76,11 @@ func (s *Server) RenameUsedValue(ctx context.Context, req *pb_admin.RenameUsedVa
 		slog.ErrorContext(ctx, "can't rename used value", slog.String("group", string(group)), slog.String("err", err.Error()))
 		return nil, status.Errorf(codes.Internal, "can't rename used value")
 	}
+	// product.color is what the storefront prints: redraw the renamed colourways the way a colourway
+	// update does (hero + dictionary refresh, one revalidation). Materials are not on the storefront.
+	if group == entity.UsedValueGroupColorwayColour && len(res.ColorwayIDs) > 0 {
+		s.afterColorwaysWrite(ctx, res.ColorwayIDs)
+	}
 	return &pb_admin.RenameUsedValueResponse{Changed: int32(res.Changed), Skipped: int32(res.Skipped)}, nil
 }
 
