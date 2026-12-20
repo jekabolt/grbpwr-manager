@@ -4301,7 +4301,7 @@ func (c *Client) VoidShippingLabel(ctx context.Context, in *admin.VoidShippingLa
 	return out, nil
 }
 
-// ---- auth (45 rpc) ----
+// ---- auth (48 rpc) ----
 
 func (c *Client) AuthAcceptInvite(ctx context.Context, in *auth.AcceptInviteRequest) (*auth.AcceptInviteResponse, error) {
 	out := new(auth.AcceptInviteResponse)
@@ -4399,9 +4399,25 @@ func (c *Client) AuthDeleteMyAccount(ctx context.Context, in *auth.DeleteMyAccou
 	return out, nil
 }
 
+func (c *Client) AuthEnterWorkspace(ctx context.Context, in *auth.EnterWorkspaceRequest) (*auth.EnterWorkspaceResponse, error) {
+	out := new(auth.EnterWorkspaceResponse)
+	if err := c.call(ctx, "POST", "/api/auth/workspace/enter", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *Client) AuthExchangeHandoff(ctx context.Context, in *auth.ExchangeHandoffRequest) (*auth.ExchangeHandoffResponse, error) {
 	out := new(auth.ExchangeHandoffResponse)
 	if err := c.call(ctx, "POST", "/api/auth/exchange-handoff", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) AuthExchangeOperatorEntry(ctx context.Context, in *auth.ExchangeOperatorEntryRequest) (*auth.ExchangeOperatorEntryResponse, error) {
+	out := new(auth.ExchangeOperatorEntryResponse)
+	if err := c.call(ctx, "POST", "/api/auth/operator-entry/exchange", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -4530,6 +4546,14 @@ func (c *Client) AuthOperatorSetupMail(ctx context.Context, in *auth.OperatorSet
 func (c *Client) AuthOperatorVerify(ctx context.Context, in *auth.OperatorVerifyRequest) (*auth.OperatorVerifyResponse, error) {
 	out := new(auth.OperatorVerifyResponse)
 	if err := c.call(ctx, "POST", "/api/auth/operator/verify", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) AuthRefreshTeamSession(ctx context.Context, in *auth.RefreshTeamSessionRequest) (*auth.RefreshTeamSessionResponse, error) {
+	out := new(auth.RefreshTeamSessionResponse)
+	if err := c.call(ctx, "POST", "/api/auth/team-session/refresh", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil
