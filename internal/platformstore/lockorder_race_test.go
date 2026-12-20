@@ -130,6 +130,36 @@ func TestJoinAndOwnerActionsTakeOneLockOrder(t *testing.T) {
 		})
 	}
 
+	t.Run("approve", func(t *testing.T) {
+		// Approve reads the request, then the person's account, then the request row FOR UPDATE: a
+		// second press holds the account and asks for the request row.
+		st := openFresh(t)
+		owner, stranger, now, _, token := seedJoinLink(t, st)
+		press := func(at time.Time) error {
+			_, err := st.JoinTeam(ctx, platformstore.JoinDecisionParams{TeamID: 2, UserID: stranger, Token: token,
+				Pepper: joinPepper, Now: at})
+			return err
+		}
+		if err := press(now); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := st.PendingJoinRequests(ctx, 2, now)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("pending rows = %+v, %v", rows, err)
+		}
+		at := now.Add(time.Minute)
+		errJoin, errApprove := bothBehindAccount(t, st, stranger, false, func() error { return press(at) }, func() error {
+			_, err := st.ApproveJoinRequest(ctx, platformstore.JoinRequestDecisionParams{TeamID: 2, RequestID: rows[0].ID,
+				Actor: platformstore.Actor{UserID: owner}, Now: at, Role: "member", ApprovedLink: "https://acme.example/",
+				Stage:  func(context.Context, platformstore.JoinMember) error { return nil },
+				Enable: func(context.Context, platformstore.JoinMember) (bool, error) { return true, nil }})
+			return err
+		})
+		if errJoin != nil || errApprove != nil {
+			t.Fatalf("second press = %v, approve = %v: both must end", errJoin, errApprove)
+		}
+	})
+
 	t.Run("decline", func(t *testing.T) {
 		st := openFresh(t)
 		owner, stranger, now, _, token := seedJoinLink(t, st)

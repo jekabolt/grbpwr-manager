@@ -880,6 +880,21 @@ func (s *Store) ApproveJoinRequest(ctx context.Context, p JoinRequestDecisionPar
 		if err := checkActorTx(ctx, tx, p.TeamID, p.Actor); err != nil {
 			return err
 		}
+		// The person's account before the request row (team → account → membership and requests, the
+		// joins' order): a second press of the link holds the account and asks for this row. The
+		// request's person never changes, so the plain read only finds whose account to lock.
+		var requester int64
+		if err := tx.GetContext(ctx, &requester, `SELECT user_id FROM team_join_request WHERE id = ? AND team_id = ?`,
+			p.RequestID, p.TeamID); err != nil {
+			if isNoRows(err) {
+				return ErrJoinRequestNotFound
+			}
+			return fmt.Errorf("platformstore: join request: %w", err)
+		}
+		u, err := shareUserByID(ctx, tx, requester)
+		if err != nil {
+			return err
+		}
 		var row struct {
 			UserID int64  `db:"user_id"`
 			Gen    int64  `db:"gen"`
@@ -897,10 +912,6 @@ WHERE id = ? AND team_id = ? FOR UPDATE`, p.RequestID, p.TeamID); err != nil {
 		}
 		if row.Status == "pending" && currentGen != row.Gen {
 			return ErrJoinLinkInvalid
-		}
-		u, err := shareUserByID(ctx, tx, row.UserID)
-		if err != nil {
-			return err
 		}
 		if err := joinableUser(u, p.TeamID); err != nil {
 			return err
