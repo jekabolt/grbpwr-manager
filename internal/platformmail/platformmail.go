@@ -104,6 +104,7 @@ type Worker struct {
 	known    string // kindsSQL(letterKinds): the kinds claim takes
 	now      func() time.Time
 	interval time.Duration
+	lookup   lookupState // the delivery lookup's memory (lookup.go); the loop goroutine's own
 }
 
 // New builds a worker. sender may be nil when no Resend key is configured.
@@ -161,6 +162,9 @@ func (w *Worker) loop(ctx context.Context) {
 	for {
 		if _, err := w.Tick(ctx); err != nil && ctx.Err() == nil {
 			slog.Default().ErrorContext(ctx, "platformmail: tick", slog.String("err", err.Error()))
+		}
+		if _, err := w.lookupOne(ctx); err != nil && ctx.Err() == nil {
+			slog.Default().WarnContext(ctx, "platformmail: delivery lookup", slog.String("err", err.Error()))
 		}
 		if now := w.clock(); now.Sub(lastSweep) >= sweepEvery {
 			if n, err := w.Sweep(ctx); err != nil {

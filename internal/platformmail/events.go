@@ -265,15 +265,7 @@ func (h *EventHandler) Apply(ctx context.Context, typ, emailID string, to []stri
 	if reason == "" {
 		return nil
 	}
-	// A complaint outranks a bounce; the first time stays.
-	if _, err := h.db.ExecContext(ctx, `INSERT INTO platform_mail_suppression (email, reason, first_at, last_at, events)
-VALUES (?, ?, ?, ?, 1)
-ON DUPLICATE KEY UPDATE events = events + 1, last_at = GREATEST(last_at, VALUES(last_at)),
-  reason = IF(VALUES(reason) = 'complaint', 'complaint', reason)`, row.To, reason, at, at); err != nil {
-		return fmt.Errorf("suppress: %w", err)
-	}
-	slog.Default().InfoContext(ctx, "platformmail: address suppressed", slog.String("reason", reason), slog.Int64("letter", row.ID))
-	return nil
+	return suppress(ctx, h.db, row.To, reason, at, row.ID)
 }
 
 // recipientMatches: the event names the letter's own address (case-insensitively; letters go to
