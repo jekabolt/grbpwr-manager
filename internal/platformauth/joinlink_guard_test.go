@@ -38,9 +38,9 @@ func TestJoinSignUpRunsProofOfWork(t *testing.T) {
 // workspace sign-up from the same address is not refused because of the joins.
 func TestJoinSignUpHasItsOwnIPBudget(t *testing.T) {
 	j := newJoinTeam(t, "office-team")
-	link, err := j.st.EnsureJoinLink(context.Background(), platformstore.JoinLinkChange{
+	link, err := j.st.SetJoinLinkEnabled(context.Background(), platformstore.JoinLinkChange{
 		TeamID: j.teamID, Actor: platformstore.Actor{UserID: j.ownerID}, IP: "10.6.0.1", Now: time.Now(),
-	})
+	}, true)
 	if err != nil {
 		t.Fatal(err)
 	}

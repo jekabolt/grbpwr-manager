@@ -167,6 +167,8 @@ func peopleErr(ctx context.Context, op string, err error) error {
 		return status.Error(codes.ResourceExhausted, "team_letter_cap")
 	case errors.Is(err, platformstore.ErrRotateCap):
 		return status.Error(codes.ResourceExhausted, "rotate_cap")
+	case errors.Is(err, platformstore.ErrJoinLinkOff):
+		return status.Error(codes.FailedPrecondition, "join_link_off")
 	case errors.Is(err, platformstore.ErrJoinLinkInvalid):
 		return status.Error(codes.NotFound, "request_not_found")
 	case errors.Is(err, platformstore.ErrJoinRequestNotFound):
@@ -344,7 +346,8 @@ func (s *Server) teamHomeLink(slug string) string {
 	return "https://" + slug + "." + strings.ToLower(strings.TrimSpace(s.platform.cfg.BaseDomain)) + "/"
 }
 
-// GetTeamJoinLink creates the team's single link on first copy and re-derives the same value later.
+// GetTeamJoinLink answers whether the team's join link is on and, while it is on, the link (the same
+// value on every read until it is rotated or turned off and on again).
 func (s *Server) GetTeamJoinLink(ctx context.Context, _ *pb_admin.GetTeamJoinLinkRequest) (*pb_admin.GetTeamJoinLinkResponse, error) {
 	if !s.teamsOn() {
 		return nil, errTeamsOff()
@@ -353,13 +356,38 @@ func (s *Server) GetTeamJoinLink(ctx context.Context, _ *pb_admin.GetTeamJoinLin
 	if err != nil {
 		return nil, err
 	}
-	link, err := s.platform.store.EnsureJoinLink(ctx, platformstore.JoinLinkChange{
+	link, on, err := s.platform.store.JoinLinkState(ctx, platformstore.JoinLinkChange{
 		TeamID: p.w.Team.ID, Actor: p.actor(), IP: middleware.GetClientIP(ctx), Now: time.Now().UTC().Truncate(time.Millisecond),
 	})
 	if err != nil {
 		return nil, peopleErr(ctx, "get join link", err)
 	}
-	return &pb_admin.GetTeamJoinLinkResponse{Link: s.teamJoinLink(p.w.Team.Slug, link)}, nil
+	if !on {
+		return &pb_admin.GetTeamJoinLinkResponse{}, nil
+	}
+	return &pb_admin.GetTeamJoinLinkResponse{Enabled: true, Link: s.teamJoinLink(p.w.Team.Slug, link)}, nil
+}
+
+// SetTeamJoinLinkEnabled turns the team's join link on (a new link) or off. Team admins only.
+func (s *Server) SetTeamJoinLinkEnabled(ctx context.Context, req *pb_admin.SetTeamJoinLinkEnabledRequest) (*pb_admin.SetTeamJoinLinkEnabledResponse, error) {
+	if !s.teamsOn() {
+		return nil, errTeamsOff()
+	}
+	p, err := s.changer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	on := req.GetEnabled()
+	link, err := s.platform.store.SetJoinLinkEnabled(ctx, platformstore.JoinLinkChange{
+		TeamID: p.w.Team.ID, Actor: p.actor(), IP: middleware.GetClientIP(ctx), Now: time.Now().UTC().Truncate(time.Millisecond),
+	}, on)
+	if err != nil {
+		return nil, peopleErr(ctx, "set join link", err)
+	}
+	if !on {
+		return &pb_admin.SetTeamJoinLinkEnabledResponse{}, nil
+	}
+	return &pb_admin.SetTeamJoinLinkEnabledResponse{Enabled: true, Link: s.teamJoinLink(p.w.Team.Slug, link)}, nil
 }
 
 // RotateTeamJoinLink invalidates the old link and closes pending requests from older generations.

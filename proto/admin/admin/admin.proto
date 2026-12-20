@@ -4883,12 +4883,24 @@ service AdminService {
     };
   }
 
-  // GetTeamJoinLink returns the calling team's stable join link.
+  // GetTeamJoinLink returns whether the calling team's join link is on and, while it is on, the link.
   rpc GetTeamJoinLink(GetTeamJoinLinkRequest) returns (GetTeamJoinLinkResponse) {
     option (google.api.http) = {get: "/api/admin/team/join-link"};
   }
 
+  // SetTeamJoinLinkEnabled turns the team's join link on or off (team admin only; off by default).
+  // Turning it on issues a new link; a link handed out before never works again. While it is off the
+  // join page and joining answer like an unknown link and no new requests come in; requests already
+  // pending stay listed and decidable.
+  rpc SetTeamJoinLinkEnabled(SetTeamJoinLinkEnabledRequest) returns (SetTeamJoinLinkEnabledResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/team/join-link/enabled"
+      body: "*"
+    };
+  }
+
   // RotateTeamJoinLink invalidates the old link and pending requests made through older generations.
+  // An off link is not rotated (FailedPrecondition join_link_off).
   rpc RotateTeamJoinLink(RotateTeamJoinLinkRequest) returns (RotateTeamJoinLinkResponse) {
     option (google.api.http) = {
       post: "/api/admin/team/join-link/rotate"
@@ -16852,7 +16864,19 @@ message ResendTeamInviteResponse {}
 message GetTeamJoinLinkRequest {}
 
 message GetTeamJoinLinkResponse {
+  // link is empty while the link is off.
   string link = 1;
+  bool enabled = 2;
+}
+
+message SetTeamJoinLinkEnabledRequest {
+  bool enabled = 1;
+}
+
+message SetTeamJoinLinkEnabledResponse {
+  bool enabled = 1;
+  // link is the new link after turning on, empty after turning off.
+  string link = 2;
 }
 
 message RotateTeamJoinLinkRequest {}
