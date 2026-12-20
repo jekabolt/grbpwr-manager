@@ -311,10 +311,15 @@ func (s *Server) DeclineTeam(ctx context.Context, req *pb_admin.DeclineTeamReque
 
 // EnterTeam is operator entry (teams §23): a single-use 10-minute hand-off code the team host's
 // /auth page exchanges for a team token with the op claim. No membership, nothing the team sees.
+// The code is bound to the operator's browser (req.challenge, required): the exchange needs its
+// verifier.
 func (s *Server) EnterTeam(ctx context.Context, req *pb_admin.EnterTeamRequest) (*pb_admin.EnterTeamResponse, error) {
 	c, err := caller(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if !platformstore.ValidChallenge(req.GetChallenge()) {
+		return nil, status.Error(codes.InvalidArgument, "bad_challenge")
 	}
 	t, err := s.team(ctx, req.GetTeamSlug())
 	if err != nil {
@@ -333,7 +338,7 @@ func (s *Server) EnterTeam(ctx context.Context, req *pb_admin.EnterTeamRequest) 
 	// Issued only while the operator's console session is live (a password change revokes it and
 	// expires unused hand-offs in one transaction).
 	err = s.st.IssueHandoff(ctx, c.UserID, c.SessionID, platformstore.NewToken{
-		TeamID: t.ID, TokenHash: hash, ExpiresAt: now.Add(platformauth.HandoffLongTTL),
+		TeamID: t.ID, TokenHash: hash, CodeHash: req.GetChallenge(), ExpiresAt: now.Add(platformauth.HandoffLongTTL),
 	}, now)
 	if errors.Is(err, platformstore.ErrTokenInvalid) {
 		return nil, status.Error(codes.Unauthenticated, "unauthorized")

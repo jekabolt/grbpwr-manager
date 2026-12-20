@@ -44,7 +44,7 @@ func TestIssueHandoffDeletedTeam(t *testing.T) {
 		t.Fatal(err)
 	}
 	issue := func(slug string) (*auth.IssueHandoffResponse, error) {
-		return f.svc.IssueHandoff(sctx, si.GetToken(), &auth.IssueHandoffRequest{TeamSlug: slug})
+		return f.svc.IssueHandoff(sctx, si.GetToken(), &auth.IssueHandoffRequest{TeamSlug: slug, Challenge: hsChallenge})
 	}
 	tokens := func() (all, live int) {
 		t.Helper()

@@ -87,7 +87,7 @@ func TestConfirmWaitsForPendingSweep(t *testing.T) {
 
 			confirmed := make(chan error, 1)
 			go func() {
-				handoff := platformstore.NewToken{Purpose: "handoff", TokenHash: "h-" + name, ExpiresAt: now.Add(time.Minute)}
+				handoff := platformstore.NewToken{Purpose: "handoff", CodeHash: hsChallenge, TokenHash: "h-" + name, ExpiresAt: now.Add(time.Minute)}
 				var err error
 				if path == "link" {
 					_, err = st.VerifyByLink(ctx, "t-"+name, now, handoff, "", platformstore.Review{})
@@ -206,7 +206,7 @@ func TestConfirmRacesProviderInviteAcceptance(t *testing.T) {
 	confirmed := make(chan error, 1)
 	go func() {
 		_, err := st.VerifyByLink(ctx, "t-confirmprovider", now,
-			platformstore.NewToken{Purpose: "handoff", TokenHash: hex64('h'), ExpiresAt: now.Add(time.Hour)},
+			platformstore.NewToken{Purpose: "handoff", CodeHash: hsChallenge, TokenHash: hex64('h'), ExpiresAt: now.Add(time.Hour)},
 			"", platformstore.Review{})
 		confirmed <- err
 	}()
@@ -223,7 +223,7 @@ func TestConfirmRacesProviderInviteAcceptance(t *testing.T) {
 			Provider:      ptrProvider(google("confirm-provider", email, true, true)),
 			ProviderEmail: email,
 			UnusableHash:  func() (string, error) { return "!unusable", nil },
-			Handoff:       platformstore.NewToken{TokenHash: hex64('s'), ExpiresAt: now.Add(time.Hour)},
+			Handoff:       platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('s'), ExpiresAt: now.Add(time.Hour)},
 		})
 		accepted <- err
 	}()
@@ -281,7 +281,7 @@ VALUES ('movingcode-alt', 'Moving alt', 'pending', ?, ?, ?)`, now.Add(time.Hour)
 		Email: "movingcode@x.io", Now: now, AttemptKey: fmt.Sprintf("%x", sha256.Sum256([]byte("movingcode"))),
 		Policy: platformstore.AuthAttemptPolicy{Window: time.Hour, MaxFailures: 10, BlockFor: time.Hour},
 		Match:  func(_ int64, stored string) bool { return stored == "c-movingcode" },
-	}, platformstore.NewToken{Purpose: "handoff", TokenHash: "moving-handoff", ExpiresAt: now.Add(time.Hour)},
+	}, platformstore.NewToken{Purpose: "handoff", CodeHash: hsChallenge, TokenHash: "moving-handoff", ExpiresAt: now.Add(time.Hour)},
 		"", platformstore.Review{})
 	if !errors.Is(err, platformstore.ErrTryAgain) {
 		t.Fatalf("moving code confirmation = %v, want ErrTryAgain", err)

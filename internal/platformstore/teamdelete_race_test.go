@@ -27,20 +27,20 @@ func deletePaths(st *platformstore.Store, now time.Time) map[string]func(ctx con
 		},
 		"issue hand-off": func(ctx context.Context, tag string) error {
 			return st.IssueHandoff(ctx, 102, "sbob1000000000000000000000000000",
-				platformstore.NewToken{TeamID: 2, TokenHash: h(tag, "e"), ExpiresAt: now.Add(time.Hour)}, now)
+				platformstore.NewToken{CodeHash: hsChallenge, TeamID: 2, TokenHash: h(tag, "e"), ExpiresAt: now.Add(time.Hour)}, now)
 		},
 		"exchange hand-off": func(ctx context.Context, tag string) error {
-			_, err := st.ExchangeHandoff(ctx, h(tag, "f"), 2, sid(tag, "sbobx"), now)
+			_, err := st.ExchangeHandoff(ctx, h(tag, "f"), hsVerifier, 2, sid(tag, "sbobx"), platformstore.SessionLiveness{}, now)
 			return err
 		},
 		"operator enter": func(ctx context.Context, tag string) error {
-			_, err := st.ExchangeOperatorHandoff(ctx, h(tag, "g"), 2, sid(tag, "sopx"), now)
+			_, err := st.ExchangeOperatorHandoff(ctx, h(tag, "g"), hsVerifier, 2, sid(tag, "sopx"), platformstore.SessionLiveness{}, now)
 			return err
 		},
 		"accept invite": func(ctx context.Context, tag string) error {
 			_, err := st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: h(tag, "i"), Now: now,
 				NewPasswordHash: "h", HandleBase: "joiner", TermsVersion: "2026-11",
-				Handoff: platformstore.NewToken{TokenHash: h(tag, "j"), ExpiresAt: now.Add(time.Minute)}})
+				Handoff: platformstore.NewToken{CodeHash: hsChallenge, TokenHash: h(tag, "j"), ExpiresAt: now.Add(time.Minute)}})
 			return err
 		},
 	}
@@ -55,8 +55,10 @@ func plantLive(t *testing.T, st *platformstore.Store, tag string) {
 		sql  string
 		args []any
 	}{
-		{`INSERT INTO email_token (user_id, team_id, purpose, token_hash, expires_at) VALUES (102, 2, 'handoff', ?, '2099-01-01'), (103, 2, 'handoff', ?, '2099-01-01')`,
-			[]any{h("f"), h("g")}},
+		// the operator's code hangs on the console session it was issued from (the exchange needs it live)
+		{`INSERT IGNORE INTO user_session (sid, user_id, team_id, aud) VALUES ('sopconsole0000000000000000000000', 103, NULL, 'console')`, nil},
+		{`INSERT INTO email_token (user_id, team_id, purpose, token_hash, code_hash, expires_at, parent_sid) VALUES (102, 2, 'handoff', ?, ?, '2099-01-01', NULL), (103, 2, 'handoff', ?, ?, '2099-01-01', 'sopconsole0000000000000000000000')`,
+			[]any{h("f"), hsChallenge, h("g"), hsChallenge}},
 		{`INSERT INTO team_invite (team_id, email, role, permissions, token_hash, invited_by, expires_at) VALUES (2, ?, 'member', '[]', ?, 101, '2099-01-01')`,
 			[]any{"joiner" + tag + "@x.io", h("i")}},
 	} {

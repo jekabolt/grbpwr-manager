@@ -24,7 +24,7 @@ func newJoinTeam(t *testing.T, slug string) *joinTeam {
 		t.Fatal(err)
 	}
 	_, _, link := f.lastLetter(owner)
-	if _, err := f.svc.VerifyEmail(ctx, &auth.VerifyEmailRequest{Token: link}); err != nil {
+	if _, err := f.svc.VerifyEmail(ctx, &auth.VerifyEmailRequest{Token: link, Challenge: hsChallenge}); err != nil {
 		t.Fatal(err)
 	}
 	j := &joinTeam{flow: f}
@@ -99,7 +99,7 @@ func TestInviteCrashAfterActivationHealsOnSignIn(t *testing.T) {
 	const eve = "delivered+b3heal-eve@resend.dev"
 	tok, _ := j.invite(eve, writeProducts)
 	j.teams.onEnable = func(string) error { return errors.New("team database down") }
-	ai, err := j.svc.AcceptInvite(ctxFrom("10.6.0.2", ""), &auth.AcceptInviteRequest{Token: tok, Password: "eve-password-1", Handle: "eve", TermsAccepted: true})
+	ai, err := j.svc.AcceptInvite(ctxFrom("10.6.0.2", ""), &auth.AcceptInviteRequest{Token: tok, Password: "eve-password-1", Handle: "eve", TermsAccepted: true, Challenge: hsChallenge})
 	if err != nil || ai.GetHandoffCode() == "" {
 		t.Fatalf("accept with a failing enable = %v, %v", ai, err)
 	}
@@ -122,7 +122,7 @@ func TestInviteCrashAfterActivationHealsOnSignIn(t *testing.T) {
 	const fay = "delivered+b3heal-fay@resend.dev"
 	ftok, fid := j.invite(fay, writeProducts)
 	j.teams.onEnsure = func(string) error { return errors.New("team database down") }
-	_, err = j.svc.AcceptInvite(ctxFrom("10.6.0.5", ""), &auth.AcceptInviteRequest{Token: ftok, Password: "fay-password-1", Handle: "fay", TermsAccepted: true})
+	_, err = j.svc.AcceptInvite(ctxFrom("10.6.0.5", ""), &auth.AcceptInviteRequest{Token: ftok, Password: "fay-password-1", Handle: "fay", TermsAccepted: true, Challenge: hsChallenge})
 	wantCode(t, err, codes.Internal, "join stopped before activation")
 	j.teams.onEnsure = nil
 	rowOn := func() bool { _, staged := j.teams.ensured["fay"]; return staged && !j.teams.disabled["fay"] }
@@ -154,16 +154,16 @@ func TestInviteForActiveMemberRefused(t *testing.T) {
 	j := newJoinTeam(t, "active-team")
 	const gus = "delivered+b3active-gus@resend.dev"
 	tok, _ := j.invite(gus, `[{"section":"products","access":"read"}]`)
-	if _, err := j.svc.AcceptInvite(ctxFrom("10.7.0.1", ""), &auth.AcceptInviteRequest{Token: tok, Password: "gus-password-1", Handle: "gus", TermsAccepted: true}); err != nil {
+	if _, err := j.svc.AcceptInvite(ctxFrom("10.7.0.1", ""), &auth.AcceptInviteRequest{Token: tok, Password: "gus-password-1", Handle: "gus", TermsAccepted: true, Challenge: hsChallenge}); err != nil {
 		t.Fatal(err)
 	}
 	before := j.teams.ensured["gus"]
 	stages := 0
 	j.teams.onEnsure = func(string) error { stages++; return nil }
 	wtok, wid := j.invite(gus, `[{"section":"accounts","access":"write"}]`)
-	_, err := j.svc.AcceptInvite(ctxFrom("10.7.0.2", ""), &auth.AcceptInviteRequest{Token: wtok, Password: "not-gus-password"})
+	_, err := j.svc.AcceptInvite(ctxFrom("10.7.0.2", ""), &auth.AcceptInviteRequest{Token: wtok, Password: "not-gus-password", Challenge: hsChallenge})
 	wantCode(t, err, codes.Unauthenticated, "wrong password on an active member's invite")
-	_, err = j.svc.AcceptInvite(ctxFrom("10.7.0.3", ""), &auth.AcceptInviteRequest{Token: wtok, Password: "gus-password-1"})
+	_, err = j.svc.AcceptInvite(ctxFrom("10.7.0.3", ""), &auth.AcceptInviteRequest{Token: wtok, Password: "gus-password-1", Challenge: hsChallenge})
 	if status.Code(err) != codes.FailedPrecondition || status.Convert(err).Message() != "already_member" {
 		t.Fatalf("invite for an active member = %v", err)
 	}
@@ -196,7 +196,7 @@ func TestInviteRemovalBeforeEnableKeepsRowOff(t *testing.T) {
 	const hal = "delivered+b3remove-hal@resend.dev"
 	tok, _ := j.invite(hal, writeProducts)
 	j.teams.onEnable = removeDuringEnable(hal, "hal")
-	if _, err := j.svc.AcceptInvite(ctxFrom("10.8.0.1", ""), &auth.AcceptInviteRequest{Token: tok, Password: "hal-password-1", Handle: "hal", TermsAccepted: true}); err != nil {
+	if _, err := j.svc.AcceptInvite(ctxFrom("10.8.0.1", ""), &auth.AcceptInviteRequest{Token: tok, Password: "hal-password-1", Handle: "hal", TermsAccepted: true, Challenge: hsChallenge}); err != nil {
 		t.Fatalf("accept: %v", err)
 	}
 	j.teams.onEnable = nil
@@ -211,7 +211,7 @@ func TestInviteRemovalBeforeEnableKeepsRowOff(t *testing.T) {
 	const ivy = "delivered+b3remove-ivy@resend.dev"
 	itok, _ := j.invite(ivy, writeProducts)
 	j.teams.onEnable = func(string) error { return errors.New("team database down") }
-	if _, err := j.svc.AcceptInvite(ctxFrom("10.8.0.3", ""), &auth.AcceptInviteRequest{Token: itok, Password: "ivy-password-1", Handle: "ivy", TermsAccepted: true}); err != nil {
+	if _, err := j.svc.AcceptInvite(ctxFrom("10.8.0.3", ""), &auth.AcceptInviteRequest{Token: itok, Password: "ivy-password-1", Handle: "ivy", TermsAccepted: true, Challenge: hsChallenge}); err != nil {
 		t.Fatalf("accept: %v", err)
 	}
 	j.teams.onEnable = removeDuringEnable(ivy, "ivy")
@@ -234,7 +234,7 @@ func TestInviteAdminDisableAfterJoinSticks(t *testing.T) {
 	const jon = "delivered+b3disable-jon@resend.dev"
 	tok, _ := j.invite(jon, writeProducts)
 	j.teams.loseEnableResult = true
-	if _, err := j.svc.AcceptInvite(ctxFrom("10.9.0.1", ""), &auth.AcceptInviteRequest{Token: tok, Password: "jon-password-1", Handle: "jon", TermsAccepted: true}); err != nil {
+	if _, err := j.svc.AcceptInvite(ctxFrom("10.9.0.1", ""), &auth.AcceptInviteRequest{Token: tok, Password: "jon-password-1", Handle: "jon", TermsAccepted: true, Challenge: hsChallenge}); err != nil {
 		t.Fatal(err)
 	}
 	j.teams.loseEnableResult = false

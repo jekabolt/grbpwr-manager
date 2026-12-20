@@ -15,7 +15,9 @@ import (
 
 // TeamSession reads the live tuple behind a team token in one query: the session sid belongs to
 // user uid in team tid with aud team and is not revoked, the platform user is active, and the
-// membership (tid, uid) is active. ok=false when any part is missing; role is the membership role.
+// membership (tid, uid) is active. A session opened through the bridge (its parent, the head of
+// the device chain, is a team session) also needs that head unrevoked (bridgeHeadLive). ok=false
+// when any part is missing; role is the membership role.
 func (s *Store) TeamSession(ctx context.Context, sid string, uid, tid int64) (string, bool, error) {
 	if sid == "" || uid <= 0 || tid <= 0 {
 		return "", false, nil
@@ -26,8 +28,9 @@ SELECT m.role
 FROM user_session s
 JOIN platform_user u ON u.id = s.user_id
 JOIN team_member m ON m.team_id = s.team_id AND m.user_id = s.user_id
+`+bridgeHeadJoin+`
 WHERE s.sid = ? AND s.user_id = ? AND s.team_id = ? AND s.aud = 'team' AND s.revoked_at IS NULL
-  AND u.status = 'active' AND m.status = 'active'`, sid, uid, tid)
+  AND u.status = 'active' AND m.status = 'active' AND `+bridgeHeadLive, sid, uid, tid)
 	if err != nil {
 		return "", false, fmt.Errorf("platformstore: team session: %w", err)
 	}
@@ -36,6 +39,16 @@ WHERE s.sid = ? AND s.user_id = ? AND s.team_id = ? AND s.aud = 'team' AND s.rev
 	}
 	return roles[0], true, nil
 }
+
+// bridgeHeadJoin and bridgeHeadLive refuse a team session s whose parent h is gone or is a revoked
+// team session: only the bridge opens a team session under a team session (the chain's head; a
+// hand-off from a root keeps the root as parent, and the root's sign-out revokes it itself). No row
+// is removed while rows hang on it (the session cap evicts whole branches, capSessionsTx; a team or
+// an account is deleted with all its sessions), so a missing parent means the chain is gone.
+const (
+	bridgeHeadJoin = `LEFT JOIN user_session h ON h.sid = s.parent_sid AND h.user_id = s.user_id`
+	bridgeHeadLive = `(s.parent_sid IS NULL OR (h.sid IS NOT NULL AND (h.aud <> 'team' OR h.revoked_at IS NULL)))`
+)
 
 // RevokeTeamSessions revokes every live team session of user uid in team tid and returns their
 // sids, so the caller can drop them from the edge cache (tenantbind.Binder.InvalidateSession).

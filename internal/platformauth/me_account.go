@@ -26,6 +26,7 @@ func errBadConfirm() error     { return status.Error(codes.InvalidArgument, "bad
 func errSoleOwner() error      { return status.Error(codes.FailedPrecondition, "sole_owner") }
 func errOperatorDelete() error { return status.Error(codes.FailedPrecondition, "operator") }
 func errAccountDeleted() error { return status.Error(codes.FailedPrecondition, "account_deleted") }
+func errEmailRequired() error  { return status.Error(codes.FailedPrecondition, "email_required") }
 
 // FinishTeamEntry ends the first-entry screen of the calling team (P0 §4): finished and skipped are
 // the same, and it sticks. A team token only (a root token has no team to enter); idempotent.
@@ -52,6 +53,7 @@ func (s *Service) FinishTeamEntry(ctx context.Context, token string, _ *auth.Fin
 // memberships freeze with their roles, the teams where the person is the only member close with
 // it, and the account_deleted letter names the last day of RestoreAccount's 30 days. Refused:
 // bad_confirm (the typed @username), sole_owner (the only owner of a team with members), operator,
+// email_required (no email: a restore letter could never reach it),
 // try_again (a closing team is still provisioning, or a lock race).
 func (s *Service) DeleteMyAccount(ctx context.Context, token string, req *auth.DeleteMyAccountRequest) (*auth.DeleteMyAccountResponse, error) {
 	c, err := s.me(ctx, token)
@@ -77,6 +79,8 @@ func (s *Service) DeleteMyAccount(ctx context.Context, token string, req *auth.D
 		return nil, errSoleOwner()
 	case errors.Is(err, platformstore.ErrOperatorAccount):
 		return nil, errOperatorDelete()
+	case errors.Is(err, platformstore.ErrDeleteNoEmail):
+		return nil, errEmailRequired()
 	case errors.Is(err, platformstore.ErrTryAgain):
 		return nil, errTryAgain()
 	case errors.Is(err, platformstore.ErrUserNotFound):

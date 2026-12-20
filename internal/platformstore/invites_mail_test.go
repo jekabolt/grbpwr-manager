@@ -180,7 +180,7 @@ func TestInviteAcceptClaimsPendingSignUp(t *testing.T) {
 	s1Invite(t, st, 2, "half@x.io", 'i', now)
 	res, err := st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: hex64('i'), Now: now.Add(time.Minute),
 		NewPasswordHash: "typed-at-accept",
-		Handoff:         platformstore.NewToken{TokenHash: hex64('j'), ExpiresAt: now.Add(time.Hour)}})
+		Handoff:         platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('j'), ExpiresAt: now.Add(time.Hour)}})
 	if err != nil || res.UserID != su.UserID || res.TeamSlug != "acme" {
 		t.Fatalf("accept by the pending address = %+v, %v", res, err)
 	}
@@ -202,7 +202,7 @@ AND email_verified_at IS NOT NULL`, su.UserID); n != 1 {
 		t.Fatal("not an active member of the inviting team")
 	}
 	if _, err := st.VerifyByLink(ctx, "t-half", now.Add(2*time.Minute),
-		platformstore.NewToken{Purpose: "handoff", TokenHash: hex64('h'), ExpiresAt: now.Add(time.Hour)}, "", platformstore.Review{}); err == nil {
+		platformstore.NewToken{Purpose: "handoff", CodeHash: hsChallenge, TokenHash: hex64('h'), ExpiresAt: now.Add(time.Hour)}, "", platformstore.Review{}); err == nil {
 		t.Fatal("the sign-up's confirm letter still works after the claim")
 	}
 }
@@ -249,7 +249,7 @@ func TestInviteAcceptFailureAfterReserveKeepsSignUp(t *testing.T) {
 		return st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: hex64(h), Now: at,
 			PasswordMatches: func(hash string) bool { return hash == "typed-at-accept" },
 			NewPasswordHash: "typed-at-accept",
-			Handoff:         platformstore.NewToken{TokenHash: hex64('j'), ExpiresAt: at.Add(time.Hour)},
+			Handoff:         platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('j'), ExpiresAt: at.Add(time.Hour)},
 			Stage:           stage})
 	}
 
@@ -309,7 +309,7 @@ func TestInviteAcceptRevokedAfterReserveKeepsSignUp(t *testing.T) {
 	})()
 	_, err := st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: hex64('i'), Now: now.Add(time.Minute),
 		PasswordMatches: func(string) bool { return false }, NewPasswordHash: "typed-at-accept",
-		Handoff: platformstore.NewToken{TokenHash: hex64('j'), ExpiresAt: now.Add(time.Hour)},
+		Handoff: platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('j'), ExpiresAt: now.Add(time.Hour)},
 		Stage:   s1NoStage})
 	if !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("accept of an invite revoked between the steps = %v, want ErrTokenInvalid", err)
@@ -340,7 +340,7 @@ func s1ProviderAccept(st *platformstore.Store, h byte, at time.Time,
 		Provider:      ptrProvider(google("half-sub", "half@x.io", true, true)),
 		ProviderEmail: "half@x.io",
 		UnusableHash:  func() (string, error) { return "!unusable", nil },
-		Handoff:       platformstore.NewToken{TokenHash: hex64('j'), ExpiresAt: at.Add(time.Hour)},
+		Handoff:       platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('j'), ExpiresAt: at.Add(time.Hour)},
 		Stage:         stage})
 }
 
@@ -478,7 +478,7 @@ func TestProviderInviteConfirmedBetweenStepsJoins(t *testing.T) {
 	s1Invite(t, st, 2, "half@x.io", 'i', now)
 	defer s1Between(t, st, func() error {
 		_, err := st.VerifyByLink(ctx, "t-half", now.Add(time.Minute),
-			platformstore.NewToken{Purpose: "handoff", TokenHash: hex64('h'), ExpiresAt: now.Add(time.Hour)}, "", platformstore.Review{})
+			platformstore.NewToken{Purpose: "handoff", CodeHash: hsChallenge, TokenHash: hex64('h'), ExpiresAt: now.Add(time.Hour)}, "", platformstore.Review{})
 		return err
 	})()
 	res, err := s1ProviderAccept(st, 'i', now.Add(time.Minute), s1NoStage)

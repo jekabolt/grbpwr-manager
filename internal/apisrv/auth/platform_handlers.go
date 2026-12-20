@@ -216,6 +216,14 @@ func (s *Server) ExchangeSignInCode(ctx context.Context, req *auth.ExchangeSignI
 	return svc.ExchangeSignInCode(ctx, req)
 }
 
+func (s *Server) IssueRootSignInCode(ctx context.Context, req *auth.IssueRootSignInCodeRequest) (*auth.IssueRootSignInCodeResponse, error) {
+	svc, err := s.identity()
+	if err != nil {
+		return nil, err
+	}
+	return svc.IssueRootSignInCode(ctx, bearer(ctx), req)
+}
+
 func (s *Server) SetTeamLogo(ctx context.Context, req *auth.SetTeamLogoRequest) (*auth.SetTeamLogoResponse, error) {
 	svc, err := s.identity()
 	if err != nil {
@@ -256,6 +264,22 @@ func (s *Server) ChangeMyPassword(ctx context.Context, req *auth.ChangeMyPasswor
 		return nil, err
 	}
 	return svc.ChangeMyPassword(ctx, bearer(ctx), req)
+}
+
+func (s *Server) AddMyEmail(ctx context.Context, req *auth.AddMyEmailRequest) (*auth.AddMyEmailResponse, error) {
+	svc, err := s.identity()
+	if err != nil {
+		return nil, err
+	}
+	return svc.AddMyEmail(ctx, bearer(ctx), req)
+}
+
+func (s *Server) ConfirmMyEmail(ctx context.Context, req *auth.ConfirmMyEmailRequest) (*auth.ConfirmMyEmailResponse, error) {
+	svc, err := s.identity()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ConfirmMyEmail(ctx, bearer(ctx), req)
 }
 
 func (s *Server) ListMySessions(ctx context.Context, req *auth.ListMySessionsRequest) (*auth.ListMySessionsResponse, error) {

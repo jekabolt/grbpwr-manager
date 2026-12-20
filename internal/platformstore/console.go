@@ -408,15 +408,20 @@ func (s *Store) DeclineTeam(ctx context.Context, teamID int64) error {
 type OperatorHandoff struct {
 	User User
 	Team tenant.Team
+	// Console is the console session the code was issued from: the operator's token never
+	// outlives it.
+	Console BridgeHead
 }
 
 // ExchangeOperatorHandoff consumes an operator-entry hand-off for teamID and opens a team session
 // sid with no membership, on the device of the console session that issued the code (its
-// parent_sid: logging the console out ends it): the code's user must still be an active operator
+// parent_sid: logging the console out ends it, and the exchange refuses a code whose console
+// session is gone or signed out): the code's user must still be an active operator
 // and the team active or suspended. The team row (FOR SHARE) and the account are locked before the code (lock order at
 // DeleteTeam): a delete either commits first (refused) or waits and revokes the session.
 // Everything wrong is ErrTokenInvalid (a provisioning team: ErrTeamNotReady, the code stays alive).
-func (s *Store) ExchangeOperatorHandoff(ctx context.Context, tokenHash string, teamID int64, sid string, now time.Time) (OperatorHandoff, error) {
+// The code is spent only with the verifier of its challenge (a wrong one leaves it alive).
+func (s *Store) ExchangeOperatorHandoff(ctx context.Context, tokenHash, verifier string, teamID int64, sid string, l SessionLiveness, now time.Time) (OperatorHandoff, error) {
 	uid, err := s.handoffUser(ctx, tokenHash)
 	if err != nil {
 		return OperatorHandoff{}, err
@@ -430,7 +435,7 @@ func (s *Store) ExchangeOperatorHandoff(ctx context.Context, tokenHash string, t
 			}
 			return fmt.Errorf("platformstore: operator hand-off team: %w", err)
 		}
-		u, err := shareUserByID(ctx, tx, uid)
+		u, err := lockUserByID(ctx, tx, uid) // FOR UPDATE: the session is opened below (lockSessionOwnerTx)
 		if errors.Is(err, ErrUserNotFound) {
 			return ErrTokenInvalid
 		}
@@ -448,6 +453,9 @@ WHERE token_hash = ? AND purpose = 'handoff' FOR UPDATE`, tokenHash); err != nil
 		if t.UsedAt.Valid || !t.ExpiresAt.After(now) || !t.TeamID.Valid || t.TeamID.Int64 != teamID || t.UserID != u.ID {
 			return ErrTokenInvalid
 		}
+		if !VerifierMatches(t.CodeHash.String, verifier) {
+			return ErrTokenInvalid // bound to another browser, or to none
+		}
 		if tr.Status == string(tenant.StatusProvisioning) {
 			return ErrTeamNotReady
 		}
@@ -457,13 +465,24 @@ WHERE token_hash = ? AND purpose = 'handoff' FOR UPDATE`, tokenHash); err != nil
 		if u.Status != UserActive || !u.IsOperator || u.PasswordSetTeam.Valid {
 			return ErrTokenInvalid
 		}
+		// The console session the code was issued from must still be live: a code outlives neither
+		// its sign-out, nor its eviction (the account lock above orders this against capSessionsTx),
+		// nor its lifetime (l.ConsoleNotBefore).
+		var heads []BridgeHead
+		if err := tx.SelectContext(ctx, &heads, `SELECT aud, created_at FROM user_session
+WHERE sid = ? AND user_id = ? AND aud = ? AND revoked_at IS NULL FOR SHARE`, t.ParentSID.String, u.ID, SessionConsole); err != nil {
+			return fmt.Errorf("platformstore: operator hand-off console: %w", err)
+		}
+		if !t.ParentSID.Valid || len(heads) == 0 || !l.headLive(SessionConsole, heads[0].CreatedAt) {
+			return ErrTokenInvalid
+		}
 		if err := consumeTx(ctx, tx, t.ID, now); err != nil {
 			return err
 		}
 		if err := createSessionTx(ctx, tx, sid, u.ID, teamID, SessionTeam, t.ParentSID.String, u.CredGen, now); err != nil {
 			return err
 		}
-		res = OperatorHandoff{User: u, Team: tr.team()}
+		res = OperatorHandoff{User: u, Team: tr.team(), Console: heads[0]}
 		return nil
 	})
 	return res, err

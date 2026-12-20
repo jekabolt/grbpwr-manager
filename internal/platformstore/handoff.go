@@ -2,8 +2,10 @@ package platformstore
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -17,7 +19,8 @@ const (
 	SessionConsole = "console"
 	SessionRoot    = "root"
 	// MaxSessionsPerUser bounds both live and revoked session rows. Opening another session keeps
-	// that new row and the newest older rows, so successful-sign-in traffic cannot grow the table.
+	// that new row and evicts the oldest others, each with every row opened under it (capSessionsTx),
+	// so successful-sign-in traffic cannot grow the table.
 	MaxSessionsPerUser = 100
 )
 
@@ -42,14 +45,14 @@ func (s *Store) CreateSession(ctx context.Context, sid string, userID, teamID in
 	})
 }
 
-func createSession(ctx context.Context, e sqlx.ExecerContext, sid string, userID, teamID int64, aud string, credGen int64, now time.Time) error {
+func createSession(ctx context.Context, e sqlx.ExtContext, sid string, userID, teamID int64, aud string, credGen int64, now time.Time) error {
 	return createSessionTx(ctx, e, sid, userID, teamID, aud, "", credGen, now)
 }
 
 // createSessionTx is createSession with the root session the new one was opened from (parentSID,
 // "" = none): a root sign-out revokes every session that names it. The device the request came
 // from (WithSessionClient on ctx) is recorded with it.
-func createSessionTx(ctx context.Context, e sqlx.ExecerContext, sid string, userID, teamID int64, aud, parentSID string,
+func createSessionTx(ctx context.Context, e sqlx.ExtContext, sid string, userID, teamID int64, aud, parentSID string,
 	credGen int64, now time.Time) error {
 	var team, parent any
 	if teamID > 0 {
@@ -57,6 +60,9 @@ func createSessionTx(ctx context.Context, e sqlx.ExecerContext, sid string, user
 	}
 	if parentSID != "" {
 		parent = parentSID
+	}
+	if err := lockSessionOwnerTx(ctx, e, userID); err != nil {
+		return err
 	}
 	ua, ip := sessionClientArgs(ctx)
 	// A console session needs an operator whose password no team owner set (the mark: an owner who
@@ -76,16 +82,126 @@ SELECT ?, id, ?, ?, ?, ?, ?, ?, ? FROM platform_user WHERE id = ? AND credential
 	} else if n == 0 {
 		return ErrCredentialsChanged
 	}
-	if _, err := e.ExecContext(ctx, `DELETE FROM user_session
-WHERE user_id = ? AND sid <> ? AND sid NOT IN (
-  SELECT sid FROM (
-    SELECT sid FROM user_session WHERE user_id = ? AND sid <> ?
-    ORDER BY created_at DESC, sid DESC LIMIT `+fmt.Sprint(MaxSessionsPerUser-1)+`
-  ) AS newest_sessions
-)`, userID, sid, userID, sid); err != nil {
-		return fmt.Errorf("platformstore: cap user sessions: %w", err)
+	return capSessionsTx(ctx, e, userID, sid, now)
+}
+
+// lockSessionOwnerTx takes the account row FOR UPDATE. Every transaction that opens a session holds
+// it before the insert, and the insert is where the cap evicts (capSessionsTx), so opening and
+// evicting sessions of one person run one at a time: a child opened under a head and the eviction
+// of that head never interleave. Callers that read the account first take it FOR UPDATE already
+// (lockUserByID), never FOR SHARE, so two openers never both hold a shared lock and upgrade.
+func lockSessionOwnerTx(ctx context.Context, e sqlx.ExtContext, userID int64) error {
+	var ids []int64
+	if err := sqlx.SelectContext(ctx, e, &ids, `SELECT id FROM platform_user WHERE id = ? FOR UPDATE`, userID); err != nil {
+		return fmt.Errorf("platformstore: lock session owner: %w", err)
 	}
 	return nil
+}
+
+type cappedSession struct {
+	SID       string         `db:"sid"`
+	ParentSID sql.NullString `db:"parent_sid"`
+	Revoked   bool           `db:"revoked"`
+}
+
+// capSessionsTx keeps the user's session rows at MaxSessionsPerUser after sid was inserted. It never
+// removes a parent alone: it evicts the oldest row together with every row opened under it (a
+// device chain, or the bridge's branch of one), so no session outlives the row it hangs on — a
+// session whose parent row is gone is refused (bridgeHeadLive, RootSessionChain). Branches that are
+// revoked through go first, then the oldest live ones; sid and the rows it was opened under are
+// never evicted. The unused hand-off and sign-in codes issued from an evicted row are spent with it,
+// in the same transaction, so no code opens a session under a row that is gone. The rows are read
+// FOR UPDATE (the latest committed state, under the account lock of lockSessionOwnerTx).
+func capSessionsTx(ctx context.Context, e sqlx.ExtContext, userID int64, sid string, now time.Time) error {
+	var rows []cappedSession
+	if err := sqlx.SelectContext(ctx, e, &rows, `SELECT sid, parent_sid, revoked_at IS NOT NULL AS revoked
+FROM user_session WHERE user_id = ? ORDER BY created_at, sid FOR UPDATE`, userID); err != nil {
+		return fmt.Errorf("platformstore: cap user sessions: %w", err)
+	}
+	drop := sessionsPastCap(rows, sid, MaxSessionsPerUser)
+	for len(drop) > 0 {
+		n := min(len(drop), 500)
+		q, args, err := sqlx.In(`DELETE FROM user_session WHERE user_id = ? AND sid IN (?)`, userID, drop[:n])
+		if err != nil {
+			return fmt.Errorf("platformstore: cap user sessions: %w", err)
+		}
+		if _, err := e.ExecContext(ctx, e.Rebind(q), args...); err != nil {
+			return fmt.Errorf("platformstore: cap user sessions: %w", err)
+		}
+		q, args, err = sqlx.In(`UPDATE email_token SET used_at = ?
+WHERE user_id = ? AND purpose IN ('handoff', 'signin') AND used_at IS NULL AND parent_sid IN (?)`, now, userID, drop[:n])
+		if err != nil {
+			return fmt.Errorf("platformstore: cap user sessions: codes: %w", err)
+		}
+		if _, err := e.ExecContext(ctx, e.Rebind(q), args...); err != nil {
+			return fmt.Errorf("platformstore: cap user sessions: codes: %w", err)
+		}
+		drop = drop[n:]
+	}
+	return nil
+}
+
+// sessionsPastCap picks the rows to evict from rows (oldest first) so at most limit stay: whole
+// branches (a row and everything under it), the ones revoked through first, never keep or the
+// rows it hangs on.
+func sessionsPastCap(rows []cappedSession, keep string, limit int) []string {
+	if len(rows) <= limit {
+		return nil
+	}
+	parent := make(map[string]string, len(rows))
+	children := map[string][]string{}
+	revoked := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		revoked[r.SID] = r.Revoked
+		if r.ParentSID.Valid && r.ParentSID.String != r.SID {
+			parent[r.SID] = r.ParentSID.String
+			children[r.ParentSID.String] = append(children[r.ParentSID.String], r.SID)
+		}
+	}
+	kept := map[string]bool{}
+	for p := keep; p != "" && !kept[p]; p = parent[p] {
+		kept[p] = true
+	}
+	branch := func(top string) []string {
+		var out []string
+		seen := map[string]bool{}
+		for stack := []string{top}; len(stack) > 0; {
+			x := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if seen[x] {
+				continue
+			}
+			seen[x] = true
+			out = append(out, x)
+			stack = append(stack, children[x]...)
+		}
+		return out
+	}
+	gone := map[string]bool{}
+	var drop []string
+	left := len(rows)
+	for _, deadOnly := range []bool{true, false} {
+		for _, r := range rows {
+			if left <= limit {
+				return drop
+			}
+			if kept[r.SID] || gone[r.SID] {
+				continue
+			}
+			b := branch(r.SID)
+			if deadOnly && slices.ContainsFunc(b, func(x string) bool { return !revoked[x] }) {
+				continue
+			}
+			for _, x := range b {
+				if !gone[x] {
+					gone[x] = true
+					drop = append(drop, x)
+					left--
+				}
+			}
+		}
+	}
+	return drop
 }
 
 // RevokeSession revokes one session (sign-out). An unknown or revoked sid is not an error.
@@ -127,7 +243,7 @@ WHERE m.user_id = ? AND m.team_id = ? AND m.status = 'active' AND t.status IN ('
 	return m, true, nil
 }
 
-// IssueHandoff inserts a hand-off row (purpose handoff, no code) for the user into the team, only
+// IssueHandoff inserts a hand-off row (purpose handoff, no typed code) for the user into the team, only
 // while the root session rootSID that asked for it is still live: the session row is locked, so a
 // password change (which revokes the session and expires unused hand-offs in one transaction)
 // either sees the new row and expires it, or has revoked the session first (ErrTokenInvalid). The
@@ -136,10 +252,15 @@ WHERE m.user_id = ? AND m.team_id = ? AND m.status = 'active' AND t.status IN ('
 // delete waiting on the team row sees the new code and consumes it. The code carries rootSID as
 // parent_sid — a root session, or an operator's console session — and the exchange copies it to the
 // team session it opens (ExchangeHandoff, ExchangeOperatorHandoff): logging that device out ends the
-// team session and expires the code if it is still unused.
+// team session and expires the code if it is still unused. A bridged root (one with a parent_sid,
+// see bridge.go) is carried the same way; ExchangeHandoff re-reads it and opens the team session in
+// its chain. t.CodeHash is the browser's challenge (64 hex, required) and binds the code to the
+// browser that asked: ExchangeHandoff then needs its verifier.
 func (s *Store) IssueHandoff(ctx context.Context, userID int64, rootSID string, t NewToken, now time.Time) error {
 	t.Purpose = "handoff"
-	t.CodeHash = ""
+	if !ValidChallenge(t.CodeHash) {
+		return errors.New("platformstore: a hand-off needs the browser's challenge (64 hex)")
+	}
 	if t.TeamID <= 0 {
 		return errors.New("platformstore: a hand-off needs a team")
 	}
@@ -169,10 +290,16 @@ WHERE sid = ? AND user_id = ? AND revoked_at IS NULL FOR SHARE`, rootSID, userID
 	})
 }
 
-// HandoffResult is an exchanged hand-off: the account and its membership in the team.
+// HandoffResult is an exchanged hand-off: the account and its membership in the team. Bridge is
+// set when the hand-off came from a bridged root: the head of the device chain the team session
+// joined.
 type HandoffResult struct {
 	User   User
 	Member MemberTeam
+	Bridge *BridgeHead
+	// Head is the head of the new session's chain (nil: the code had no parent): the token minted
+	// for the session never outlives it.
+	Head *BridgeHead
 }
 
 // ExchangeHandoff consumes a hand-off for teamID and opens a team session sid; the membership row is
@@ -180,8 +307,12 @@ type HandoffResult struct {
 // row (FOR SHARE) and the account come first (lock order at DeleteTeam): a delete either commits
 // before (status deleted: refused) or waits for this commit and revokes the session. A team still
 // being provisioned answers ErrTeamNotReady and leaves the hand-off alive (the page retries);
-// everything else wrong is ErrTokenInvalid.
-func (s *Store) ExchangeHandoff(ctx context.Context, tokenHash string, teamID int64, sid string, now time.Time) (HandoffResult, error) {
+// everything else wrong is ErrTokenInvalid. The code is spent only with the verifier of its
+// challenge (a wrong or missing one leaves it for its own browser; a code without a challenge, as
+// none is issued any more, is never spent). A hand-off whose parent is a bridged root
+// needs that root unrevoked and its chain's head unrevoked and live within l; the team session joins
+// the chain.
+func (s *Store) ExchangeHandoff(ctx context.Context, tokenHash, verifier string, teamID int64, sid string, l SessionLiveness, now time.Time) (HandoffResult, error) {
 	uid, err := s.handoffUser(ctx, tokenHash)
 	if err != nil {
 		return HandoffResult{}, err
@@ -192,7 +323,7 @@ func (s *Store) ExchangeHandoff(ctx context.Context, tokenHash string, teamID in
 		if err != nil {
 			return err
 		}
-		u, err := shareUserByID(ctx, tx, uid)
+		u, err := lockUserByID(ctx, tx, uid) // FOR UPDATE: the session is opened below (lockSessionOwnerTx)
 		if errors.Is(err, ErrUserNotFound) {
 			return ErrTokenInvalid
 		}
@@ -209,6 +340,41 @@ WHERE token_hash = ? AND purpose = 'handoff' FOR UPDATE`, tokenHash); err != nil
 		}
 		if t.UsedAt.Valid || !t.ExpiresAt.After(now) || !t.TeamID.Valid || t.TeamID.Int64 != teamID || t.UserID != u.ID {
 			return ErrTokenInvalid
+		}
+		if !VerifierMatches(t.CodeHash.String, verifier) {
+			return ErrTokenInvalid // bound to another browser, or to none
+		}
+		parent := t.ParentSID.String
+		var bridge, chainHead *BridgeHead
+		if parent != "" {
+			var pp []struct {
+				Parent sql.NullString `db:"parent_sid"`
+				BridgeHead
+			}
+			if err := tx.SelectContext(ctx, &pp, `SELECT parent_sid, aud, created_at FROM user_session
+WHERE sid = ? AND user_id = ? AND aud IN ('root', 'console') AND revoked_at IS NULL FOR SHARE`, parent, u.ID); err != nil {
+				return fmt.Errorf("platformstore: hand-off parent: %w", err)
+			}
+			if len(pp) == 0 {
+				return ErrTokenInvalid // the session it was issued from is gone or signed out (evicted: capSessionsTx)
+			}
+			if pp[0].Parent.Valid { // a bridged root
+				o, head, ok, err := bridgeChainTx(ctx, tx, parent, u.ID, l)
+				if err != nil {
+					return err
+				}
+				if !ok || o.Aud != SessionRoot {
+					return ErrTokenInvalid
+				}
+				parent, bridge, chainHead = o.Chain, &head, &head
+			} else {
+				// The parent is the head: a code issued minutes before it ends must not open a
+				// session past it.
+				if !l.headLive(pp[0].Aud, pp[0].CreatedAt) {
+					return ErrTokenInvalid
+				}
+				chainHead = &pp[0].BridgeHead
+			}
 		}
 		var m MemberTeam
 		err = tx.GetContext(ctx, &m, `SELECT m.team_id, t.slug, t.name, m.role, t.status
@@ -233,10 +399,10 @@ WHERE m.user_id = ? AND m.team_id = ? AND m.status = 'active' FOR UPDATE OF m`, 
 		if err := consumeTx(ctx, tx, t.ID, now); err != nil {
 			return err
 		}
-		if err := createSessionTx(ctx, tx, sid, u.ID, teamID, SessionTeam, t.ParentSID.String, u.CredGen, now); err != nil {
+		if err := createSessionTx(ctx, tx, sid, u.ID, teamID, SessionTeam, parent, u.CredGen, now); err != nil {
 			return err
 		}
-		res = HandoffResult{User: u, Member: m}
+		res = HandoffResult{User: u, Member: m, Bridge: bridge, Head: chainHead}
 		return nil
 	})
 	return res, err

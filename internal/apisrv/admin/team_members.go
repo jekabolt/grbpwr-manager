@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -913,6 +914,76 @@ func (s *Server) removeMember(ctx context.Context, p peopleCtx, m platformstore.
 	s.invalidateAccountAuth(ch.Handle)
 	s.peopleAudit(ctx, p, "member_remove", map[string]string{"handle": ch.Handle})
 	return nil
+}
+
+// LeaveTeam removes the caller's own membership of the calling team (the profile's `leave`,
+// accounts-flow P): any member, as RemoveTeamMember does for an owner — sessions in the team
+// revoked, the admins row disabled. Refused: last_owner (the last working owner hands the team over
+// first), not_member (an entered operator is not a member).
+func (s *Server) LeaveTeam(ctx context.Context, _ *pb_admin.LeaveTeamRequest) (*pb_admin.LeaveTeamResponse, error) {
+	if !s.teamsOn() {
+		return nil, errTeamsOff()
+	}
+	p, err := s.people(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if p.w.Operator {
+		return nil, status.Error(codes.NotFound, "not_member")
+	}
+	members, err := s.platform.store.TeamMembers(ctx, p.w.Team.ID)
+	if err != nil {
+		return nil, peopleErr(ctx, "members", err)
+	}
+	var me *platformstore.ConsoleMember
+	for i := range members {
+		if members[i].UserID == p.userID {
+			me = &members[i]
+			break
+		}
+	}
+	if me == nil {
+		return s.finishLeave(ctx, p)
+	}
+	params, err := s.change(ctx, p, *me)
+	if err != nil {
+		return nil, err
+	}
+	ch, err := s.platform.store.LeaveTeam(ctx, params)
+	if err != nil {
+		return nil, peopleErr(ctx, "leave team", err)
+	}
+	s.dropSessions(ch.RevokedSessions)
+	// Fail closed: a team #1 token without a session is checked against this admins row only, so
+	// the leave is not done while the row works. The membership is gone already: the call answers
+	// the error.
+	if err := teamsync.DisableAdmin(ctx, s.repo.Admin(), ch.Handle); err != nil {
+		return nil, peopleErr(ctx, "leave team: disable admin", err)
+	}
+	s.peopleAudit(ctx, p, "member_leave", map[string]string{"handle": ch.Handle})
+	return &pb_admin.LeaveTeamResponse{}, nil
+}
+
+// finishLeave answers LeaveTeam for a caller who is no longer a member: an admins row still working
+// in the team database is disabled; otherwise not_member. A failed leave is not promised to finish
+// on a repeat (the caller may not reach this path again).
+func (s *Server) finishLeave(ctx context.Context, p peopleCtx) (*pb_admin.LeaveTeamResponse, error) {
+	handle := strings.TrimSpace(p.handle)
+	if handle == "" {
+		return nil, status.Error(codes.NotFound, "not_member")
+	}
+	cur, err := s.repo.Admin().GetAdminByUsername(ctx, handle)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (cur == nil || cur.Disabled)) {
+		return nil, status.Error(codes.NotFound, "not_member")
+	}
+	if err != nil {
+		return nil, peopleErr(ctx, "leave team: read admin", err)
+	}
+	if err := teamsync.DisableAdmin(ctx, s.repo.Admin(), handle); err != nil {
+		return nil, peopleErr(ctx, "leave team: disable admin", err)
+	}
+	s.peopleAudit(ctx, p, "member_leave", map[string]string{"handle": handle, "finished": "true"})
+	return &pb_admin.LeaveTeamResponse{}, nil
 }
 
 // SetTeamMemberRole changes a member's role (owner only). Never leaves the team without a working

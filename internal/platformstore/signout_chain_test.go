@@ -23,7 +23,7 @@ import (
 func confirmS3SignUp(t *testing.T, st *platformstore.Store, name, root string, now time.Time) platformstore.SignUpResult {
 	t.Helper()
 	su := signUpPending(t, st, name, now)
-	handoff := platformstore.NewToken{Purpose: "handoff", TokenHash: "h-" + name, ExpiresAt: now.Add(time.Minute)}
+	handoff := platformstore.NewToken{Purpose: "handoff", CodeHash: hsChallenge, TokenHash: "h-" + name, ExpiresAt: now.Add(time.Minute)}
 	res, err := st.VerifyByLink(context.Background(), "t-"+name, now, handoff, root, platformstore.Review{})
 	if err != nil || !res.RootSession {
 		t.Fatalf("confirm %s = %+v, %v", name, res, err)
@@ -55,7 +55,7 @@ func TestSignUpHandoffEndsWithItsDevice(t *testing.T) {
 		if err != nil || !out.Valid || len(out.SIDs) != 1 {
 			t.Fatalf("log out = %+v, %v", out, err)
 		}
-		if _, err := st.ExchangeHandoff(ctx, "h-s3chainl", su.TeamID, team, now.Add(2*time.Second)); !errors.Is(err, platformstore.ErrTokenInvalid) {
+		if _, err := st.ExchangeHandoff(ctx, "h-s3chainl", hsVerifier, su.TeamID, team, platformstore.SessionLiveness{}, now.Add(2*time.Second)); !errors.Is(err, platformstore.ErrTokenInvalid) {
 			t.Fatalf("exchange after log out = %v, want ErrTokenInvalid", err)
 		}
 		if countRows(t, st, `SELECT COUNT(*) FROM user_session WHERE user_id = ? AND revoked_at IS NULL`, su.UserID) != 0 {
@@ -67,7 +67,7 @@ func TestSignUpHandoffEndsWithItsDevice(t *testing.T) {
 		st := openFresh(t)
 		root, team := s3SID("vroote"), s3SID("vteame")
 		su := confirmS3SignUp(t, st, "s3chaine", root, now)
-		if _, err := st.ExchangeHandoff(ctx, "h-s3chaine", su.TeamID, team, now.Add(time.Second)); err != nil {
+		if _, err := st.ExchangeHandoff(ctx, "h-s3chaine", hsVerifier, su.TeamID, team, platformstore.SessionLiveness{}, now.Add(time.Second)); err != nil {
 			t.Fatal(err)
 		}
 		out, err := st.SignOutDevice(ctx, s3RootOut(su.UserID, root), now.Add(2*time.Second))
@@ -92,7 +92,7 @@ func TestSignUpHandoffEndsWithItsDevice(t *testing.T) {
 			wg.Add(2)
 			go func() {
 				defer wg.Done()
-				_, exErr = st.ExchangeHandoff(ctx, "h-"+name, su.TeamID, team, now.Add(time.Second))
+				_, exErr = st.ExchangeHandoff(ctx, "h-"+name, hsVerifier, su.TeamID, team, platformstore.SessionLiveness{}, now.Add(time.Second))
 			}()
 			go func() {
 				defer wg.Done()
@@ -129,7 +129,7 @@ func s3ConsoleCode(t *testing.T, st *platformstore.Store, c byte, now time.Time)
 	t.Helper()
 	hash := hex64(c)
 	if err := st.IssueHandoff(context.Background(), s3Operator, s3SID("console"),
-		platformstore.NewToken{TeamID: s3TeamG, TokenHash: hash, ExpiresAt: now.Add(time.Minute)}, now); err != nil {
+		platformstore.NewToken{CodeHash: hsChallenge, TeamID: s3TeamG, TokenHash: hash, ExpiresAt: now.Add(time.Minute)}, now); err != nil {
 		t.Fatal(err)
 	}
 	if countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND parent_sid = ?`, hash, s3SID("console")) != 1 {
@@ -154,7 +154,7 @@ func TestOperatorEntryEndsWithTheConsole(t *testing.T) {
 		if err != nil || !out.Valid || len(out.SIDs) != 1 {
 			t.Fatalf("console log out = %+v, %v", out, err)
 		}
-		if _, err := st.ExchangeOperatorHandoff(ctx, code, s3TeamG, s3SID("opteam"), now.Add(2*time.Second)); !errors.Is(err, platformstore.ErrTokenInvalid) {
+		if _, err := st.ExchangeOperatorHandoff(ctx, code, hsVerifier, s3TeamG, s3SID("opteam"), platformstore.SessionLiveness{}, now.Add(2*time.Second)); !errors.Is(err, platformstore.ErrTokenInvalid) {
 			t.Fatalf("operator exchange after log out = %v, want ErrTokenInvalid", err)
 		}
 	})
@@ -162,7 +162,7 @@ func TestOperatorEntryEndsWithTheConsole(t *testing.T) {
 	t.Run("exchange before the log out", func(t *testing.T) {
 		st := openFresh(t)
 		seedS3Console(t, st, now)
-		if _, err := st.ExchangeOperatorHandoff(ctx, s3ConsoleCode(t, st, '5', now), s3TeamG, s3SID("opteam"), now.Add(time.Second)); err != nil {
+		if _, err := st.ExchangeOperatorHandoff(ctx, s3ConsoleCode(t, st, '5', now), hsVerifier, s3TeamG, s3SID("opteam"), platformstore.SessionLiveness{}, now.Add(time.Second)); err != nil {
 			t.Fatal(err)
 		}
 		if countRows(t, st, `SELECT COUNT(*) FROM user_session WHERE sid = ? AND parent_sid = ?`, s3SID("opteam"), s3SID("console")) != 1 {
@@ -176,7 +176,7 @@ func TestOperatorEntryEndsWithTheConsole(t *testing.T) {
 		if countRows(t, st, `SELECT COUNT(*) FROM user_session WHERE user_id = ? AND revoked_at IS NULL`, s3Operator) != 0 {
 			t.Fatal("a team entered from the console outlived its log out")
 		}
-		if _, err := st.ExchangeOperatorHandoff(ctx, unused, s3TeamG, s3SID("opteam2"), now.Add(3*time.Second)); !errors.Is(err, platformstore.ErrTokenInvalid) {
+		if _, err := st.ExchangeOperatorHandoff(ctx, unused, hsVerifier, s3TeamG, s3SID("opteam2"), platformstore.SessionLiveness{}, now.Add(3*time.Second)); !errors.Is(err, platformstore.ErrTokenInvalid) {
 			t.Fatalf("unused code after the console log out = %v, want ErrTokenInvalid", err)
 		}
 	})
@@ -184,7 +184,7 @@ func TestOperatorEntryEndsWithTheConsole(t *testing.T) {
 	t.Run("log out from the entered team", func(t *testing.T) {
 		st := openFresh(t)
 		seedS3Console(t, st, now)
-		if _, err := st.ExchangeOperatorHandoff(ctx, s3ConsoleCode(t, st, '5', now), s3TeamG, s3SID("opteam"), now.Add(time.Second)); err != nil {
+		if _, err := st.ExchangeOperatorHandoff(ctx, s3ConsoleCode(t, st, '5', now), hsVerifier, s3TeamG, s3SID("opteam"), platformstore.SessionLiveness{}, now.Add(time.Second)); err != nil {
 			t.Fatal(err)
 		}
 		out, err := st.SignOutDevice(ctx, platformstore.AccountSignOut{UserID: s3Operator, SID: s3SID("opteam"), TeamID: s3TeamG,

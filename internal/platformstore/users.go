@@ -353,6 +353,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 // the same purpose; hand-offs live side by side (one per target team), and so do provider sign-in
 // codes (two tabs may sign in at once).
 func insertTokenTx(ctx context.Context, tx *sqlx.Tx, userID int64, t NewToken, now time.Time) error {
+	if t.Purpose == "handoff" && !ValidChallenge(t.CodeHash) {
+		// every hand-off is bound to the browser that asked for it (ExchangeHandoff)
+		return errors.New("platformstore: a hand-off needs the browser's challenge (64 hex)")
+	}
 	if t.Purpose != "handoff" && t.Purpose != "signin" {
 		if _, err := tx.ExecContext(ctx, `UPDATE email_token SET used_at = ?
 WHERE user_id = ? AND purpose = ? AND used_at IS NULL`, now, userID, t.Purpose); err != nil {
@@ -518,10 +522,14 @@ func sendResetLetterTx(ctx context.Context, tx *sqlx.Tx, u User, mk MakeLetter, 
 	return sendLetterTx(ctx, tx, u.ID, nil, u.Email.String, mk, at)
 }
 
+// lettersSinceTx is the per-address count of the account and invite letters' hourly caps. It does
+// not count email_add: a stranger's own account adding someone else's address must not take that
+// address's invites away (Codex #182 pass 3, no. 2). The add-email cap counts every kind
+// (RequestEmailAdd).
 func lettersSinceTx(ctx context.Context, tx *sqlx.Tx, email string, since time.Time) (int, error) {
 	var n int
 	if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) FROM platform_email
-WHERE to_email = ? AND template IN ('verify','join_code','invite','reset','restore') AND created_at > ?`,
+WHERE to_email = ? AND template IN ('verify','join_code','invite','reset','restore','password_changed') AND created_at > ?`,
 		email, since); err != nil {
 		return 0, fmt.Errorf("platformstore: count letters: %w", err)
 	}

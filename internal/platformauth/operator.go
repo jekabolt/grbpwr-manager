@@ -38,8 +38,9 @@ func NewOperatorCode() (code, hash string, err error) {
 
 // exchangeOperator consumes an operator-entry code on the team host and mints a team token with the
 // op claim: super, subject OperatorActor, a short life. The edge re-checks the operator (active +
-// is_operator) and the session on every call instead of a membership.
-func (s *Service) exchangeOperator(ctx context.Context, team tenant.Team, code string) (*auth.ExchangeHandoffResponse, error) {
+// is_operator) and the session on every call instead of a membership. The code is spent only with
+// the verifier of the challenge EnterTeam bound it to.
+func (s *Service) exchangeOperator(ctx context.Context, team tenant.Team, code, verifier string) (*auth.ExchangeHandoffResponse, error) {
 	dir := s.d.Store.Directory()
 	sid, err := NewSessionID()
 	if err != nil {
@@ -48,7 +49,7 @@ func (s *Service) exchangeOperator(ctx context.Context, team tenant.Team, code s
 	}
 	ctx = withSessionClient(ctx)
 	now := s.now()
-	res, err := s.d.Store.ExchangeOperatorHandoff(ctx, HashToken(code), team.ID, sid, now)
+	res, err := s.d.Store.ExchangeOperatorHandoff(ctx, HashToken(code), verifier, team.ID, sid, s.liveness(now), now)
 	switch {
 	case errors.Is(err, platformstore.ErrTeamNotReady):
 		dir.Invalidate(team.ID)
@@ -62,6 +63,11 @@ func (s *Service) exchangeOperator(ctx context.Context, team tenant.Team, code s
 	ttl := OperatorTTL
 	if s.d.TeamTTL > 0 && s.d.TeamTTL < ttl {
 		ttl = s.d.TeamTTL
+	}
+	// never past the console session the code came from (its fixed TeamTTL)
+	ttl, ok := s.bridgedTTL(&res.Console, ttl, now)
+	if !ok {
+		return nil, s.refuseEndedHead(ctx, sid, now)
 	}
 	tok, err := jwt.NewTeamTokenAt(s.d.JWT, ttl, jwt.TeamClaims{
 		Handle: OperatorActor, UserID: res.User.ID, TeamID: team.ID, SessionID: sid,

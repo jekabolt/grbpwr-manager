@@ -426,7 +426,17 @@ type MemberChangeParams struct {
 // transaction. ErrNotOwner, ErrNotMember; ErrLastOwner when no other working owner is left;
 // ErrCreatorTarget when another owner removes the team's creator.
 func (s *Store) RemoveMember(ctx context.Context, p MemberChangeParams) (MemberChange, error) {
-	return s.changeMember(ctx, p, "")
+	return s.changeMember(ctx, p, "", false)
+}
+
+// LeaveTeam is RemoveMember of the caller's own membership (the profile's `leave`, accounts-flow P):
+// no owner rule for the actor, who is the member; ErrLastOwner when the caller is the team's last
+// working owner; ErrNotMember.
+func (s *Store) LeaveTeam(ctx context.Context, p MemberChangeParams) (MemberChange, error) {
+	if p.UserID <= 0 || p.Actor.UserID != p.UserID || p.Actor.Operator {
+		return MemberChange{}, ErrNotMember
+	}
+	return s.changeMember(ctx, p, "", true)
 }
 
 // SetMemberRole changes an active member's role and revokes their sessions in the team so the new
@@ -437,11 +447,11 @@ func (s *Store) SetMemberRole(ctx context.Context, p MemberChangeParams, role st
 	if role != "owner" && role != "member" {
 		return MemberChange{}, fmt.Errorf("platformstore: bad role %q", role)
 	}
-	return s.changeMember(ctx, p, role)
+	return s.changeMember(ctx, p, role, false)
 }
 
 // changeMember: role "" = remove.
-func (s *Store) changeMember(ctx context.Context, p MemberChangeParams, role string) (MemberChange, error) {
+func (s *Store) changeMember(ctx context.Context, p MemberChangeParams, role string, self bool) (MemberChange, error) {
 	var out MemberChange
 	teamID, userID := p.TeamID, p.UserID
 	err := s.inTxRetry(ctx, func(tx *sqlx.Tx) error {
@@ -476,8 +486,11 @@ WHERE m.team_id = ? AND m.role = 'owner' AND m.status = 'active' FOR UPDATE OF m
 				owners = append(owners, o.UserID)
 			}
 		}
-		if err := checkActorTx(ctx, tx, teamID, p.Actor); err != nil {
-			return err
+		// self: the member leaves on their own; their row below is locked and must be active.
+		if !self {
+			if err := checkActorTx(ctx, tx, teamID, p.Actor); err != nil {
+				return err
+			}
 		}
 		var m struct {
 			Role   string         `db:"role"`
@@ -485,7 +498,7 @@ WHERE m.team_id = ? AND m.role = 'owner' AND m.status = 'active' FOR UPDATE OF m
 			Email  sql.NullString `db:"email"`
 		}
 		if err := tx.GetContext(ctx, &m, `SELECT m.role, u.handle, u.email FROM team_member m JOIN platform_user u ON u.id = m.user_id
-WHERE m.team_id = ? AND m.user_id = ? AND m.status = 'active' FOR UPDATE`, teamID, userID); err != nil {
+WHERE m.team_id = ? AND m.user_id = ? AND m.status = 'active' FOR UPDATE OF m`, teamID, userID); err != nil {
 			if isNoRows(err) {
 				return ErrNotMember
 			}
@@ -572,15 +585,17 @@ WHERE user_id = ? AND team_id = ? AND revoked_at IS NULL`, now.UTC(), userID, te
 
 // CreateTeamSession opens a team session only while the team is active or read-only and the user
 // is an active member of it. The team row (FOR SHARE), the account and the membership row are
-// locked in that order (lock order at DeleteTeam): a delete, removal or role change either runs
-// first (ok=false, nothing written) or waits for this commit and then sees and revokes the new
-// session.
+// locked in that order, the one order of every team write (team → account → membership, as
+// changeMember and the joins take it): a delete, removal or role change either runs first
+// (ok=false, nothing written) or waits for this commit and then sees and revokes the new session.
+// A deadlock victim is run again (inTxRetry).
 func (s *Store) CreateTeamSession(ctx context.Context, sid string, userID, teamID, credGen int64, now time.Time) (bool, error) {
 	if teamID <= 0 {
 		return false, errors.New("platformstore: a team session needs a team")
 	}
 	ok := false
-	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxRetry(ctx, func(tx *sqlx.Tx) error {
+		ok = false
 		st, err := shareTeamTx(ctx, tx, teamID)
 		if err != nil {
 			return err
@@ -589,8 +604,8 @@ func (s *Store) CreateTeamSession(ctx context.Context, sid string, userID, teamI
 			return nil
 		}
 		var users []int64
-		if err := tx.SelectContext(ctx, &users, `SELECT id FROM platform_user WHERE id = ? FOR SHARE`, userID); err != nil {
-			return fmt.Errorf("platformstore: share user: %w", err)
+		if err := tx.SelectContext(ctx, &users, `SELECT id FROM platform_user WHERE id = ? FOR UPDATE`, userID); err != nil {
+			return fmt.Errorf("platformstore: lock user: %w", err) // FOR UPDATE: lockSessionOwnerTx
 		}
 		var rows []int64
 		if err := tx.SelectContext(ctx, &rows, `SELECT user_id FROM team_member

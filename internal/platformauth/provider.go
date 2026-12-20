@@ -121,11 +121,33 @@ func (s *Service) completeProviderSignIn(ctx context.Context, in platformstore.P
 	return raw, res.UserID, ""
 }
 
+// BindSignInCode binds a provider completion's sign-in code to the challenge of the page that
+// started the flow (the store's BindSignInCode); when it cannot, the code is spent, so it never
+// leaves the server unbound.
+func (s *Service) BindSignInCode(ctx context.Context, code, challenge string) error {
+	if err := s.usable(); err != nil {
+		return err
+	}
+	now := s.now()
+	err := s.d.Store.BindSignInCode(ctx, HashToken(code), challenge, now)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, platformstore.ErrTokenInvalid) {
+		s.log(ctx, "bind sign-in code", err)
+	}
+	if berr := s.d.Store.BurnSignInCode(ctx, HashToken(code), now); berr != nil {
+		s.log(ctx, "bind sign-in code: burn", berr)
+	}
+	return err
+}
+
 // IssueSignInCode gives an active, non-operator account a fresh sign-in code (60 s) outside a
 // provider completion — lane O3's invite path, after the invite was accepted: enterTeamID > 0 makes
-// the exchange answer that team as enter_team_slug. Returns the raw code; ErrTokenInvalid (from the
-// store) when the account may not sign in this way.
-func (s *Service) IssueSignInCode(ctx context.Context, userID, enterTeamID int64) (string, error) {
+// the exchange answer that team as enter_team_slug; challenge is the asking page's (64 hex): the
+// exchange needs its verifier. Returns the raw code; ErrTokenInvalid (from the store) when the
+// account may not sign in this way.
+func (s *Service) IssueSignInCode(ctx context.Context, userID, enterTeamID int64, challenge string) (string, error) {
 	if err := s.usable(); err != nil {
 		return "", err
 	}
@@ -135,7 +157,7 @@ func (s *Service) IssueSignInCode(ctx context.Context, userID, enterTeamID int64
 		return "", err
 	}
 	if err := s.d.Store.IssueSignInCode(ctx, userID, enterTeamID, platformstore.NewToken{
-		Purpose: PurposeSignIn, TokenHash: hash, ExpiresAt: now.Add(SignInCodeTTL),
+		Purpose: PurposeSignIn, TokenHash: hash, CodeHash: challenge, ExpiresAt: now.Add(SignInCodeTTL),
 	}, now); err != nil {
 		return "", err
 	}
@@ -143,9 +165,11 @@ func (s *Service) IssueSignInCode(ctx context.Context, userID, enterTeamID int64
 }
 
 // ExchangeSignInCode swaps the one-time code of a provider sign-in for a root token (30 days from
-// now, never renewed), with the account's teams; enter_team_slug names the team an invite just let
-// the person into, when that membership is live. On the code-per-IP limiter; every refusal is the
-// generic code answer.
+// now, never renewed; one from IssueRootSignInCode at most BridgeRootTTL, never past its device's
+// deadline, and spent only with the verifier of its challenge; a malformed verifier is refused for
+// any code), with the account's teams;
+// enter_team_slug names the team an invite just let the person into, when that membership is live.
+// On the code-per-IP limiter; every refusal is the generic code answer.
 func (s *Service) ExchangeSignInCode(ctx context.Context, req *auth.ExchangeSignInCodeRequest) (*auth.ExchangeSignInCodeResponse, error) {
 	if err := s.usable(); err != nil {
 		return nil, err
@@ -154,7 +178,7 @@ func (s *Service) ExchangeSignInCode(ctx context.Context, req *auth.ExchangeSign
 		return nil, errCode()
 	}
 	code := strings.TrimSpace(req.GetCode())
-	if code == "" || len(code) > 128 {
+	if v := req.GetVerifier(); code == "" || len(code) > 128 || (v != "" && !platformstore.ValidVerifier(v)) {
 		return nil, errCode()
 	}
 	sid, err := NewSessionID()
@@ -164,7 +188,7 @@ func (s *Service) ExchangeSignInCode(ctx context.Context, req *auth.ExchangeSign
 	}
 	ctx = withSessionClient(ctx)
 	now := s.now()
-	res, err := s.d.Store.ExchangeSignInCode(ctx, HashToken(code), sid, now)
+	res, err := s.d.Store.ExchangeSignInCode(ctx, HashToken(code), sid, req.GetVerifier(), s.liveness(now), now)
 	if errors.Is(err, platformstore.ErrTokenInvalid) {
 		return nil, errCode()
 	}
@@ -172,7 +196,15 @@ func (s *Service) ExchangeSignInCode(ctx context.Context, req *auth.ExchangeSign
 		s.log(ctx, "exchange sign-in code", err)
 		return nil, errInternal()
 	}
-	tok, err := s.mint(ctx, res.User, sid, 0, jwt.AudRoot, RootSessionTTL, false, nil, now)
+	ttl, by := RootSessionTTL, "provider"
+	if res.Bridge != nil {
+		var ok bool
+		if ttl, ok = s.bridgedTTL(res.Bridge, BridgeRootTTL, now); !ok {
+			return nil, s.refuseEndedHead(ctx, sid, now)
+		}
+		by = "team"
+	}
+	tok, err := s.mint(ctx, res.User, sid, 0, jwt.AudRoot, ttl, false, nil, now)
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +217,7 @@ func (s *Service) ExchangeSignInCode(ctx context.Context, req *auth.ExchangeSign
 	if res.EnterTeamID > 0 {
 		resp.EnterTeamSlug = s.enterableSlug(ctx, res.User, res.EnterTeamID)
 	}
-	s.audit(ctx, res.User.ID, 0, "signin", map[string]string{"target": "root", "by": "provider"})
+	s.audit(ctx, res.User.ID, 0, "signin", map[string]string{"target": "root", "by": by})
 	return resp, nil
 }
 

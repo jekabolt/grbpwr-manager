@@ -174,7 +174,7 @@ func TestInviteAccessChangedAfterReserveIsStaged(t *testing.T) {
 	rec := &stagings{}
 	res, err := st.AcceptInvite(context.Background(), rec.params(platformstore.AcceptParams{TokenHash: hex64('d'), Now: now.Add(time.Minute),
 		NewPasswordHash: "typed", Handle: "dan", TermsVersion: "v1",
-		Handoff: platformstore.NewToken{TokenHash: hex64('h'), ExpiresAt: now.Add(time.Hour)}}))
+		Handoff: platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('h'), ExpiresAt: now.Add(time.Hour)}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestInviteAccessChangedBeforeClaimOfPendingSignUp(t *testing.T) {
 	rec := &stagings{}
 	res, err := st.AcceptInvite(context.Background(), rec.params(platformstore.AcceptParams{TokenHash: hex64('i'), Now: now.Add(time.Minute),
 		PasswordMatches: func(string) bool { return false }, NewPasswordHash: "typed-at-accept",
-		Handoff: platformstore.NewToken{TokenHash: hex64('j'), ExpiresAt: now.Add(time.Hour)}}))
+		Handoff: platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('j'), ExpiresAt: now.Add(time.Hour)}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func TestInviteAccessChangeDuringStagingWaitsForTheAccept(t *testing.T) {
 	}}
 	_, err := st.AcceptInvite(context.Background(), rec.params(platformstore.AcceptParams{TokenHash: hex64('d'), Now: now.Add(time.Minute),
 		PasswordMatches: func(h string) bool { return h == "pw" },
-		Handoff:         platformstore.NewToken{TokenHash: hex64('h'), ExpiresAt: now.Add(time.Hour)}}))
+		Handoff:         platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('h'), ExpiresAt: now.Add(time.Hour)}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +285,7 @@ func TestInviteTwoAcceptsWithACutBetween(t *testing.T) {
 	accept := func(r *stagings) (platformstore.AcceptResult, error) {
 		return st.AcceptInvite(context.Background(), r.params(platformstore.AcceptParams{TokenHash: hex64('d'), Now: now.Add(time.Minute),
 			PasswordMatches: func(h string) bool { return h == "pw" },
-			Handoff:         platformstore.NewToken{TokenHash: hex64('h'), ExpiresAt: now.Add(time.Hour)}}))
+			Handoff:         platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('h'), ExpiresAt: now.Add(time.Hour)}}))
 	}
 	first, second := &stagings{}, &stagings{}
 	firstErr := make(chan error, 1)

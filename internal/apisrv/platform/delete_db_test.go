@@ -140,7 +140,10 @@ func TestPlatformDeleteAndRestoreTeam(t *testing.T) {
 			_, err := s.RenameTeam(ctx, &pb_admin.RenameTeamRequest{TeamSlug: "team2", NewName: "Other"})
 			return err
 		},
-		"enter": func() error { _, err := s.EnterTeam(ctx, &pb_admin.EnterTeamRequest{TeamSlug: "team2"}); return err },
+		"enter": func() error {
+			_, err := s.EnterTeam(ctx, &pb_admin.EnterTeamRequest{TeamSlug: "team2", Challenge: hsChallenge})
+			return err
+		},
 		"approve": func() error {
 			_, err := s.ApproveTeam(ctx, &pb_admin.ApproveTeamRequest{TeamSlug: "team2"})
 			return err

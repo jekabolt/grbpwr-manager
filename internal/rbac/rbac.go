@@ -1173,6 +1173,10 @@ var allowlist = map[string]entity.AccessLevel{
 	// Teams mode OFF keeps the old gate inside the handler — a legacy token, a super or accounts
 	// read, else the edge's exact refusal text — so prod answers byte for byte as before.
 	"ListTeamMembers": entity.AccessRead,
+	// LeaveTeam (accounts-flow P) — the profile's `leave`: every member ends their own membership of
+	// the calling team (no request field names a team or a person). The last working owner is
+	// refused in the store. Write class, so a read-only team's member is refused at the edge.
+	"LeaveTeam": entity.AccessWrite,
 	// GetTeamStorage (lane X11) — the settings row «used / cap» of the calling team: every member reads
 	// it (the edge resolves the team; nothing to act on). The cap changes only in the console.
 	"GetTeamStorage": entity.AccessRead,

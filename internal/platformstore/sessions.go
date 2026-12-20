@@ -13,15 +13,18 @@ import (
 	"github.com/jmoiron/sqlx"
 )
 
-// SessionActive reports whether the session exists and is not revoked. An unknown sid is not
-// active (a token whose session row is gone is refused).
+// SessionActive reports whether the session exists and is not revoked, and neither is the row it was
+// opened under (parent_sid: a root, a console, or the team session a bridged root came from). An
+// unknown sid is not active (a token whose session row is gone is refused), and so is one whose
+// parent row is gone: an operator's team session lives no longer than its console session.
 func (s *Store) SessionActive(ctx context.Context, sid string) (bool, error) {
 	if sid == "" {
 		return false, nil
 	}
 	var n int
-	if err := s.db.GetContext(ctx, &n,
-		`SELECT COUNT(*) FROM user_session WHERE sid = ? AND revoked_at IS NULL`, sid); err != nil {
+	if err := s.db.GetContext(ctx, &n, `SELECT COUNT(*) FROM user_session s
+LEFT JOIN user_session h ON h.sid = s.parent_sid AND h.user_id = s.user_id
+WHERE s.sid = ? AND s.revoked_at IS NULL AND (s.parent_sid IS NULL OR (h.sid IS NOT NULL AND h.revoked_at IS NULL))`, sid); err != nil {
 		return false, fmt.Errorf("platformstore: session: %w", err)
 	}
 	return n > 0, nil
@@ -158,10 +161,22 @@ WHERE sid = ? AND revoked_at IS NULL AND last_seen_at < ?`, now, sid, now.Add(-T
 
 // SessionLiveness is when an unrevoked session stops being live: a root session created at or
 // before RootNotBefore (its absolute lifetime), a team session at or before TeamNotBefore (its
-// token's lifetime; a team token is never renewed). Console sessions are never devices.
+// token's lifetime; a team token is never renewed). Console sessions are never devices, but a
+// console session created at or before ConsoleNotBefore (its token's fixed lifetime) is no head a
+// hand-off may still lean on (headLive). A zero value counts every session live.
 type SessionLiveness struct {
-	RootNotBefore time.Time
-	TeamNotBefore time.Time
+	RootNotBefore    time.Time
+	TeamNotBefore    time.Time
+	ConsoleNotBefore time.Time
+}
+
+// headLive: the session a hand-off was issued from (a root or a console session) is still within
+// its own lifetime, so the session the code opens can lean on it.
+func (l SessionLiveness) headLive(aud string, created time.Time) bool {
+	if aud == SessionConsole {
+		return created.After(l.ConsoleNotBefore)
+	}
+	return l.live(aud, created)
 }
 
 func (l SessionLiveness) live(aud string, created time.Time) bool {
