@@ -6,11 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/auth/jwt"
+	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
 	"github.com/jekabolt/grbpwr-manager/proto/gen/auth"
 	"google.golang.org/grpc/codes"
 )
@@ -435,10 +437,11 @@ func TestRootBridgeLimit(t *testing.T) {
 	wantCode(t, err, codes.ResourceExhausted, "one code over the hourly cap")
 }
 
-// A root the bridge opened is limited: it lists the person's teams, hands off into them and signs
+// A root the bridge opened is limited: it lists the person's teams, hands off into them, creates a
+// team and accepts its own invite (C10: the team header's `new workspace` and `join`), and signs
 // out; every other call that takes a root token is full_sign_in, which the page answers with the
-// site's own sign-in. Break the lock: a stolen team token, bridged, cannot create or join a team,
-// read or change the account, see or end its devices, or link Google.
+// site's own sign-in. Break the lock: a stolen team token, bridged, cannot use a join link, read or
+// change the account, see or end its devices, or link Google.
 func TestRootBridgeRootIsLimited(t *testing.T) {
 	f := newFlow(t)
 	seedBridge(t, f)
@@ -448,10 +451,6 @@ func TestRootBridgeRootIsLimited(t *testing.T) {
 	ctx := ctxFrom("10.9.0.1", "")
 
 	calls := map[string]func(tok string) error{
-		"CreateTeam": func(tok string) error {
-			_, err := f.svc.CreateTeam(ctx, tok, &auth.CreateTeamRequest{TeamName: "stolen", TeamSlug: "prof-stolen"})
-			return err
-		},
 		"JoinTeam": func(tok string) error {
 			_, err := f.svc.JoinTeam(ctx, tok, 31, &auth.JoinTeamRequest{})
 			return err
@@ -511,18 +510,45 @@ func TestRootBridgeRootIsLimited(t *testing.T) {
 	if _, err := f.svc.ListMySessions(ctx, annaRoot, &auth.ListMySessionsRequest{}); err != nil {
 		t.Fatalf("devices with the root's own sign-in: %v", err)
 	}
-	// What it may do: the list, a hand-off, sign-out (which ends it).
+	// What it may do: the list, a hand-off, a team of its own (the creator owns it), sign-out.
 	if lt, err := f.svc.ListMyTeams(ctx, root, &auth.ListMyTeamsRequest{}); err != nil || len(lt.GetTeams()) != 2 {
 		t.Fatalf("list with the bridged root = %v, %v", lt, err)
 	}
 	f.enter(root, "prof-beta")
+	ct, err := f.svc.CreateTeam(ctx, root, &auth.CreateTeamRequest{TeamName: "bridged", TeamSlug: "prof-bridged", TermsAccepted: true})
+	if err != nil || ct.GetTeam().GetSlug() != "prof-bridged" || ct.GetTeam().GetRole() != "owner" {
+		t.Fatalf("create with the bridged root = %v, %v", ct, err)
+	}
+	var owners int
+	if err := f.st.DB().Get(&owners, `SELECT COUNT(*) FROM team_member m JOIN team t ON t.id = m.team_id
+WHERE t.slug = 'prof-bridged' AND m.user_id = 301 AND m.role = 'owner' AND m.status = 'active'`); err != nil || owners != 1 {
+		t.Fatalf("owner of the bridged team = %d, %v", owners, err)
+	}
+	// Its chain's head signed out: no team, at the service and under the locks (bridgedHeadTx).
+	root2, root2SID := f.bridge(ctxFrom("10.9.0.1", "prof-alpha"), anna)
+	now := f.clock
+	if _, err := f.st.DB().Exec(`UPDATE user_session SET revoked_at = ? WHERE sid = ?`, now, profAnnaTeamSID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.svc.CreateTeam(ctx, root2, &auth.CreateTeamRequest{TeamName: "head out", TeamSlug: "prof-headout", TermsAccepted: true})
+	wantCode(t, err, codes.Unauthenticated, "create with a bridged root whose head signed out")
+	_, err = f.st.CreateTeam(context.Background(), platformstore.CreateTeamParams{
+		UserID: 301, RootSID: root2SID, RootNotBefore: now.Add(-RootSessionTTL),
+		Name: "head out", Slug: "prof-headout", Now: now, TermsVersion: f.svc.d.TermsVersion, TermsAccepted: true,
+	})
+	if !errors.Is(err, platformstore.ErrTokenInvalid) {
+		t.Fatalf("create under the locks with a bridged root whose head signed out = %v", err)
+	}
+	if _, err := f.st.DB().Exec(`UPDATE user_session SET revoked_at = NULL WHERE sid = ?`, profAnnaTeamSID); err != nil {
+		t.Fatal(err) // the head back: the sign-out below
+	}
 	if _, err := f.svc.SignOut(ctx, root, false); err != nil {
 		t.Fatal(err)
 	}
 	if f.revokedSIDs(rootSID) != 1 {
 		t.Fatal("sign-out did not end the bridged root")
 	}
-	_, err := f.svc.ListMyTeams(ctx, root, &auth.ListMyTeamsRequest{})
+	_, err = f.svc.ListMyTeams(ctx, root, &auth.ListMyTeamsRequest{})
 	wantCode(t, err, codes.Unauthenticated, "the bridged root after its sign-out")
 }
 

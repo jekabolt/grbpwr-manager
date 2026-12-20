@@ -27,12 +27,15 @@ func errSlugTaken() error {
 // rootCaller checks a root token: audience root, not legacy, its session live and opened less than
 // RootSessionTTL ago (absolute: a root session is never renewed), the account active. Every refusal
 // is the generic one, but a root opened by the bridge (IssueRootSignInCode), which is full_sign_in:
-// it lists the teams and hands off into them (rootCallerOf with bridged) and does nothing else.
+// it lists the teams, hands off into them, creates a team and accepts its own invite (rootCallerOf
+// with bridged) and does nothing else: the profile, the password, the email, the devices and the
+// account's deletion want the site's own sign-in.
 func (s *Service) rootCaller(ctx context.Context, token string) (platformstore.User, string, error) {
 	return s.rootCallerOf(ctx, token, false)
 }
 
-// rootCallerOf is rootCaller; bridged lets a bridged root through (ListMyTeams, IssueHandoff).
+// rootCallerOf is rootCaller; bridged lets a bridged root through (ListMyTeams, IssueHandoff,
+// CreateTeam, AcceptMyInvite).
 func (s *Service) rootCallerOf(ctx context.Context, token string, bridged bool) (platformstore.User, string, error) {
 	claims, err := jwt.VerifyTeamToken(s.d.JWT, token, &jwt.Expectations{Audience: jwt.AudRoot})
 	if err != nil || claims.Legacy || claims.Audience != jwt.AudRoot || claims.SessionID == "" || claims.UserID <= 0 {
@@ -153,14 +156,15 @@ func (s *Service) myInvites(ctx context.Context, userID int64) []*auth.InvitedTe
 
 // AcceptMyInvite joins a team the root session's account is invited to and hands the person into it:
 // the invite's letter is not needed, the root session proves the inbox (the account's email, verified,
-// is the invite's) and the person. A bridged root answers full_sign_in: the site's own log in first.
+// is the invite's) and the person. A bridged root may (the team header's `join`): its chain's head is
+// re-checked under the locks (platformstore.bridgedHeadTx).
 // The role, the rights and the first entry are the letter's (platformstore.AcceptMyInvite). The
 // hand-off hangs off the root session and is bound to the browser that asked (challenge).
 func (s *Service) AcceptMyInvite(ctx context.Context, rootToken string, req *auth.AcceptMyInviteRequest) (*auth.AcceptMyInviteResponse, error) {
 	if err := s.usable(); err != nil {
 		return nil, err
 	}
-	u, rootSID, err := s.rootCaller(ctx, rootToken)
+	u, rootSID, err := s.rootCallerOf(ctx, rootToken, true)
 	if err != nil {
 		return nil, err
 	}
@@ -249,7 +253,7 @@ func (s *Service) CreateTeam(ctx context.Context, rootToken string, req *auth.Cr
 	if err := s.usable(); err != nil {
 		return nil, err
 	}
-	u, rootSID, err := s.rootCaller(ctx, rootToken)
+	u, rootSID, err := s.rootCallerOf(ctx, rootToken, true)
 	if err != nil {
 		return nil, err
 	}

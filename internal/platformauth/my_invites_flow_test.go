@@ -182,16 +182,51 @@ func TestAcceptMyInvite(t *testing.T) {
 		t.Fatalf("memberships after the refusals: %d", n)
 	}
 
-	// A bridged root (the header's) asks for the site's own log in first.
+	// A bridged root (the header's `join`, C10) joins without the site's own log in: the same
+	// checks, the invite's role. Its chain's head signed out: refused at the service and under the
+	// locks (bridgedHeadTx), nothing reserved.
 	teamSI, err := j.teamSignIn("10.12.0.4", c2bEve, "eve-password-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	bridged, _ := j.bridge(ctxFrom("10.12.0.4", "c2b-home"), teamSI.GetToken())
+	bridged, bridgedSID := j.bridge(ctxFrom("10.12.0.4", "c2b-home"), teamSI.GetToken())
+	viaBridge := j.c2bTeam("c2b-bridge-in", "Bridge in", "active")
+	j.inviteTo(viaBridge, c2bEve, "member", viewRights, far)
+	headOut := j.c2bTeam("c2b-bridge-out", "Bridge out", "active")
+	headOutInvite := j.inviteTo(headOut, c2bEve, "member", viewRights, far)
 	lb, err := j.svc.ListMyTeams(ctx, bridged, &auth.ListMyTeamsRequest{})
-	wantInvites(t, lb, err, "c2b-other")
-	_, err = accept(bridged, "c2b-other")
-	wantKey(t, err, codes.FailedPrecondition, "full_sign_in", "join with a bridged root")
+	wantInvites(t, lb, err, "c2b-bridge-in", "c2b-bridge-out", "c2b-other")
+	jb, err := accept(bridged, "c2b-bridge-in")
+	if err != nil || jb.GetCode() == "" || jb.GetTeam().GetSlug() != "c2b-bridge-in" {
+		t.Fatalf("join with a bridged root = %v, %v", jb, err)
+	}
+	if st, role, _ := j.memberOf(viaBridge, c2bEve); st != "active" || role != "member" {
+		t.Fatalf("bridged join membership = %s %s", st, role)
+	}
+	var head string
+	if err := j.st.DB().Get(&head, `SELECT parent_sid FROM user_session WHERE sid = ?`, bridgedSID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.st.DB().Exec(`UPDATE user_session SET revoked_at = ? WHERE sid = ?`, j.clock, head); err != nil {
+		t.Fatal(err)
+	}
+	_, err = accept(bridged, "c2b-bridge-out")
+	wantCode(t, err, codes.Unauthenticated, "join with a bridged root whose head signed out")
+	_, err = j.st.AcceptMyInvite(context.Background(), platformstore.MyAcceptParams{
+		Root: platformstore.RootAccept{UserID: j.userID(c2bEve), SID: bridgedSID, NotBefore: j.clock.Add(-time.Hour)},
+		Slug: "c2b-bridge-out", Now: j.clock, Handoff: platformstore.NewToken{TokenHash: "c2bhash-head", ExpiresAt: j.clock.Add(time.Minute)},
+		Stage: j.svc.stageInvite, Enable: j.svc.enableInvite,
+	})
+	if !errors.Is(err, platformstore.ErrTokenInvalid) {
+		t.Fatalf("join under the locks with a bridged root whose head signed out = %v", err)
+	}
+	if n := j.count(`SELECT COUNT(*) FROM team_member m JOIN platform_user u ON u.id = m.user_id WHERE u.email = ? AND m.team_id = ?`, c2bEve, headOut); n != 0 {
+		t.Fatalf("memberships after the dead head: %d", n)
+	}
+	// the later checks list c2b-other alone
+	if _, err := j.st.DB().Exec(`UPDATE team_invite SET revoked_at = ? WHERE id = ?`, j.clock, headOutInvite); err != nil {
+		t.Fatal(err)
+	}
 
 	// A root session signed out between the check and the join: the store refuses (the re-check
 	// under the account's lock), nothing is reserved.

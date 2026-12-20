@@ -116,6 +116,10 @@ WHERE sid = ? AND user_id = ? AND aud = 'root' AND revoked_at IS NULL AND create
 		if len(rootSIDs) != 1 || rootSIDs[0] != p.RootSID {
 			return ErrTokenInvalid
 		}
+		// a bridged root (the team header's `new workspace`): its chain's head too
+		if err := bridgedHeadTx(ctx, tx, p.RootSID, u.ID); err != nil {
+			return err
+		}
 		var accepted sql.NullString
 		if err := tx.GetContext(ctx, &accepted, `SELECT terms_version FROM platform_user WHERE id = ?`, u.ID); err != nil {
 			return fmt.Errorf("platformstore: read terms: %w", err)

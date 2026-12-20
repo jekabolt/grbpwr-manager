@@ -189,3 +189,31 @@ FROM user_session WHERE sid = ? AND user_id = ? AND revoked_at IS NULL FOR SHARE
 	}
 	return o, heads[0], true, nil
 }
+
+// bridgedHeadTx, inside a transaction that already holds the root session rootSID (CreateTeam,
+// AcceptMyInvite), locks the head of its device chain FOR SHARE when the root is bridged (it has a
+// parent_sid): a sign-out or a password change of the team session the bridge opened from either
+// commits first and refuses the call (ErrTokenInvalid) or waits for it. The head's age was checked
+// with the token (RootSessionChain); a root of its own (no parent) passes.
+func bridgedHeadTx(ctx context.Context, tx *sqlx.Tx, rootSID string, userID int64) error {
+	var parents []sql.NullString
+	if err := tx.SelectContext(ctx, &parents, `SELECT parent_sid FROM user_session WHERE sid = ? AND user_id = ?`,
+		rootSID, userID); err != nil {
+		return fmt.Errorf("platformstore: root chain: %w", err)
+	}
+	if len(parents) != 1 {
+		return ErrTokenInvalid
+	}
+	if !parents[0].Valid {
+		return nil
+	}
+	var heads []string
+	if err := tx.SelectContext(ctx, &heads, `SELECT sid FROM user_session
+WHERE sid = ? AND user_id = ? AND revoked_at IS NULL FOR SHARE`, parents[0].String, userID); err != nil {
+		return fmt.Errorf("platformstore: root chain head: %w", err)
+	}
+	if len(heads) != 1 {
+		return ErrTokenInvalid
+	}
+	return nil
+}

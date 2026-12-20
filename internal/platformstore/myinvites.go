@@ -144,6 +144,10 @@ WHERE sid = ? AND user_id = ? AND aud = 'root' AND revoked_at IS NULL AND create
 	if len(sids) != 1 {
 		return AcceptResult{}, ErrTokenInvalid
 	}
+	// a bridged root (the team header's `join`): its chain's head too
+	if err := bridgedHeadTx(ctx, tx, root.SID, u.ID); err != nil {
+		return AcceptResult{}, err
+	}
 	var active int
 	if err := tx.GetContext(ctx, &active, `SELECT COUNT(*) FROM team_member
 WHERE team_id = ? AND user_id = ? AND status = 'active'`, inv.TeamID, u.ID); err != nil {
