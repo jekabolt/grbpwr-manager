@@ -106,19 +106,30 @@ WHERE template IN ('operator_setup','operator_alert') ORDER BY CAST(template AS 
 		t.Fatalf("no setup letter with the code among %d sent", len(fs.sent))
 	}
 
-	// The setup code lives as long as its ticket (the letter says «valid 10 min»): past it, Sweep blanks the code and a letter
-	// still queued fails instead of mailing a dead code.
+	// The setup code lives as long as its ticket (the letter says «valid 10 min»): a letter still
+	// queued past it fails instead of mailing a dead code.
 	if _, err := st.DB().ExecContext(ctx, `INSERT INTO platform_email (to_email, template, payload, status, created_at)
 VALUES (?, 'operator_setup', '{"code":"551200"}', 'pending', ?)`, "delivered+op-late@resend.dev", now.Add(-11*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.Sweep(ctx); err != nil {
-		t.Fatal(err)
-	}
+	// No Sweep first (Codex #182 pass 3, no. 1): claim itself refuses the dead code by its age.
 	if _, err := w.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if r := rowOf(t, st, "delivered+op-late@resend.dev"); r.Status != "failed" || strings.Contains(string(r.Payload), "551200") {
+	if r := rowOf(t, st, "delivered+op-late@resend.dev"); r.Status != "failed" || r.Attempts != 0 ||
+		r.LastErr.String != "expired before send" {
 		t.Fatalf("late setup letter = %+v", r)
+	}
+	for _, m := range fs.sent {
+		if strings.Contains(m.Text, spaced("551200")) {
+			t.Fatal("a dead setup code was mailed")
+		}
+	}
+	// Sweep still blanks it afterwards: no dead secret in plain text.
+	if _, err := w.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r := rowOf(t, st, "delivered+op-late@resend.dev"); strings.Contains(r.Payload, "551200") {
+		t.Fatalf("swept setup letter = %+v", r)
 	}
 }

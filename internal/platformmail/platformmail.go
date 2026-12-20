@@ -189,6 +189,8 @@ type outboxRow struct {
 	Template string `db:"template"`
 	Payload  []byte `db:"payload"`
 	Attempts int    `db:"attempts"`
+	// AgeUS is the row's age at claim time in microseconds (now − created_at, by the database).
+	AgeUS int64 `db:"age_us"`
 	// Suppressed is the suppression reason of the recipient ("" = none), read only for the letters
 	// that honour the list (SuppressionApplies).
 	Suppressed string `db:"suppressed"`
@@ -321,13 +323,14 @@ func (w *Worker) claim(ctx context.Context, afterID int64, now time.Time) (r out
 	}
 	defer func() { _ = tx.Rollback() }()
 	if err := tx.GetContext(ctx, &r, `SELECT e.id, e.to_email, e.template, e.payload, e.attempts,
+  TIMESTAMPDIFF(MICROSECOND, e.created_at, ?) AS age_us,
   COALESCE((SELECT s.reason FROM platform_mail_suppression s WHERE s.email = e.to_email
     AND s.last_at >= IF(s.reason = 'complaint', ?, ?)), '') AS suppressed,
   e.team_id IS NOT NULL AS team_letter,
   COALESCE((SELECT t.status FROM team t WHERE t.id = e.team_id), '') AS team_status
 FROM platform_email e
 WHERE e.status = 'pending' AND e.template IN (`+w.known+`) AND e.id > ? AND (e.next_attempt_at IS NULL OR e.next_attempt_at <= ?) AND (e.lease_until IS NULL OR e.lease_until <= ?)
-ORDER BY e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED`, now.Add(-w.suppressComplaintFor()), now.Add(-w.suppressBounceFor()), afterID, now, now); err != nil {
+ORDER BY e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED`, now, now.Add(-w.suppressComplaintFor()), now.Add(-w.suppressBounceFor()), afterID, now, now); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return outboxRow{}, m, lease, false, nil
 		}
@@ -356,7 +359,9 @@ ORDER BY e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED`, now.Add(-w.suppressComplaint
 			SuppressedError+r.Suppressed, r.ID)
 	}
 	var p Payload
-	if err := json.Unmarshal(r.Payload, &p); err != nil || !sendable(r.Template, p) {
+	// The way in is checked by its age here, before render and lease: Sweep blanks it only later.
+	if err := json.Unmarshal(r.Payload, &p); err != nil || !sendable(r.Template, p) ||
+		expired(r.Template, time.Duration(r.AgeUS)*time.Microsecond) {
 		return r, m, lease, true, set(`UPDATE platform_email SET status = 'failed', last_error = ?, lease_until = NULL WHERE id = ?`,
 			"expired before send", r.ID)
 	}
@@ -522,6 +527,13 @@ func sendable(kind string, p Payload) bool {
 	default:
 		return true
 	}
+}
+
+// expired reports whether a letter of this age carries a dead way in (letterTable's expiry; 0 =
+// nothing to expire). The token behind it dies at the same age, so the letter would open nothing.
+func expired(kind string, age time.Duration) bool {
+	e := letterTable[kind].expiry
+	return e > 0 && age >= e
 }
 
 // sweepSQL is Sweep's condition and its cut-offs: per expiry, the kinds whose way in lives that
