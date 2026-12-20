@@ -61,6 +61,7 @@ func newLookupRig(t *testing.T, st *platformstore.Store) *lookupRig {
 		t.Fatal(err)
 	}
 	w.SetClock(func() time.Time { return r.now })
+	w.lookup.since = r.now.Add(-lookupWarmup) // long started
 	r.w = w
 	return r
 }
@@ -73,7 +74,18 @@ func (r *lookupRig) worker() *Worker {
 		r.t.Fatal(err)
 	}
 	w.SetClock(func() time.Time { return r.now })
+	w.lookup.since = r.now.Add(-lookupWarmup)
 	return w
+}
+
+// dueAt is the letter's lookup_at: when it is asked about next, not valid when it never is.
+func (r *lookupRig) dueAt(to string) sql.NullTime {
+	r.t.Helper()
+	var at sql.NullTime
+	if err := r.st.DB().Get(&at, `SELECT lookup_at FROM platform_email WHERE to_email = ? ORDER BY id DESC LIMIT 1`, to); err != nil {
+		r.t.Fatal(err)
+	}
+	return at
 }
 
 func (r *lookupRig) step(to string) int {
@@ -230,7 +242,7 @@ func TestDeliveryLookup(t *testing.T) {
 			`UPDATE platform_email SET delivery = 'soft_bounce' WHERE to_email = 'soft@x.test'`,
 			`UPDATE platform_email SET delivery = 'bounced' WHERE to_email = 'hard@x.test'`,
 			`UPDATE platform_email SET delivery = 'undelivered' WHERE to_email = 'asked@x.test'`,
-			`UPDATE platform_email SET lookup_n = 5 WHERE to_email = 'done@x.test'`,
+			`UPDATE platform_email SET lookup_n = 5, lookup_at = NULL WHERE to_email = 'done@x.test'`,
 			`UPDATE platform_email SET status = 'failed' WHERE to_email = 'failed@x.test'`,
 		} {
 			if _, err := st.DB().Exec(q); err != nil {
@@ -244,6 +256,172 @@ func TestDeliveryLookup(t *testing.T) {
 		}
 		if len(r.fs.asked) != 0 {
 			t.Fatalf("asked about %v", r.fs.asked)
+		}
+		// A letter whose lookup is over leaves the schedule (and its index) at the next reading.
+		for _, to := range []string{"old@x.test", "soft@x.test", "hard@x.test", "asked@x.test", "failed@x.test", "signup@x.test"} {
+			if at := r.dueAt(to); at.Valid {
+				t.Errorf("%s still has lookup_at %s", to, at.Time)
+			}
+		}
+	})
+
+	t.Run("the send gives an invite its first question and nothing to any other letter", func(t *testing.T) {
+		r := newLookupRig(t, st)
+		start := r.now
+		r.send("inv@x.test", "invite")
+		r.send("ver@x.test", "verify")
+		if at := r.dueAt("inv@x.test"); !at.Valid || !at.Time.Equal(start.Add(lookupAges[0])) {
+			t.Fatalf("invite: lookup_at = %+v, want %s", at, start.Add(lookupAges[0]))
+		}
+		if at := r.dueAt("ver@x.test"); at.Valid {
+			t.Fatalf("verify: lookup_at = %s", at.Time)
+		}
+		// A sender that cannot be asked: no schedule at all.
+		r.w.sender = &r.fs.idSender
+		r.send("plain@x.test", "invite")
+		if at := r.dueAt("plain@x.test"); at.Valid {
+			t.Fatalf("a sender without the lookup: lookup_at = %s", at.Time)
+		}
+	})
+
+	t.Run("a process that has just started asks nothing for the warm-up", func(t *testing.T) {
+		r := newLookupRig(t, st)
+		start := r.now
+		const to = "warm@x.test"
+		id := r.send(to, "invite")
+		r.fs.state[id] = LetterState{LastEvent: "delivered", To: []string{to}}
+		r.w = r.worker()
+		r.w.lookup.since = time.Time{} // its first tick is the one below, at 5 minutes
+		for _, age := range []time.Duration{5 * time.Minute, 9 * time.Minute, 15*time.Minute - time.Second} {
+			if c, err := r.at(start, age, 2); err != nil || c != 0 || len(r.fs.asked) != 0 {
+				t.Fatalf("at %s inside the warm-up: changed %d, asked %d, err %v", age, c, len(r.fs.asked), err)
+			}
+		}
+		if c, err := r.at(start, 5*time.Minute+lookupWarmup, 2); err != nil || c != 1 || r.delivery(to) != DeliveryDelivered {
+			t.Fatalf("after the warm-up: changed %d, delivery %q, err %v", c, r.delivery(to), err)
+		}
+	})
+
+	t.Run("letters sent without a schedule (an older build) are taken in, within the hour", func(t *testing.T) {
+		r := newLookupRig(t, st)
+		start := r.now
+		old := r.send("oldbuild@x.test", "invite")
+		waited := r.send("oldwaited@x.test", "invite")
+		r.send("oldverify@x.test", "verify")
+		r.send("olddone@x.test", "invite")
+		r.send("oldout@x.test", "invite")
+		r.send("oldgone@x.test", "invite")
+		r.send("oldnoid@x.test", "invite")
+		for _, q := range []string{
+			`UPDATE platform_email SET lookup_at = NULL`,
+			`UPDATE platform_email SET created_at = created_at - INTERVAL 6 DAY WHERE to_email = 'oldwaited@x.test'`,
+			`UPDATE platform_email SET lookup_n = 5 WHERE to_email = 'olddone@x.test'`,
+			`UPDATE platform_email SET delivery = 'delivered' WHERE to_email = 'oldout@x.test'`,
+			`UPDATE platform_email SET sent_at = sent_at - INTERVAL 25 HOUR WHERE to_email = 'oldgone@x.test'`,
+			`UPDATE platform_email SET provider_id = NULL WHERE to_email = 'oldnoid@x.test'`,
+		} {
+			if _, err := st.DB().Exec(q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.fs.state[old] = LetterState{LastEvent: "bounced", To: []string{"oldbuild@x.test"}}
+		r.fs.state[waited] = LetterState{LastEvent: "delivered", To: []string{"oldwaited@x.test"}}
+		if c, err := r.at(start, 7*time.Hour, 6); err != nil || c != 2 || len(r.fs.asked) != 2 {
+			t.Fatalf("taken in: changed %d, asked %v, err %v", c, r.fs.asked, err)
+		}
+		if a, b := r.delivery("oldbuild@x.test"), r.delivery("oldwaited@x.test"); a != DeliveryUndelivered || b != DeliveryDelivered {
+			t.Fatalf("deliveries %q %q", a, b)
+		}
+		for _, to := range []string{"oldverify@x.test", "olddone@x.test", "oldout@x.test", "oldgone@x.test", "oldnoid@x.test"} {
+			if at := r.dueAt(to); at.Valid {
+				t.Errorf("%s was given lookup_at %s", to, at.Time)
+			}
+		}
+		// A letter such a build sends later is found at the next hourly pass, not before.
+		late := r.send("oldlate@x.test", "invite")
+		if _, err := st.DB().Exec(`UPDATE platform_email SET lookup_at = NULL WHERE to_email = 'oldlate@x.test'`); err != nil {
+			t.Fatal(err)
+		}
+		r.fs.state[late] = LetterState{LastEvent: "delivered", To: []string{"oldlate@x.test"}}
+		if c, err := r.at(start, 7*time.Hour+30*time.Minute, 2); err != nil || c != 0 || len(r.fs.asked) != 2 {
+			t.Fatalf("before the hourly pass: changed %d, asked %d, err %v", c, len(r.fs.asked), err)
+		}
+		if c, err := r.at(start, 8*time.Hour+time.Minute, 2); err != nil || c != 1 || r.delivery("oldlate@x.test") != DeliveryDelivered {
+			t.Fatalf("the hourly pass: changed %d, delivery %q, err %v", c, r.delivery("oldlate@x.test"), err)
+		}
+	})
+
+	t.Run("a question the provider failed to answer is asked again, the last one too", func(t *testing.T) {
+		r := newLookupRig(t, st)
+		start := r.now
+		const to = "last@x.test"
+		id := r.send(to, "invite")
+		r.fs.state[id] = LetterState{LastEvent: "sent", To: []string{to}}
+		for _, age := range []time.Duration{4 * time.Minute, 16 * time.Minute, 61 * time.Minute, 6*time.Hour + time.Minute} {
+			if _, err := r.at(start, age, 1); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if r.step(to) != 4 || len(r.fs.asked) != 4 {
+			t.Fatalf("before the last question: step %d, asked %d", r.step(to), len(r.fs.asked))
+		}
+		r.fs.fail = errors.New("provider answered 503")
+		if _, err := r.at(start, 23*time.Hour+time.Minute, 1); err == nil || r.step(to) != 4 || len(r.fs.asked) != 5 {
+			t.Fatalf("the failed last question: err %v, step %d, asked %d", err, r.step(to), len(r.fs.asked))
+		}
+		if at := r.dueAt(to); !at.Valid || !at.Time.Equal(start.Add(23*time.Hour+time.Minute+lookupLease)) {
+			t.Fatalf("after the failure: lookup_at %+v", at)
+		}
+		// The process restarts: its pause is forgotten, the letter's lease is not.
+		r.fs.fail = nil
+		r.fs.state[id] = LetterState{LastEvent: "bounced", To: []string{to}}
+		r.w = r.worker()
+		if c, err := r.at(start, 23*time.Hour+2*time.Minute, 2); err != nil || c != 0 || len(r.fs.asked) != 5 {
+			t.Fatalf("inside the lease: changed %d, asked %d, err %v", c, len(r.fs.asked), err)
+		}
+		if c, err := r.at(start, 23*time.Hour+4*time.Minute, 2); err != nil || c != 1 || r.delivery(to) != DeliveryUndelivered {
+			t.Fatalf("after the lease: changed %d, delivery %q, err %v", c, r.delivery(to), err)
+		}
+		if at := r.dueAt(to); at.Valid {
+			t.Fatalf("a letter with an outcome kept lookup_at %s", at.Time)
+		}
+	})
+
+	t.Run("a letter first asked about past its last age gets its question, after a failure too", func(t *testing.T) {
+		r := newLookupRig(t, st)
+		start := r.now
+		const to = "verylate@x.test"
+		id := r.send(to, "invite")
+		r.fs.state[id] = LetterState{LastEvent: "bounced", To: []string{to}}
+		r.fs.fail = errors.New("provider answered 500")
+		if _, err := r.at(start, 23*time.Hour+10*time.Minute, 1); err == nil || r.step(to) != 0 {
+			t.Fatalf("the failed question: err %v, step %d", err, r.step(to))
+		}
+		r.fs.fail = nil
+		if c, err := r.at(start, 23*time.Hour+10*time.Minute+lookupPause, 1); err != nil || c != 1 || r.delivery(to) != DeliveryUndelivered {
+			t.Fatalf("after the pause: changed %d, delivery %q, err %v", c, r.delivery(to), err)
+		}
+	})
+
+	t.Run("an instance that died while asking leaves the question to another, after its lease", func(t *testing.T) {
+		r := newLookupRig(t, st)
+		start := r.now
+		const to = "leased@x.test"
+		id := r.send(to, "invite")
+		r.fs.state[id] = LetterState{LastEvent: "delivered", To: []string{to}}
+		r.now = start.Add(4 * time.Minute)
+		if err := r.w.readLookups(context.Background(), r.now); err != nil || len(r.w.lookup.queue) != 1 {
+			t.Fatalf("queue = %d, %v", len(r.w.lookup.queue), err)
+		}
+		if mine, err := r.w.claimLookup(context.Background(), r.w.lookup.queue[0], r.now); err != nil || !mine {
+			t.Fatalf("claim = %t, %v", mine, err)
+		}
+		r.w = r.worker() // the first is gone; nothing was asked, nothing counted
+		if c, err := r.at(start, 5*time.Minute, 2); err != nil || c != 0 || len(r.fs.asked) != 0 {
+			t.Fatalf("inside the lease: changed %d, asked %d, err %v", c, len(r.fs.asked), err)
+		}
+		if c, err := r.at(start, 4*time.Minute+lookupLease+time.Minute, 2); err != nil || c != 1 || r.step(to) != 1 {
+			t.Fatalf("after the lease: changed %d, step %d, err %v", c, r.step(to), err)
 		}
 	})
 
@@ -440,8 +618,8 @@ func TestDeliveryLookup(t *testing.T) {
 		r.send("other@x.test", "invite")
 		r.fs.state[id] = LetterState{LastEvent: "delivered", To: []string{to}}
 		r.fs.fail = errors.New("provider answered 500")
-		if _, err := r.at(start, 4*time.Minute, 1); err == nil || len(r.fs.asked) != 1 {
-			t.Fatalf("failure: err %v, asked %d", err, len(r.fs.asked))
+		if _, err := r.at(start, 4*time.Minute, 1); err == nil || len(r.fs.asked) != 1 || r.step(to) != 0 {
+			t.Fatalf("failure: err %v, asked %d, step %d", err, len(r.fs.asked), r.step(to))
 		}
 		for _, age := range []time.Duration{5 * time.Minute, 10 * time.Minute, 18 * time.Minute} {
 			if _, err := r.at(start, age, 3); err != nil || len(r.fs.asked) != 1 {
@@ -476,18 +654,21 @@ func TestDeliveryLookup(t *testing.T) {
 		}
 	})
 
-	t.Run("one letter per call, the newest first, never more than a batch per reading", func(t *testing.T) {
+	t.Run("one letter per call, the longest due first, never more than a batch per reading", func(t *testing.T) {
 		r := newLookupRig(t, st)
 		start := r.now
-		var last string
+		var first string
 		for i := range lookupBatch + 5 {
 			to := "many" + string(rune('a'+i)) + "@x.test"
 			r.now = start.Add(time.Duration(i) * time.Second)
-			last = r.send(to, "invite")
-			r.fs.state[last] = LetterState{LastEvent: "delivered", To: []string{to}}
+			id := r.send(to, "invite")
+			if i == 0 {
+				first = id
+			}
+			r.fs.state[id] = LetterState{LastEvent: "delivered", To: []string{to}}
 		}
-		if c, _ := r.at(start, 5*time.Minute, 1); c != 1 || len(r.fs.asked) != 1 || r.fs.asked[0] != last {
-			t.Fatalf("first call: changed %d, asked %v, want the newest %q", c, r.fs.asked, last)
+		if c, _ := r.at(start, 5*time.Minute, 1); c != 1 || len(r.fs.asked) != 1 || r.fs.asked[0] != first {
+			t.Fatalf("first call: changed %d, asked %v, want the longest due %q", c, r.fs.asked, first)
 		}
 		// The same minute: the rest of the queued batch, then nothing until the next reading.
 		if c, _ := r.at(start, 5*time.Minute, lookupBatch+10); c != lookupBatch-1 || len(r.fs.asked) != lookupBatch {
@@ -554,8 +735,8 @@ func TestLookupAgesAndStates(t *testing.T) {
 	if lookupAges[len(lookupAges)-1] >= lookupWindow {
 		t.Fatal("the last asking falls outside the window")
 	}
-	if want := "CASE lookup_n WHEN 0 THEN 180000000 WHEN 1 THEN 900000000 WHEN 2 THEN 3600000000 WHEN 3 THEN 21600000000 WHEN 4 THEN 82800000000 END"; lookupDueSQL != want {
-		t.Fatalf("lookupDueSQL = %s", lookupDueSQL)
+	if lookupLease <= lookupTimeout || lookupLease >= lookupPause {
+		t.Fatal("the lease must outlast one question and end inside the pause after a failure")
 	}
 	// A bounce of an unknown kind is never the hard outcome and never lists an address by itself.
 	if d, reason, ok := classifyLastEvent(" Bounced "); !ok || d != DeliveryUndelivered || reason != "" || hardDelivery(d) {
@@ -614,5 +795,16 @@ func TestResendLastEvent(t *testing.T) {
 	code, body = http.StatusOK, `{"html":"`+secret+`", "last_event": 7`
 	if _, err := s.LastEvent(context.Background(), "re_1"); err == nil || strings.Contains(err.Error(), secret) {
 		t.Fatalf("broken answer = %v", err)
+	}
+}
+
+// The due letters are read by an index of their own (migration 0033).
+func TestLookupIndex(t *testing.T) {
+	st := openOutbox(t)
+	var n int
+	if err := st.DB().Get(&n, `SELECT COUNT(*) FROM information_schema.STATISTICS
+WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'platform_email' AND INDEX_NAME = 'idx_platform_email_lookup_at'
+  AND COLUMN_NAME = 'lookup_at' AND SEQ_IN_INDEX = 1`); err != nil || n != 1 {
+		t.Fatalf("idx_platform_email_lookup_at: %d, %v", n, err)
 	}
 }

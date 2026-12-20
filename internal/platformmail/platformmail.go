@@ -292,8 +292,8 @@ func (w *Worker) one(ctx context.Context, afterID int64) (id int64, changed bool
 	var perm *PermanentError
 	switch {
 	case serr == nil:
-		return r.ID, true, w.finish(ctx, r.ID, lease, `status = 'sent', sent_at = ?, last_error = NULL, provider_id = ?`, done,
-			nullable(providerID))
+		return r.ID, true, w.finish(ctx, r.ID, lease, `status = 'sent', sent_at = ?, last_error = NULL, provider_id = ?, lookup_at = ?`, done,
+			nullable(providerID), w.firstLookup(r.Template, providerID, done))
 	case errors.As(serr, &perm) || attempts >= maxAttempts:
 		slog.Default().ErrorContext(ctx, "platformmail: letter failed", slog.Int64("id", r.ID), slog.String("template", r.Template),
 			slog.String("err", truncate(serr.Error())))

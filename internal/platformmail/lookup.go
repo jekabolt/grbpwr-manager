@@ -2,6 +2,7 @@ package platformmail
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,34 +22,40 @@ import (
 // that still have no outcome: one letter per tick, a few times over the letter's first day, and
 // only where an event has not answered already.
 //
-// How many times a letter was asked about is kept in its row (platform_email.lookup_n) and taken
-// with a compare-and-set before the provider is called, so several instances of the service, or
-// one after a restart, ask about a letter once per step: five questions a letter at most, however
-// many processes run.
+// The schedule is in the letter's row, not in a process:
+//
+//   - platform_email.lookup_at is when the letter is asked about next, NULL once it never is again.
+//     The send sets it; the lookup reads the due rows by its index and nothing else.
+//   - Asking takes the row first by moving lookup_at a lease ahead, so of several instances one
+//     asks. The question is counted (lookup_n) only once the provider has answered it: a provider
+//     that failed, or a process that died while asking, leaves the same question to be asked again
+//     when the lease runs out. A letter is answered about lookupAges times at most.
+//
+// Nothing is asked for lookupWarmup after the process starts (see there).
 
 const (
 	lookupEvery   = time.Minute      // how often the due letters are read again
 	lookupBatch   = 20               // due letters queued per reading; one is asked about per tick
 	lookupWindow  = 24 * time.Hour   // an older letter is left as it is
+	lookupLease   = 2 * time.Minute  // how long a letter being asked about is kept from the others
 	lookupPause   = 15 * time.Minute // after the provider throttled or failed
 	lookupTimeout = 10 * time.Second
 	lookupBody    = 1 << 20 // the provider's answer carries the letter itself; ours are a few KB
+
+	// lookupWarmup: a process asks nothing for this long after it starts. The lookup writes an
+	// outcome and an event writes one too; both do it under a row lock (Apply), but a build older
+	// than the lookup applied events without one and could write a stale «delivered» over the
+	// lookup's outcome. During a rollout such a build still runs beside this one for a minute or
+	// two; by the end of the warm-up it is gone.
+	lookupWarmup = 10 * time.Minute
+	// lookupEnrollEvery: how often letters that were sent without a lookup_at are given one — the
+	// letters of a build older than the lookup, which sends without it.
+	lookupEnrollEvery = time.Hour
 )
 
-// lookupAges: a letter with no outcome is asked about when it is this old — step n at
+// lookupAges: a letter with no outcome is asked about when it is this old — question n at
 // lookupAges[n]. The first is late enough for an event to have come by itself.
 var lookupAges = []time.Duration{3 * time.Minute, 15 * time.Minute, time.Hour, 6 * time.Hour, 23 * time.Hour}
-
-// lookupDueSQL is the age in microseconds at which a letter at step lookup_n is due.
-var lookupDueSQL = func() string {
-	var b strings.Builder
-	b.WriteString("CASE lookup_n")
-	for i, a := range lookupAges {
-		fmt.Fprintf(&b, " WHEN %d THEN %d", i, a.Microseconds())
-	}
-	b.WriteString(" END")
-	return b.String()
-}()
 
 // DeliveryLookup is a Sender that can also say what became of a letter it accepted.
 type DeliveryLookup interface {
@@ -71,10 +78,12 @@ var ErrLookupUnknown = errors.New("platformmail: the provider does not know this
 // lookupState is what the loop goroutine keeps between ticks. None of it is the schedule: that is
 // in the rows.
 type lookupState struct {
-	queue   []lookupRow
-	readAt  time.Time
-	pauseTo time.Time
-	off     bool
+	since    time.Time // the first tick of this process; the warm-up counts from it
+	queue    []lookupRow
+	readAt   time.Time
+	enrollAt time.Time
+	pauseTo  time.Time
+	off      bool
 }
 
 type lookupRow struct {
@@ -82,14 +91,15 @@ type lookupRow struct {
 	ProviderID string  `db:"provider_id"`
 	To         string  `db:"to_email"`
 	Delivery   *string `db:"delivery"`
-	Step       int     `db:"lookup_n"`
+	// Step is how many questions about the letter the provider has answered.
+	Step int `db:"lookup_n"`
 	// AgeUS is the letter's age at reading time in microseconds (now − sent_at, by the database).
 	AgeUS int64 `db:"age_us"`
 }
 
-// lookupStep is the step a letter of this age stands at once it has just been asked about: the
-// number of lookupAges it has passed. A letter first seen late (the service was down, the lookup
-// is new) skips the questions it is too old for instead of being asked several times in a row.
+// lookupStep is how many questions a letter of this age is past: the number of lookupAges it has
+// reached. A letter first asked about late (the service was down, the provider was) skips the
+// questions it is too old for instead of being asked several times in a row.
 func lookupStep(age time.Duration) int {
 	n := 0
 	for _, a := range lookupAges {
@@ -98,6 +108,16 @@ func lookupStep(age time.Duration) int {
 		}
 	}
 	return n
+}
+
+// firstLookup is lookup_at of a letter sent just now: when it is first asked about, or nil for a
+// letter that never is — not an invite, sent without the provider's id, or by a sender that cannot
+// be asked.
+func (w *Worker) firstLookup(template, providerID string, sent time.Time) any {
+	if _, ok := w.sender.(DeliveryLookup); !ok || template != KindInvite || providerID == "" {
+		return nil
+	}
+	return sent.Add(lookupAges[0])
 }
 
 // classifyLastEvent maps the provider's last event of a letter to an outcome, as classify does for
@@ -126,19 +146,21 @@ func classifyLastEvent(last string) (delivery, reason string, ok bool) {
 
 // lookupOne asks the provider about one sent invite letter that is due and records what it
 // answers. changed reports whether an outcome was written. It does nothing when the sender cannot
-// be asked, the mailer is off, the provider's key cannot read letters, or the provider failed a
-// moment ago. Called from the loop only.
+// be asked, the mailer is off, the process has just started, the provider's key cannot read
+// letters, or the provider failed a moment ago. Called from the loop only.
 func (w *Worker) lookupOne(ctx context.Context) (changed bool, err error) {
 	lk, ok := w.sender.(DeliveryLookup)
-	if !ok || !w.canSend() || w.lookup.off {
+	if !ok || !w.canSend() {
 		return false, nil
 	}
 	now := w.clock()
-	if now.Before(w.lookup.pauseTo) {
+	if w.lookup.since.IsZero() {
+		w.lookup.since = now
+	}
+	if now.Sub(w.lookup.since) < lookupWarmup || now.Before(w.lookup.pauseTo) {
 		return false, nil
 	}
 	var r lookupRow
-	var age time.Duration
 	for {
 		if len(w.lookup.queue) == 0 {
 			if !w.lookup.readAt.IsZero() && now.Sub(w.lookup.readAt) < lookupEvery {
@@ -153,10 +175,7 @@ func (w *Worker) lookupOne(ctx context.Context) (changed bool, err error) {
 		}
 		r = w.lookup.queue[0]
 		w.lookup.queue = w.lookup.queue[1:]
-		age = time.Duration(r.AgeUS)*time.Microsecond + now.Sub(w.lookup.readAt)
-		// The question is taken before it is asked: of several instances reading the same
-		// letters, one asks. A question lost to a crash right here is not asked again.
-		mine, err := w.claimLookup(ctx, r, max(lookupStep(age), r.Step+1))
+		mine, err := w.claimLookup(ctx, r, now)
 		if err != nil {
 			return false, err
 		}
@@ -164,6 +183,9 @@ func (w *Worker) lookupOne(ctx context.Context) (changed bool, err error) {
 			break
 		}
 	}
+	age := time.Duration(r.AgeUS)*time.Microsecond + now.Sub(w.lookup.readAt)
+	// The question this answer settles: every age the letter has reached, one at least.
+	step := max(lookupStep(age), r.Step+1)
 
 	lctx, cancel := context.WithTimeout(ctx, lookupTimeout)
 	st, err := lk.LastEvent(lctx, r.ProviderID)
@@ -176,43 +198,50 @@ func (w *Worker) lookupOne(ctx context.Context) (changed bool, err error) {
 	case errors.Is(err, ErrLookupUnknown):
 		return false, w.endLookup(ctx, r.ID)
 	case err != nil:
-		// Throttled, down or unreachable: leave the provider alone for a while.
+		// Throttled, down or unreachable: leave the provider alone for a while. The question is
+		// not counted; the letter is due again when its lease runs out.
 		w.lookup.pauseTo, w.lookup.queue = now.Add(lookupPause), nil
 		return false, fmt.Errorf("platformmail: delivery lookup: %w", err)
 	}
 	delivery, reason, ok := classifyLastEvent(st.LastEvent)
 	if !ok {
-		return false, nil
+		return false, settleLookup(ctx, w.db, r, step) // nothing yet: ask again at the next age
 	}
 	if !recipientMatches(r.To, st.To) {
 		// The answer does not name this letter's address (or names none): the letter and its
 		// address are never judged by it.
 		return false, w.endLookup(ctx, r.ID)
 	}
-	if r.Delivery != nil && *r.Delivery == delivery {
-		return false, nil // still delayed
-	}
-	return w.recordLookup(ctx, r, delivery, reason, now)
+	return w.recordLookup(ctx, r, step, delivery, reason, now)
 }
 
-// recordLookup writes a looked-up outcome, and the address onto the list with it, in one
-// transaction. Only a letter that still has no outcome is written: an event that came while the
-// provider was being asked knows more (the kind of bounce) and stays.
-func (w *Worker) recordLookup(ctx context.Context, r lookupRow, delivery, reason string, now time.Time) (bool, error) {
+// recordLookup writes a looked-up outcome and what follows from it in one transaction: the address
+// onto the list, and the end of the letter's lookup — or, for «delayed», its next question. Only a
+// letter that still has no outcome is written: an event that came while the provider was being
+// asked knows more (the kind of bounce) and stays.
+func (w *Worker) recordLookup(ctx context.Context, r lookupRow, step int, delivery, reason string, now time.Time) (bool, error) {
 	tx, err := w.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("platformmail: record looked-up delivery: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	res, err := tx.ExecContext(ctx, `UPDATE platform_email SET delivery = ?, delivery_at = ?
-WHERE id = ? AND (delivery IS NULL OR delivery = 'delayed')`, delivery, now, r.ID)
+	var res sql.Result
+	if delivery == DeliveryDelayed {
+		// Not an end: the provider is still trying. Written once, asked about again.
+		res, err = tx.ExecContext(ctx, `UPDATE platform_email SET delivery = ?, delivery_at = ? WHERE id = ? AND delivery IS NULL`,
+			delivery, now, r.ID)
+		if err == nil {
+			err = settleLookup(ctx, tx, r, step)
+		}
+	} else {
+		res, err = tx.ExecContext(ctx, `UPDATE platform_email SET delivery = ?, delivery_at = ?, lookup_n = ?, lookup_at = NULL
+WHERE id = ? AND (delivery IS NULL OR delivery = 'delayed')`, delivery, now, min(step, len(lookupAges)), r.ID)
+	}
 	if err != nil {
 		return false, fmt.Errorf("platformmail: record looked-up delivery: %w", err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return false, nil
-	}
-	if reason != "" {
+	n, _ := res.RowsAffected()
+	if n == 1 && reason != "" {
 		if err := suppress(ctx, tx, r.To, reason, now); err != nil {
 			return false, err
 		}
@@ -220,16 +249,19 @@ WHERE id = ? AND (delivery IS NULL OR delivery = 'delayed')`, delivery, now, r.I
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("platformmail: record looked-up delivery: %w", err)
 	}
-	if reason != "" {
+	if n == 1 && reason != "" {
 		logSuppressed(ctx, reason, r.ID)
 	}
-	return true, nil
+	return n == 1, nil
 }
 
-// claimLookup moves the letter from the step it was read at to step, if nothing changed it since.
-func (w *Worker) claimLookup(ctx context.Context, r lookupRow, step int) (bool, error) {
-	res, err := w.db.ExecContext(ctx, `UPDATE platform_email SET lookup_n = ?
-WHERE id = ? AND lookup_n = ? AND status = 'sent' AND (delivery IS NULL OR delivery = 'delayed')`, min(step, len(lookupAges)), r.ID, r.Step)
+// claimLookup takes a due letter for this instance: lookup_at moves a lease ahead, if the letter is
+// still due, still at the question it was read at and still without an outcome. Nothing is counted
+// here; an instance that dies before the answer leaves the letter due again after the lease.
+func (w *Worker) claimLookup(ctx context.Context, r lookupRow, now time.Time) (bool, error) {
+	res, err := w.db.ExecContext(ctx, `UPDATE platform_email SET lookup_at = ?
+WHERE id = ? AND lookup_n = ? AND lookup_at <= ? AND status = 'sent' AND (delivery IS NULL OR delivery = 'delayed')`,
+		now.Add(lookupLease), r.ID, r.Step, now)
 	if err != nil {
 		return false, fmt.Errorf("platformmail: take a delivery lookup: %w", err)
 	}
@@ -237,32 +269,82 @@ WHERE id = ? AND lookup_n = ? AND status = 'sent' AND (delivery IS NULL OR deliv
 	return n == 1, nil
 }
 
+// settleLookup counts an answered question: the letter stands at step and is asked about again
+// when it is lookupAges[step] old — never, past the last age. It does nothing if the question was
+// settled meanwhile (another instance asked it too after a lost lease).
+func settleLookup(ctx context.Context, db sqlx.ExecerContext, r lookupRow, step int) error {
+	var err error
+	if step >= len(lookupAges) {
+		_, err = db.ExecContext(ctx, `UPDATE platform_email SET lookup_n = ?, lookup_at = NULL WHERE id = ? AND lookup_n = ?`,
+			len(lookupAges), r.ID, r.Step)
+	} else {
+		_, err = db.ExecContext(ctx, `UPDATE platform_email SET lookup_n = ?, lookup_at = TIMESTAMPADD(MICROSECOND, ?, sent_at)
+WHERE id = ? AND lookup_n = ?`, step, lookupAges[step].Microseconds(), r.ID, r.Step)
+	}
+	if err != nil {
+		return fmt.Errorf("platformmail: settle a delivery lookup: %w", err)
+	}
+	return nil
+}
+
 // endLookup: this letter is not asked about again.
 func (w *Worker) endLookup(ctx context.Context, id int64) error {
-	if _, err := w.db.ExecContext(ctx, `UPDATE platform_email SET lookup_n = ? WHERE id = ?`, len(lookupAges), id); err != nil {
+	if _, err := w.db.ExecContext(ctx, `UPDATE platform_email SET lookup_n = ?, lookup_at = NULL WHERE id = ?`, len(lookupAges), id); err != nil {
 		return fmt.Errorf("platformmail: end a delivery lookup: %w", err)
 	}
 	return nil
 }
 
-// readLookups queues the invite letters that are due: sent, with the provider's id, inside the
-// window, without an outcome (or only «delayed»), and old enough for the step they stand at.
-// Newest first: a fresh invite is the one somebody is looking at; a due letter that did not fit
-// stays due for the next reading.
+// readLookups queues the letters that are due, the longest due first, after tidying the schedule:
+// a due letter whose lookup is over (it has an outcome, or left the window) loses its lookup_at,
+// and once an hour the letters sent without one get it.
+//
+// The due letters are read by idx_platform_email_lookup_at alone: the index holds the letters
+// still to be asked about, a handful, and they come out of it in order.
+func (w *Worker) readLookups(ctx context.Context, now time.Time) error {
+	w.lookup.readAt = now
+	oldest := now.Add(-lookupWindow)
+	if _, err := w.db.ExecContext(ctx, `UPDATE platform_email SET lookup_at = NULL
+WHERE lookup_at <= ? AND (status <> 'sent' OR sent_at IS NULL OR sent_at <= ? OR (delivery IS NOT NULL AND delivery <> 'delayed'))`,
+		now, oldest); err != nil {
+		return fmt.Errorf("platformmail: close delivery lookups: %w", err)
+	}
+	if w.lookup.off {
+		return nil
+	}
+	if w.lookup.enrollAt.IsZero() || now.Sub(w.lookup.enrollAt) >= lookupEnrollEvery {
+		if err := w.enrollLookups(ctx, now); err != nil {
+			return err
+		}
+		w.lookup.enrollAt = now
+	}
+	if err := w.db.SelectContext(ctx, &w.lookup.queue, `SELECT id, provider_id, to_email, delivery, lookup_n,
+  TIMESTAMPDIFF(MICROSECOND, sent_at, ?) AS age_us
+FROM platform_email
+WHERE lookup_at <= ? AND status = 'sent' AND provider_id IS NOT NULL AND provider_id <> ''
+  AND (delivery IS NULL OR delivery = 'delayed') AND sent_at > ?
+ORDER BY lookup_at, id LIMIT ?`, now, now, oldest, lookupBatch); err != nil {
+		return fmt.Errorf("platformmail: read delivery lookups: %w", err)
+	}
+	return nil
+}
+
+// enrollLookups gives a lookup_at to the invite letters that were sent without one and are still
+// inside the window with no outcome: the letters of a build older than the lookup (it sends
+// without lookup_at), during a rollout or after a rollback. A letter this build sent has one from
+// the start; a letter whose lookup ended has lookup_n past 0 or an outcome, and is not taken.
 //
 // created_at bounds the read through idx_platform_email_template_created: a letter is sent before
 // its kind's expiry or not at all, so a letter sent inside the window was queued no earlier than
 // the window plus that expiry ago.
-func (w *Worker) readLookups(ctx context.Context, now time.Time) error {
-	w.lookup.readAt = now
-	return w.db.SelectContext(ctx, &w.lookup.queue, `SELECT id, provider_id, to_email, delivery, lookup_n,
-  TIMESTAMPDIFF(MICROSECOND, sent_at, ?) AS age_us
-FROM platform_email
-WHERE template = 'invite' AND created_at > ? AND status = 'sent' AND provider_id IS NOT NULL AND provider_id <> ''
-  AND (delivery IS NULL OR delivery = 'delayed') AND sent_at > ? AND lookup_n < ?
-  AND TIMESTAMPDIFF(MICROSECOND, sent_at, ?) >= `+lookupDueSQL+`
-ORDER BY sent_at DESC, id DESC LIMIT ?`,
-		now, now.Add(-lookupWindow-letterTable[KindInvite].expiry), now.Add(-lookupWindow), len(lookupAges), now, lookupBatch)
+func (w *Worker) enrollLookups(ctx context.Context, now time.Time) error {
+	if _, err := w.db.ExecContext(ctx, `UPDATE platform_email SET lookup_at = TIMESTAMPADD(MICROSECOND, ?, sent_at)
+WHERE template = 'invite' AND created_at > ? AND status = 'sent' AND lookup_at IS NULL AND lookup_n = 0
+  AND provider_id IS NOT NULL AND provider_id <> '' AND (delivery IS NULL OR delivery = 'delayed') AND sent_at > ?`,
+		lookupAges[0].Microseconds(), now.Add(-lookupWindow-letterTable[KindInvite].expiry), now.Add(-lookupWindow)); err != nil {
+		return fmt.Errorf("platformmail: enroll delivery lookups: %w", err)
+	}
+	return nil
 }
 
 // suppress puts an address on the list. A complaint outranks a bounce; the first time stays.
