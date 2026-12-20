@@ -51,7 +51,7 @@ func TestLegacyCredGenNeedsLiveMember(t *testing.T) {
 	execAll(t, st, `UPDATE platform_user SET status = 'active' WHERE id = `+itoa(helper))
 
 	// helper leaves team #1 by themself.
-	if _, err := st.RemoveMember(ctx, platformstore.MemberChangeParams{TeamID: 1, UserID: helper,
+	if _, err := st.LeaveTeam(ctx, platformstore.MemberChangeParams{TeamID: 1, UserID: helper,
 		Actor: platformstore.Actor{UserID: helper}, MirrorOwners: platformstore.Mirror(boss, helper), Now: now}); err != nil {
 		t.Fatalf("leave: %v", err)
 	}

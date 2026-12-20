@@ -953,7 +953,10 @@ func (s *Server) LeaveTeam(ctx context.Context, _ *pb_admin.LeaveTeamRequest) (*
 	if err != nil {
 		return nil, peopleErr(ctx, "leave team", err)
 	}
-	s.dropSessions(ch.RevokedSessions)
+	// As a removal: the revoked sids, the old team #1 credential generation and the account's auth
+	// cache are dropped on this instance before the admins row write, which may fail.
+	s.dropChange(ch)
+	s.invalidateAccountAuth(ch.Handle)
 	// Fail closed: a team #1 token without a session is checked against this admins row only, so
 	// the leave is not done while the row works. The membership is gone already: the call answers
 	// the error.

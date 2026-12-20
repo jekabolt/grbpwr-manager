@@ -31,6 +31,9 @@ func TestLeaveTeamFailsClosed(t *testing.T) {
 	repo.EXPECT().Admin().Return(adm).Maybe()
 	s := &Server{repo: repo}
 	s.SetPlatform(st, cfg)
+	var credsDropped, authDropped []string
+	s.SetCredentialsInvalidator(func(h string) { credsDropped = append(credsDropped, h) })
+	s.SetAdminAuthInvalidator(func(h string) { authDropped = append(authDropped, h) })
 
 	acme := tenant.Team{ID: 2, Slug: "acme", Name: "Acme", DBName: "lk_t_acme0001", Status: tenant.StatusActive}
 	ctx := authsrv.PutAdminUsername(context.Background(), "bob")
@@ -49,6 +52,10 @@ func TestLeaveTeamFailsClosed(t *testing.T) {
 	_, err := s.LeaveTeam(bob, &pb_admin.LeaveTeamRequest{})
 	require.Equal(t, "Internal internal error", msg(err))
 	require.Zero(t, members())
+	// As a removal (Codex on #183, finding 8): the old generation and the auth cache are dropped on
+	// this instance even though the row write failed, so the old token is refused here at once.
+	require.Equal(t, []string{"bob"}, credsDropped)
+	require.Equal(t, []string{"bob"}, authDropped)
 }
 
 // TestLeaveTeamTryAgain: LeaveTeam runs in changeMember's shared victim retry (inTxRetry, #184); a

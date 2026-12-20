@@ -134,22 +134,6 @@ func (s *Server) legacyCredentials(ctx context.Context, username, tenantHash str
 	return c.Hash, c.Gen, c.Owner, nil
 }
 
-// legacySuper is the super claim of a re-issued legacy token in teams mode: the admins row's flag
-// AND a team #1 owner now (Codex on #183, finding 5: a demotion commits before its mirror write; a
-// failed mirror must not leave a super login). A failed lookup is not super, nor is a row with no
-// team #1 member behind it.
-func (s *Server) legacySuper(ctx context.Context, username string, rowSuper bool) bool {
-	if !rowSuper || s.creds == nil {
-		return rowSuper
-	}
-	c, linked, err := s.creds.TeamOneCredentials(ctx, username)
-	if err != nil {
-		slog.Default().ErrorContext(ctx, "token: control plane role lookup failed", slog.String("err", err.Error()))
-		return false
-	}
-	return linked && !c.Disabled && c.Owner
-}
-
 // issueOpts is jwtIssueOpts plus the credential generation of a legacy team #1 token (claim cg,
 // written only above 0, so mode off mints the same token as before).
 func (s *Server) issueOpts(gen int64) *jwt.IssueOpts {
