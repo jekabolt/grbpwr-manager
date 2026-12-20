@@ -85,6 +85,19 @@ func (p *ColorwayDevelopmentPatch) WritesMainHex() bool {
 	return p != nil && (p.Colours != nil || p.DevHex != nil)
 }
 
+// MainHex is the main colour's hex as this patch states it: the palette's main colour when the
+// patch writes a palette, else the development dev_hex it writes, trimmed; "" when it states none
+// (or states an empty one — WritesMainHex tells those apart).
+func (p *ColorwayDevelopmentPatch) MainHex() string {
+	if main := p.MainColour(); main != nil {
+		return strings.TrimSpace(main.Hex)
+	}
+	if p != nil && p.DevHex != nil {
+		return strings.TrimSpace(*p.DevHex)
+	}
+	return ""
+}
+
 // TouchesLabDip reports whether the patch changes any lab-dip field — i.e. whether the round journal
 // (product_lab_dip_round) has anything to record. A patch that only renames the colourway does not
 // open a round.

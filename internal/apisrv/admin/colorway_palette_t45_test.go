@@ -64,6 +64,11 @@ func t45Server(t *testing.T) *t45Rig {
 	repo.EXPECT().Cache().Return(dict).Maybe()
 	hero.EXPECT().RefreshHero(mock.Anything).Return(nil).Maybe()
 	dict.EXPECT().GetDictionaryInfo(mock.Anything).Return(t45Dictionary(), nil).Maybe()
+	// The colourway handlers check the dictionary is fresh before resolving a family; revisions the
+	// cache already holds (none) read as fresh, so the seeded dictionary stays.
+	revs := mocks.NewMockDictionary(t)
+	repo.EXPECT().Dictionary().Return(revs).Maybe()
+	revs.EXPECT().GetDictionaryRevisions(mock.Anything).Return(map[entity.DictionaryNamespace]int64{}, nil).Maybe()
 	re.EXPECT().RevalidateAll(mock.Anything, mock.Anything).Return(nil).Maybe()
 	return &t45Rig{
 		s: &Server{
@@ -229,11 +234,12 @@ func TestUpdateColorwayDevelopmentOnlyMaskWritesNoMerchandising(t *testing.T) {
 	require.Equal(t, []int{5}, gotMedia)
 }
 
-// A merchandising write with an empty family re-proposes it from the main hex the request writes —
-// the palette's main colour, else dev_hex (dictionaries rework: the same main hex a create proposes
-// from); a request that writes no hex leaves it empty, and the store proposes it from the STORED main
-// hex or keeps the stored family. MUTATION: resolve only with a palette — the second call stays empty.
-func TestUpdateColorwayReproposesTheFamilyFromTheMainHex(t *testing.T) {
+// On update the API never proposes a family: an empty or unknown one reaches the store empty even
+// when the request writes a main hex (palette or dev_hex) — only the store knows the stored family
+// and hex, and keeps the family unless the hex changes (storedFamilyOnUpdate). A valid code is kept
+// and the own name still becomes the display name. MUTATION: resolve the update with the request's
+// main hex — the first two calls come back NAV instead of empty.
+func TestUpdateColorwayLeavesAnUnnamedFamilyToTheStore(t *testing.T) {
 	r := t45Server(t)
 	var calls []*entity.ColorwayInsert
 	r.products.EXPECT().UpdateColorway(mock.Anything, 41, 7, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
@@ -256,8 +262,9 @@ func TestUpdateColorwayReproposesTheFamilyFromTheMainHex(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.Len(t, calls, 4)
-	require.Equal(t, "NAV", calls[0].ProductBodyInsert.ColorCode)
-	require.Equal(t, "NAV", calls[1].ProductBodyInsert.ColorCode, "dev_hex is the main hex without a palette")
+	require.Empty(t, calls[0].ProductBodyInsert.ColorCode, "a palette hex does not propose a family on update")
+	require.Equal(t, "ink", calls[0].ProductBodyInsert.Color, "the own name is still settled")
+	require.Empty(t, calls[1].ProductBodyInsert.ColorCode, "nor does a dev_hex")
 	require.Empty(t, calls[2].ProductBodyInsert.ColorCode, "no hex in the request: the store decides")
 	require.Equal(t, "WHT", calls[3].ProductBodyInsert.ColorCode)
 }

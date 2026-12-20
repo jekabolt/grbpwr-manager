@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jekabolt/grbpwr-manager/internal/cache"
 	"github.com/jekabolt/grbpwr-manager/internal/dependency"
@@ -158,8 +159,8 @@ func requireSellableStyle(ctx context.Context, db dependency.DB, styleID int) er
 // T45:
 //   - prd == nil writes the development block ALONE (an update_mask entirely under `development`):
 //     the merch row, translations, media, tags and prices are not touched;
-//   - an empty family (prd.ProductBodyInsert.ColorCode) is the nearest one to the stored main hex
-//     when the write does not state the hex itself, else the stored family (storedFamilyOnUpdate);
+//   - an empty family (prd.ProductBodyInsert.ColorCode) keeps the stored one, unless the write
+//     changes the main hex — then the nearest family to the new hex (storedFamilyOnUpdate);
 //   - the SKU colour token is immutable: an echo that differs from the stored token is refused with a
 //     field violation, and a family change no longer moves the SKU (the SKU is built from the token);
 //   - a row an older binary inserted (token NULL) gets its token pinned first (pinLegacySkuToken);
@@ -228,7 +229,7 @@ func (s *Store) UpdateColorway(ctx context.Context, colorwayID, expectedVersion 
 						"send it empty or unchanged")
 			}
 			if prd.ProductBodyInsert.ColorCode == "" {
-				prd.ProductBodyInsert.ColorCode = storedFamilyOnUpdate(ctx, cur.ColorCode, cur.DevHex, dev)
+				prd.ProductBodyInsert.ColorCode = storedFamilyOnUpdate(cur.ColorCode, cur.DevHex, dev, cache.ColorDictFor(ctx).All())
 			}
 			if !prd.ProductBodyInsert.SalePercentage.Valid || prd.ProductBodyInsert.SalePercentage.Decimal.LessThan(decimal.Zero) {
 				prd.ProductBodyInsert.SalePercentage = decimal.NullDecimal{Valid: true, Decimal: decimal.NewFromFloat(0)}
@@ -303,16 +304,22 @@ func (s *Store) UpdateColorway(ctx context.Context, colorwayID, expectedVersion 
 	return newLockVersion, nil
 }
 
-// storedFamilyOnUpdate is the family an UpdateColorway keeps when the request names none (the API
-// already proposed one from the request's own main hex when it had one): the nearest non-archived
-// dictionary family to the STORED main hex (product.dev_hex, the palette's main-colour mirror) —
-// unless this write states the main hex itself (a palette or a dev_hex, even an empty one), which
-// the stored value no longer describes — else the stored family.
-func storedFamilyOnUpdate(ctx context.Context, storedFamily string, storedHex sql.NullString, dev *entity.ColorwayDevelopmentPatch) string {
-	if dev.WritesMainHex() || !storedHex.Valid {
+// storedFamilyOnUpdate is the family an UpdateColorway files the colourway under when the request
+// names none (the API leaves that to the store on update). The stored family stays — it may be one
+// the owner picked by hand that is not the nearest (prod: «Classic White» #F5F5F0 under WHT, not
+// OFW) — unless this write changes the main hex: a palette or dev_hex whose hex differs from the
+// stored product.dev_hex (the palette's main-colour mirror; trimmed, case-insensitive; a NULL or
+// blank stored hex differs from any stated one). Then it is the non-archived dictionary family
+// nearest to the NEW hex, and still the stored family when nothing can be compared.
+func storedFamilyOnUpdate(storedFamily string, storedHex sql.NullString, dev *entity.ColorwayDevelopmentPatch, colors []entity.Color) string {
+	if !dev.WritesMainHex() {
 		return storedFamily
 	}
-	if nearest, ok := entity.NearestColourFamily(storedHex.String, cache.ColorDictFor(ctx).All()); ok {
+	newHex := dev.MainHex()
+	if strings.EqualFold(newHex, strings.TrimSpace(storedHex.String)) {
+		return storedFamily // the same main hex re-sent (or blank both times)
+	}
+	if nearest, ok := entity.NearestColourFamily(newHex, colors); ok {
 		return nearest.Code
 	}
 	return storedFamily

@@ -250,8 +250,10 @@ func convertMerchInsertToEntity(m *pb_common.ColorwayMerchandisingInsert, countr
 // by lightness, colours by hue first); else, on create, the UNK placeholder
 // (entity.ColorCodeUnknown, seeded by 0130 in every team database) — and a colourway with no name
 // from any source and no family is refused with a field violation development.name/name_required.
-// On update (create=false) with no usable hex the family stays empty: the store then proposes it
-// from the STORED main hex, or keeps the stored family.
+// On update (create=false) mainHex is not consulted and an unnamed family stays empty: only the
+// store knows the stored family and main hex, and it decides there (storedFamilyOnUpdate: the stored
+// family stays unless the write changes the main hex) — a family the owner picked by hand is never
+// moved by a save that does not change the main colour.
 //
 // prd.Color — the name the colourway goes by before the store derives product.color — is its own
 // name whenever it has one; the family's dictionary name is lent only to a colourway with none (the
@@ -265,7 +267,7 @@ func ResolveColorwayFamily(prd *entity.ColorwayInsert, mainHex, ownName string, 
 	if ownName != "" {
 		body.Color = ownName
 	}
-	if body.ColorCode != "" {
+	if body.ColorCode != "" || !create {
 		return nil
 	}
 	if nearest, ok := entity.NearestColourFamily(mainHex, colors.All()); ok {
@@ -273,9 +275,6 @@ func ResolveColorwayFamily(prd *entity.ColorwayInsert, mainHex, ownName string, 
 		if ownName == "" {
 			body.Color = nearest.Name
 		}
-		return nil
-	}
-	if !create {
 		return nil
 	}
 	if ownName == "" {
@@ -294,13 +293,7 @@ func ResolveColorwayFamily(prd *entity.ColorwayInsert, mainHex, ownName string, 
 // ColorwayMainHex is the hex a family is proposed from: the palette's main colour when the patch
 // writes a palette, else the development dev_hex it writes, else "".
 func ColorwayMainHex(dev *entity.ColorwayDevelopmentPatch) string {
-	if main := dev.MainColour(); main != nil {
-		return main.Hex
-	}
-	if dev != nil && dev.DevHex != nil {
-		return strings.TrimSpace(*dev.DevHex)
-	}
-	return ""
+	return dev.MainHex()
 }
 
 // BuildColorwayInsertEntity assembles the colourway-owned write entity from the decomposed

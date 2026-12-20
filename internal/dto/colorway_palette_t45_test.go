@@ -169,6 +169,12 @@ func TestResolveColorwayFamily(t *testing.T) {
 	requireFieldViolation(t, ResolveColorwayFamily(prd, "", "  ", true, testColors), "development.name", "name_required")
 	require.NoError(t, ResolveColorwayFamily(prd, "", "", false, testColors), "update: empty = the store decides")
 	require.Empty(t, prd.ProductBodyInsert.ColorCode)
+	// update with a hex: still no family proposed (the store compares it with the stored hex), but
+	// the own name is settled.
+	prd = &entity.ColorwayInsert{}
+	require.NoError(t, ResolveColorwayFamily(prd, "#1F2A44", " Ink ", false, testColors))
+	require.Empty(t, prd.ProductBodyInsert.ColorCode, "update: the family is the store's to decide")
+	require.Equal(t, "Ink", prd.ProductBodyInsert.Color)
 
 	// UNK missing from the dictionary is an internal error, never an invented code.
 	noUnk := cache.NewColorDict([]entity.Color{{ID: 1, Code: "BLK", Name: "black", Hex: sql.NullString{String: "#000000", Valid: true}}})
