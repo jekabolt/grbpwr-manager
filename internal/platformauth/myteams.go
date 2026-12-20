@@ -3,6 +3,7 @@ package platformauth
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strconv"
 	"strings"
 
@@ -63,10 +64,15 @@ func (s *Service) LogoURL(slug, sha string) string {
 }
 
 // teamRefs is the list a root answer carries: review shown awaiting approval (not ready),
-// provisioning not ready, suspended read-only, each with its role and logo.
+// provisioning not ready, suspended read-only, each with its role and logo. The logo's address only
+// for a team a person may enter now: the logo endpoint serves no other (an empty square otherwise).
 func (s *Service) teamRefs(teams []platformstore.MemberTeam) []*auth.TeamRef {
 	out := make([]*auth.TeamRef, 0, len(teams))
 	for _, t := range teams {
+		logo := ""
+		if tenant.Status(t.Status).Enterable() {
+			logo = s.LogoURL(t.Slug, t.LogoSHA)
+		}
 		out = append(out, &auth.TeamRef{
 			Slug:             t.Slug,
 			Name:             t.Name,
@@ -74,7 +80,7 @@ func (s *Service) teamRefs(teams []platformstore.MemberTeam) []*auth.TeamRef {
 			ReadOnly:         t.Status == string(tenant.StatusSuspended),
 			Ready:            t.Status != string(tenant.StatusProvisioning) && t.Status != string(tenant.StatusReview),
 			AwaitingApproval: t.Status == string(tenant.StatusReview),
-			LogoUrl:          s.LogoURL(t.Slug, t.LogoSHA),
+			LogoUrl:          logo,
 		})
 	}
 	return out
@@ -127,6 +133,110 @@ func (s *Service) ListMyTeams(ctx context.Context, rootToken string, _ *auth.Lis
 		CanCreateTeam: my.Status == platformstore.UserActive,
 		TermsNeeded:   my.TermsVersion != s.d.TermsVersion,
 		Name:          platformstore.DisplayName(my.FirstName, my.LastName),
+		Invites:       s.myInvites(ctx, u.ID),
+	}, nil
+}
+
+// myInvites is ListMyTeamsResponse.invites; a failed read leaves them out (the teams still list).
+func (s *Service) myInvites(ctx context.Context, userID int64) []*auth.InvitedTeam {
+	inv, err := s.d.Store.MyInvites(ctx, userID, s.now())
+	if err != nil {
+		s.log(ctx, "my invites", err)
+		return nil
+	}
+	out := make([]*auth.InvitedTeam, 0, len(inv))
+	for _, t := range inv {
+		out = append(out, &auth.InvitedTeam{Slug: t.Slug, Name: t.Name, LogoUrl: s.LogoURL(t.Slug, t.LogoSHA)})
+	}
+	return out
+}
+
+// AcceptMyInvite joins a team the root session's account is invited to and hands the person into it:
+// the invite's letter is not needed, the root session proves the inbox (the account's email, verified,
+// is the invite's) and the person. A bridged root answers full_sign_in: the site's own log in first.
+// The role, the rights and the first entry are the letter's (platformstore.AcceptMyInvite). The
+// hand-off hangs off the root session and is bound to the browser that asked (challenge).
+func (s *Service) AcceptMyInvite(ctx context.Context, rootToken string, req *auth.AcceptMyInviteRequest) (*auth.AcceptMyInviteResponse, error) {
+	if err := s.usable(); err != nil {
+		return nil, err
+	}
+	u, rootSID, err := s.rootCaller(ctx, rootToken)
+	if err != nil {
+		return nil, err
+	}
+	challenge := req.GetChallenge()
+	if !isChallenge(challenge) {
+		return nil, errBad("bad_challenge")
+	}
+	slug := strings.ToLower(strings.TrimSpace(req.GetTeamSlug()))
+	if slug == "" || len(slug) > maxSlugLen {
+		return nil, errNoAccess()
+	}
+	if !s.myInvite.Allow("u:" + strconv.FormatInt(u.ID, 10)) {
+		return nil, errBusy()
+	}
+	// The invite first, as the letter's path finds it by its token: a team the account holds no live
+	// invite to answers no access whether it exists, is updating or not, so the call is no oracle.
+	now := s.now()
+	invited, err := s.d.Store.HasMyInvite(ctx, u.ID, slug, now)
+	if err != nil {
+		s.log(ctx, "find my invite", err)
+		return nil, errInternal()
+	}
+	if !invited {
+		return nil, errNoAccess()
+	}
+	// As AcceptInvite: refused before anything is spent while the team's database is behind.
+	team, err := s.d.Store.Directory().BySlug(ctx, slug)
+	if err != nil {
+		return nil, errNoAccess()
+	}
+	if s.schemaBehind(team) {
+		return nil, errUpdating()
+	}
+	code, nt, err := handoffToken(HandoffTTL, now)
+	if err != nil {
+		s.log(ctx, "hand-off token", err)
+		return nil, errInternal()
+	}
+	nt.CodeHash = challenge
+	res, err := s.d.Store.AcceptMyInvite(ctx, platformstore.MyAcceptParams{
+		Root:    platformstore.RootAccept{UserID: u.ID, SID: rootSID, NotBefore: now.Add(-RootSessionTTL)},
+		Slug:    slug,
+		Now:     now,
+		Handoff: nt,
+		Stage:   s.stageInvite,
+		Enable:  s.enableInvite,
+	})
+	switch {
+	case errors.Is(err, platformstore.ErrTeamReadOnly):
+		return nil, status.Error(codes.FailedPrecondition, "team_read_only")
+	case errors.Is(err, platformstore.ErrAlreadyMember):
+		return nil, status.Error(codes.FailedPrecondition, "already_member")
+	case errors.Is(err, platformstore.ErrResetPasswordFirst):
+		return nil, errResetPasswordFirst()
+	case errors.Is(err, platformstore.ErrTokenInvalid):
+		return nil, errNoAccess()
+	case errors.Is(err, platformstore.ErrTryAgain):
+		return nil, errTryAgain()
+	case err != nil:
+		s.log(ctx, "accept my invite", err)
+		return nil, errInternal()
+	}
+	if res.EnablePending {
+		slog.Default().WarnContext(ctx, "platformauth: invite accepted, team row not enabled by the join")
+	}
+	s.audit(ctx, res.UserID, res.TeamID, "invite_accept", map[string]string{"new_account": "false", "from": "root"})
+	m, ok, err := s.d.Store.Membership(ctx, u.ID, res.TeamID)
+	if err != nil || !ok {
+		// Joined; the list shows it on the next read. The hand-off still opens it.
+		m = platformstore.MemberTeam{TeamID: res.TeamID, Slug: res.TeamSlug, Name: team.Name, Status: string(team.Status)}
+	}
+	refs := s.teamRefs([]platformstore.MemberTeam{m})
+	return &auth.AcceptMyInviteResponse{
+		Url:  s.teamURL(res.TeamSlug, "/auth", "code", code),
+		Code: code,
+		Team: refs[0],
 	}, nil
 }
 
@@ -184,17 +294,14 @@ func (s *Service) CreateTeam(ctx context.Context, rootToken string, req *auth.Cr
 		return nil, errInternal()
 	}
 	s.audit(ctx, u.ID, res.TeamID, "team_create", map[string]string{"slug": res.Slug, "status": res.Status})
-	sha := ""
-	if logo != nil {
-		sha = logo.SHA256
-	}
+	// No logo_url: a new team is in review or provisioning, and the logo endpoint serves a team's logo
+	// only once it opens (the list carries it from then on).
 	return &auth.CreateTeamResponse{Team: &auth.TeamRef{
 		Slug:             res.Slug,
 		Name:             res.Name,
 		Role:             "owner",
 		Ready:            false,
 		AwaitingApproval: res.Status == string(tenant.StatusReview),
-		LogoUrl:          s.LogoURL(res.Slug, sha),
 	}}, nil
 }
 

@@ -389,3 +389,11 @@ func (s *Server) OperatorVerify(ctx context.Context, req *auth.OperatorVerifyReq
 	}
 	return svc.OperatorVerify(ctx, req)
 }
+
+func (s *Server) AcceptMyInvite(ctx context.Context, req *auth.AcceptMyInviteRequest) (*auth.AcceptMyInviteResponse, error) {
+	svc, err := s.identity()
+	if err != nil {
+		return nil, err
+	}
+	return svc.AcceptMyInvite(ctx, bearer(ctx), req)
+}

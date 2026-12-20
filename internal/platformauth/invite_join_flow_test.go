@@ -141,7 +141,7 @@ func TestInviteCrashAfterActivationHealsOnSignIn(t *testing.T) {
 		t.Fatalf("reservations of fay after the sweep: %d, %v", left, err)
 	}
 	_, err = j.teamSignIn("10.6.0.6", fay, "fay-password-1")
-	wantCode(t, err, codes.Unauthenticated, "team sign-in after the sweep")
+	wantKey(t, err, codes.PermissionDenied, "not_member", "team sign-in after the sweep") // the right password, no membership (D3)
 	if rowOn() {
 		t.Fatal("a swept reservation's row was enabled")
 	}
@@ -204,7 +204,7 @@ func TestInviteRemovalBeforeEnableKeepsRowOff(t *testing.T) {
 		t.Fatal("step 4 re-enabled the row of a member removed during it")
 	}
 	_, err := j.teamSignIn("10.8.0.2", hal, "hal-password-1")
-	wantCode(t, err, codes.Unauthenticated, "team sign-in of a member removed during step 4")
+	wantKey(t, err, codes.PermissionDenied, "not_member", "team sign-in of a member removed during step 4") // D3
 
 	// The sign-in heal: step 4 failed, then the removal lands between the membership re-read and
 	// the enable.
@@ -217,7 +217,8 @@ func TestInviteRemovalBeforeEnableKeepsRowOff(t *testing.T) {
 	j.teams.onEnable = removeDuringEnable(ivy, "ivy")
 	si, err := j.teamSignIn("10.8.0.4", ivy, "ivy-password-1")
 	j.teams.onEnable = nil
-	if status.Code(err) != codes.Unauthenticated || si.GetToken() != "" {
+	// Removed by the time the sign-in answers: the right password, no membership (D3).
+	if status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "not_member" || si.GetToken() != "" {
 		t.Fatalf("heal across a removal = %v, %v", si, err)
 	}
 	if !j.teams.disabled["ivy"] {

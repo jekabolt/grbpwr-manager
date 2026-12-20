@@ -652,7 +652,7 @@ WHERE u.email = ? AND e.purpose = 'handoff'`, dan); err != nil {
 		t.Fatalf("membership of a reserved member = %v, %v", ok, err)
 	}
 	_, err = f.svc.SignIn(ctxFrom("10.4.0.3", "atelier-anna"), &auth.SignInRequest{Login: dan, Password: "dan-password-1", Target: auth.SignInTarget_SIGN_IN_TARGET_TEAM})
-	wantCode(t, err, codes.Unauthenticated, "team sign-in of a reserved member")
+	wantKey(t, err, codes.PermissionDenied, "not_member", "team sign-in of a reserved member") // not active yet (D3)
 	f.teams.onEnsure = nil
 	if gi, err := f.svc.GetInvite(ctx, &auth.GetInviteRequest{Token: dtok}); err != nil || !gi.GetAccountExists() {
 		t.Fatalf("invite after the failed write = %v, %v", gi, err)

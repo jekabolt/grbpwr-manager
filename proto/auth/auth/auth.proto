@@ -193,6 +193,15 @@ service AuthService {
     };
   }
 
+  // AcceptMyInvite joins a team the root session's account is invited to (ListMyTeamsResponse.invites)
+  // and hands the person into it (a full root session; a bridged one answers full_sign_in).
+  rpc AcceptMyInvite(AcceptMyInviteRequest) returns (AcceptMyInviteResponse) {
+    option (google.api.http) = {
+      post: "/api/auth/accept-my-invite"
+      body: "*"
+    };
+  }
+
   // CreateTeam creates one more team owned by the root session's account (root session).
   rpc CreateTeam(CreateTeamRequest) returns (CreateTeamResponse) {
     option (google.api.http) = {
@@ -753,6 +762,36 @@ message ListMyTeamsResponse {
   bool terms_needed = 4;
   // name is the account's display name: trim(first_name + ' ' + last_name); empty when both are empty.
   string name = 5;
+  // invites are the teams the account is invited to: a live invite (not accepted, revoked or expired)
+  // addressed to the account's verified email, in an active team the account is not an active member
+  // of; one entry per team, by name. AcceptMyInvite joins one.
+  repeated InvitedTeam invites = 6;
+}
+
+// InvitedTeam is a team the account is invited to (ListMyTeamsResponse.invites).
+message InvitedTeam {
+  string slug = 1;
+  string name = 2;
+  // logo_url is the absolute URL of the team's logo; empty when there is none.
+  string logo_url = 3;
+}
+
+message AcceptMyInviteRequest {
+  // team_slug names the team of the invite (InvitedTeam.slug).
+  string team_slug = 1;
+  // challenge binds the hand-off code to the browser that asked, as IssueHandoffRequest.challenge
+  // (required: bad_challenge otherwise, and nothing is spent).
+  string challenge = 2;
+}
+
+// AcceptMyInviteResponse is the joined team and a hand-off into it, as IssueHandoffResponse. The
+// person joins with the invite's role and rights, as an accept from the letter gives them. Refusals:
+// full_sign_in (a bridged root), no access (no live invite of this account to that team, the team
+// not active), team_read_only (a suspended team), already_member, try_again, updating.
+message AcceptMyInviteResponse {
+  string url = 1;
+  string code = 2;
+  TeamRef team = 3;
 }
 
 message CreateTeamRequest {

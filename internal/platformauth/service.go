@@ -106,6 +106,8 @@ type Service struct {
 	restoreIP, accountDelete *ratelimit.Limiter
 	// createTeam: `new team` per account (MaxCreateTeamsPerHr); logoSet: logo changes per account.
 	createTeam, logoSet *ratelimit.Limiter
+	// myInvite: AcceptMyInvite per account (each accept stages a row in a team's database).
+	myInvite *ratelimit.Limiter
 	// rootCode: team → root sign-in codes per account (MaxRootCodesPerHr).
 	rootCode *ratelimit.Limiter
 	// profileRead, profileWrite, avatarSet: the account RPCs per account (P0 §1.4).
@@ -134,7 +136,11 @@ func errBusy() error {
 }
 func errBad(msg string) error { return status.Error(codes.InvalidArgument, msg) }
 func errNoAccess() error      { return status.Error(codes.PermissionDenied, "no access") }
-func errTerms() error         { return status.Error(codes.InvalidArgument, "terms_required") }
+
+// errNotMember: the right password on a team's address of an account with no membership there. Only
+// SignIn (team target) answers it, after the password matched; it carries no token and no session.
+func errNotMember() error { return status.Error(codes.PermissionDenied, "not_member") }
+func errTerms() error     { return status.Error(codes.InvalidArgument, "terms_required") }
 func errAwaiting() error {
 	return status.Error(codes.FailedPrecondition, "team_awaiting_approval")
 }
@@ -168,6 +174,7 @@ func New(d Deps) (*Service, error) {
 		resetRequestIP: ratelimit.NewLimiter(time.Minute, MaxResetRequestsPerIPMin),
 		restoreIP:      ratelimit.NewLimiter(time.Minute, 10),
 		createTeam:     ratelimit.NewLimiter(time.Hour, MaxCreateTeamsPerHr),
+		myInvite:       ratelimit.NewLimiter(time.Hour, MaxMyInviteAcceptsPerHr),
 		logoSet:        ratelimit.NewLimiter(time.Hour, MaxLogoSetsPerHr),
 		rootCode:       ratelimit.NewLimiter(time.Hour, MaxRootCodesPerHr),
 		logoSlots:      make(chan struct{}, MaxLogoDecodes),
@@ -211,7 +218,7 @@ func (s *Service) Ready() error { return s.ready }
 
 // Close stops the limiters' cleanup goroutines.
 func (s *Service) Close() {
-	for _, l := range []*ratelimit.Limiter{s.codeIP, s.signUpIP, s.joinIP, s.signInIP, s.signInLogin, s.slugIP, s.resetIP, s.resetRequestIP, s.createTeam, s.logoSet,
+	for _, l := range []*ratelimit.Limiter{s.codeIP, s.signUpIP, s.joinIP, s.signInIP, s.signInLogin, s.slugIP, s.resetIP, s.resetRequestIP, s.createTeam, s.logoSet, s.myInvite,
 		s.profileRead, s.profileWrite, s.avatarSet, s.sessionRead, s.sessionWrite, s.passwordChange, s.googleLink,
 		s.restoreIP, s.accountDelete, s.rootCode} {
 		l.Stop()
@@ -684,6 +691,10 @@ func (s *Service) SignIn(ctx context.Context, req *auth.SignInRequest) (*auth.Si
 		}
 		tok, err := s.teamToken(ctx, u, team, now)
 		if err != nil {
+			if status.Code(err) == codes.Unauthenticated && s.notMemberOf(ctx, u, team, slug) {
+				s.audit(ctx, u.ID, team.ID, "signin_not_member", nil)
+				return nil, errNotMember()
+			}
 			return nil, err
 		}
 		s.audit(ctx, u.ID, team.ID, "signin", map[string]string{"target": "team"})
@@ -745,6 +756,21 @@ func (s *Service) signInRoot(ctx context.Context, u platformstore.User, now time
 	resp := &auth.SignInResponse{Token: tok, Teams: s.teamRefs(teams)}
 	s.audit(ctx, u.ID, 0, "signin", map[string]string{"target": "root"})
 	return resp, nil
+}
+
+// notMemberOf: the team sign-in the password passed was refused because the person has no active
+// membership of this team — removed, declined, never joined, an invite still being accepted — and
+// the team is active now. Asked only after the password matched, the attempt counter was cleared
+// and teamToken refused, so a wrong password and an unknown account never reach it and keep their
+// one answer. The team is read again fresh (the card's rule, no directory cache) and must be the
+// same team, active: a deleted, retired, suspended or in-review address keeps the generic refusal.
+// A member whose team row is disabled keeps it too (the membership is active).
+func (s *Service) notMemberOf(ctx context.Context, u platformstore.User, team tenant.Team, slug string) bool {
+	if _, ok, err := s.d.Store.Membership(ctx, u.ID, team.ID); err != nil || ok {
+		return false
+	}
+	fresh, ok, err := s.d.Store.EnterableTeamBySlug(ctx, strings.ToLower(strings.TrimSpace(slug)))
+	return err == nil && ok && fresh.ID == team.ID && fresh.Status == tenant.StatusActive
 }
 
 // teamToken issues a team token for a member: membership active, the team past provisioning, the
