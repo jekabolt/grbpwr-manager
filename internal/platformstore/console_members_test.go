@@ -52,14 +52,15 @@ func setCreator(t *testing.T, st *platformstore.Store, teamID, uid int64) {
 	}
 }
 
-// setBystanderCreator records as the team's creator a live member (cleo, a plain member) who takes
-// no part in the changes under test: only the other rules decide there.
+// setBystanderCreator records as the team's creator a live owner (cleo: a live creator is an active
+// owner) who takes no part in the changes under test and has no confirmed team-side row (never in
+// MirrorOwners): only the other rules decide there.
 func setBystanderCreator(t *testing.T, st *platformstore.Store, teamID int64) {
 	t.Helper()
 	if _, err := st.DB().Exec(`INSERT INTO platform_user (id, email, handle, password_hash, status) VALUES (120, 'cleo@x.io', 'cleo', 'h', 'active')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.DB().Exec(`INSERT INTO team_member (team_id, user_id, role, status) VALUES (?, 120, 'member', 'active')`, teamID); err != nil {
+	if _, err := st.DB().Exec(`INSERT INTO team_member (team_id, user_id, role, status) VALUES (?, 120, 'owner', 'active')`, teamID); err != nil {
 		t.Fatal(err)
 	}
 	setCreator(t, st, teamID, 120)
@@ -162,7 +163,7 @@ func TestMembersLastOwnerAndSessions(t *testing.T) {
 	setBystanderCreator(t, st, 2)
 	by := func(actor, target int64) platformstore.MemberChangeParams {
 		return platformstore.MemberChangeParams{TeamID: 2, UserID: target, Actor: platformstore.Actor{UserID: actor},
-			MirrorOwners: []int64{ann, bob}, Now: now}
+			MirrorOwners: platformstore.Mirror(ann, bob), Now: now}
 	}
 
 	if _, err := st.RemoveMember(ctx, by(ann, ann)); !errors.Is(err, platformstore.ErrLastOwner) {
@@ -205,7 +206,7 @@ func TestMembersLastOwnerAndSessions(t *testing.T) {
 	for _, m := range members {
 		roles[m.Handle] = m.Role
 	}
-	if err != nil || len(roles) != 2 || roles["bob"] != "owner" || roles["cleo"] != "member" {
+	if err != nil || len(roles) != 2 || roles["bob"] != "owner" || roles["cleo"] != "owner" {
 		t.Fatalf("members %+v %v", members, err)
 	}
 }
@@ -221,7 +222,7 @@ func TestPeopleChangesRecheckActor(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	both := []int64{ann, bob}
 	by := func(a platformstore.Actor, target int64) platformstore.MemberChangeParams {
-		return platformstore.MemberChangeParams{TeamID: 2, UserID: target, Actor: a, MirrorOwners: both, Now: now}
+		return platformstore.MemberChangeParams{TeamID: 2, UserID: target, Actor: a, MirrorOwners: platformstore.Mirror(both...), Now: now}
 	}
 	annA, bobA := platformstore.Actor{UserID: ann}, platformstore.Actor{UserID: bob}
 	inviteBy := func(a platformstore.Actor, email string) error {
@@ -295,7 +296,7 @@ func TestLastWorkingOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	// bob is an owner in the control plane, his team-side row not confirmed: ann stays.
-	only := platformstore.MemberChangeParams{TeamID: 2, UserID: ann, Actor: annA, MirrorOwners: []int64{ann}, Now: now}
+	only := platformstore.MemberChangeParams{TeamID: 2, UserID: ann, Actor: annA, MirrorOwners: platformstore.Mirror(ann), Now: now}
 	if _, err := st.SetMemberRole(ctx, only, "member"); !errors.Is(err, platformstore.ErrLastOwner) {
 		t.Fatalf("demote the last working owner: %v", err)
 	}
@@ -303,7 +304,7 @@ func TestLastWorkingOwner(t *testing.T) {
 		t.Fatalf("remove the last working owner: %v", err)
 	}
 	confirmed := only
-	confirmed.MirrorOwners = []int64{ann, bob}
+	confirmed.MirrorOwners = platformstore.Mirror(ann, bob)
 	if _, err := st.SetMemberRole(ctx, confirmed, "member"); err != nil {
 		t.Fatalf("demote with a confirmed owner left: %v", err)
 	}
