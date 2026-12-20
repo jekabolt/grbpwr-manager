@@ -460,6 +460,14 @@ func TestAltNeedsTheSameAccess(t *testing.T) {
 		}
 	}
 }
+func TestWorkshopSectionsKnown(t *testing.T) {
+	for _, sec := range WorkshopSections {
+		if !ValidSection(sec) {
+			t.Fatalf("workshop section %q unknown", sec)
+		}
+	}
+}
+
 // Already-used values (dictionaries rework S2): both RPCs are allowlisted and the handler checks the
 // records' own section per group (products / tech_cards). The table's part is only the access class:
 // list is a read, rename a write, so a suspended team cannot rename.

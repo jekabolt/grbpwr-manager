@@ -95,7 +95,7 @@ func TestUnitNewMemberGrant(t *testing.T) {
 	for _, q := range strings.Split(in, ",") {
 		listed = append(listed, strings.Trim(strings.TrimSpace(q), "'"))
 	}
-	require.ElementsMatch(t, grantWorkshop, listed, "0030's workshop list = grantWorkshop")
+	require.ElementsMatch(t, rbac.WorkshopSections, listed, "0030's workshop list = rbac.WorkshopSections")
 }
 
 func TestUnitInviteRef(t *testing.T) {

@@ -137,6 +137,17 @@ func Sections() []SectionInfo {
 	return out
 }
 
+// WorkshopSections is a new member's zone (the people screen's "workshop" with the shared sections
+// every member has, and dictionaries): no shop, no money (analytics, accounting). A new invite and a
+// join request approved by the link grant it; migration 0030 narrowed the open invites saved
+// before it to the same list.
+var WorkshopSections = []string{
+	SectionTasks, SectionFiles, SectionContent,
+	SectionModels, SectionFittings, SectionTechCards, SectionInventory,
+	SectionProduction, SectionCosting,
+	SectionDictionaries,
+}
+
 // ValidSection reports whether key is a known section.
 func ValidSection(key string) bool {
 	_, ok := sectionSet[key]
