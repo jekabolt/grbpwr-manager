@@ -223,6 +223,8 @@ func TestDeleteAccountKeepsWorkingOwner(t *testing.T) {
 		if err := st.DB().Get(&boss, `SELECT id FROM platform_user WHERE handle = 'boss'`); err != nil {
 			t.Fatal(err)
 		}
+		// boss has no email in the seed; a delete without one is refused before the owner rule.
+		execAll(t, st, `UPDATE platform_user SET email = 'boss-delete@x.io' WHERE id = `+itoa(boss))
 		execAll(t, st, `UPDATE team_member SET status = 'removed' WHERE team_id = 1 AND user_id <> `+itoa(boss))
 		defer execAll(t, st, `UPDATE team_member SET status = 'active' WHERE team_id = 1`)
 		prev, err := st.AccountDeletePreview(ctx, boss)
