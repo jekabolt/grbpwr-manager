@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -782,7 +783,7 @@ func (s *Server) LeaveTeam(ctx context.Context, _ *pb_admin.LeaveTeamRequest) (*
 		}
 	}
 	if me == nil {
-		return nil, status.Error(codes.NotFound, "not_member")
+		return s.finishLeave(ctx, p)
 	}
 	params, err := s.change(ctx, p, *me)
 	if err != nil {
@@ -793,10 +794,35 @@ func (s *Server) LeaveTeam(ctx context.Context, _ *pb_admin.LeaveTeamRequest) (*
 		return nil, peopleErr(ctx, "leave team", err)
 	}
 	s.dropSessions(ch.RevokedSessions)
+	// Fail closed: a team #1 token without a session is checked against this admins row only, so
+	// the leave is not done while the row works. The membership is gone already; a repeat call
+	// (no longer a member) finishes the disable in finishLeave.
 	if err := teamsync.DisableAdmin(ctx, s.repo.Admin(), ch.Handle); err != nil {
-		slog.Default().ErrorContext(ctx, "team members: disable admin", slog.String("err", err.Error()))
+		return nil, peopleErr(ctx, "leave team: disable admin", err)
 	}
 	s.peopleAudit(ctx, p, "member_leave", map[string]string{"handle": ch.Handle})
+	return &pb_admin.LeaveTeamResponse{}, nil
+}
+
+// finishLeave answers LeaveTeam for a caller who is no longer a member: when the team database
+// still has their admins row working (an earlier leave failed to disable it), it disables it now
+// and the leave is done; otherwise not_member.
+func (s *Server) finishLeave(ctx context.Context, p peopleCtx) (*pb_admin.LeaveTeamResponse, error) {
+	handle := strings.TrimSpace(p.handle)
+	if handle == "" {
+		return nil, status.Error(codes.NotFound, "not_member")
+	}
+	cur, err := s.repo.Admin().GetAdminByUsername(ctx, handle)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (cur == nil || cur.Disabled)) {
+		return nil, status.Error(codes.NotFound, "not_member")
+	}
+	if err != nil {
+		return nil, peopleErr(ctx, "leave team: read admin", err)
+	}
+	if err := teamsync.DisableAdmin(ctx, s.repo.Admin(), handle); err != nil {
+		return nil, peopleErr(ctx, "leave team: disable admin", err)
+	}
+	s.peopleAudit(ctx, p, "member_leave", map[string]string{"handle": handle, "finished": "true"})
 	return &pb_admin.LeaveTeamResponse{}, nil
 }
 
