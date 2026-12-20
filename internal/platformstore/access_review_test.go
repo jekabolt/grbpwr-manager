@@ -254,6 +254,9 @@ func TestNoLiveCreatorGuardsEveryOwner(t *testing.T) {
 		{"account deleted", `UPDATE platform_user SET status = 'deleted' WHERE id = 101`, `UPDATE platform_user SET status = 'active' WHERE id = 101`},
 		{"account disabled", `UPDATE platform_user SET status = 'disabled' WHERE id = 101`, `UPDATE platform_user SET status = 'active' WHERE id = 101`},
 		{"membership frozen", `UPDATE team_member SET status = 'frozen' WHERE team_id = 2 AND user_id = 101`, `UPDATE team_member SET status = 'active' WHERE team_id = 2 AND user_id = 101`},
+		// A creator who is now a member (demoted themself, or came back by an invite as a member) is not
+		// live either (Codex on #183, finding 1).
+		{"creator now a member", `UPDATE team_member SET role = 'member' WHERE team_id = 2 AND user_id = 101`, `UPDATE team_member SET role = 'owner' WHERE team_id = 2 AND user_id = 101`},
 	} {
 		if _, err := st.DB().Exec(c.gone); err != nil {
 			t.Fatal(err)
@@ -266,6 +269,21 @@ func TestNoLiveCreatorGuardsEveryOwner(t *testing.T) {
 		}
 		if err := setPw(dave, carl); !errors.Is(err, platformstore.ErrNoCreator) {
 			t.Fatalf("%s: an owner sets another owner's password: %v", c.what, err)
+		}
+		// The recorded creator stays guarded from the other owners, whatever their state.
+		if err := setPw(dave, ann); !errors.Is(err, platformstore.ErrCreatorTarget) && !errors.Is(err, platformstore.ErrNotMember) {
+			t.Fatalf("%s: an owner sets the recorded creator's password: %v", c.what, err)
+		}
+		if c.what == "creator now a member" {
+			if err := setPw(dave, ann); !errors.Is(err, platformstore.ErrCreatorTarget) {
+				t.Fatalf("a demoted creator: an owner sets their password: %v", err)
+			}
+			if _, err := st.RemoveMember(ctx, by(dave, ann)); !errors.Is(err, platformstore.ErrCreatorTarget) {
+				t.Fatalf("a demoted creator: an owner removes them: %v", err)
+			}
+			if _, err := st.RevokeMemberSessions(ctx, by(dave, ann), nil); !errors.Is(err, platformstore.ErrCreatorTarget) {
+				t.Fatalf("a demoted creator: an owner cuts their rights: %v", err)
+			}
 		}
 		if _, err := st.DB().Exec(c.back); err != nil {
 			t.Fatal(err)

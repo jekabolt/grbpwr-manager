@@ -31,8 +31,8 @@ var (
 	// membership). Only the creator changes their own; an entered operator still may.
 	ErrCreatorTarget = errors.New("platformstore: target is the team's creator")
 	// ErrNoCreator: the team's recorded creator is no longer live and another owner tried to change an
-	// owner. Not live: the record names someone who is no longer an active member of the team or no
-	// longer an active account (left, removed, deleted, disabled). Until an operator records a new
+	// owner. Not live: the record names someone who is no longer an active owner of the team or no
+	// longer an active account (demoted, left, removed, deleted, disabled). Until an operator records a new
 	// creator (SetTeamCreator) every owner is guarded from the others; an entered operator still may.
 	// An empty record (team #1 predates it, and none is recorded there) guards nobody: owners act on
 	// each other as owners, the creator guard works only where a creator is recorded.
@@ -40,13 +40,15 @@ var (
 )
 
 // liveCreatorSQL is the team's live creator (NULL = none): created_by while it names an active
-// member of the team whose account is active. Correlated on t, the team row.
+// owner of the team whose account is active. A creator who is now a member (demoted themself, or
+// came back by an invite as a member) is not live. Correlated on t, the team row.
 const liveCreatorSQL = `(SELECT cm.user_id FROM team_member cm JOIN platform_user cu ON cu.id = cm.user_id
- WHERE cm.team_id = t.id AND cm.user_id = t.created_by AND cm.status = 'active' AND cu.status = 'active')`
+ WHERE cm.team_id = t.id AND cm.user_id = t.created_by AND cm.status = 'active' AND cm.role = 'owner' AND cu.status = 'active')`
 
 // checkCreatorTx refuses a change of a guarded member made by anyone but that member or an
-// operator: the team's live creator; and, while the recorded creator is not live, every owner (fail
-// closed: the record says the team is someone's, and that someone cannot act). A team with no
+// operator: the team's recorded creator, whatever their role now; and, while the recorded creator is
+// not live, every owner (fail closed: the record says the team is someone's, and that someone cannot
+// act). A team with no
 // creator recorded guards nobody. The caller
 // holds the team row FOR UPDATE (lockTeamTx) — the lock SetTeamCreator takes to record a creator —
 // so the creator judged here is the one the change commits under.
@@ -67,7 +69,7 @@ func checkCreatorTx(ctx context.Context, tx *sqlx.Tx, teamID, userID int64, targ
 	switch c := rows[0]; {
 	case !c.Recorded.Valid:
 		return nil
-	case c.Live.Valid && c.Live.Int64 == userID:
+	case c.Recorded.Int64 == userID:
 		return ErrCreatorTarget
 	case !c.Live.Valid && targetOwner:
 		return ErrNoCreator
