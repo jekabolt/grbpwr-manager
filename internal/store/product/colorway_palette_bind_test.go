@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jekabolt/grbpwr-manager/internal/store/storeutil"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -30,6 +31,8 @@ func TestColorwayPaletteQueriesBind(t *testing.T) {
 		{"delete name", deleteColorwayNameI18nQuery, map[string]any{"id": 1, "lang": 2}, 2},
 		{"upsert name", upsertColorwayNameI18nQuery, map[string]any{"id": 1, "lang": 2, "name": "Nuit"}, 3},
 		{"display name", refreshColorwayDisplayNameQuery, map[string]any{"id": 1}, 1},
+		// The batch form the already-used value rename runs (store/dictionary), same rule text.
+		{"display names", storeutil.RefreshColorwayDisplayNamesQuery, map[string]any{"ids": []int{4, 5}}, 2},
 		{"palettes", colorwayPaletteQuery, map[string]any{"ids": []int{4, 5}}, 2},
 		{"names", colorwayNameI18nQuery, map[string]any{"ids": []int{4, 5}}, 2},
 		// Round 2: the relink's token look and move, and the legacy update's pin read.
@@ -51,10 +54,6 @@ func TestColorwayPaletteQueriesBind(t *testing.T) {
 				t.Fatalf("%s: %d bound args, want %d", c.name, len(args), c.want)
 			}
 		})
-	}
-	// The parameterless read goes to the driver untouched (storeutil.makeQuery) — it must carry none.
-	if strings.Contains(dictionaryColourCodesQuery, ":") {
-		t.Fatal("the dictionary read is parameterless and must stay colon-free")
 	}
 }
 

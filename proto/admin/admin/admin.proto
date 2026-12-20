@@ -542,6 +542,22 @@ service AdminService {
     };
   }
 
+  // Already-used values of a free-text column group, folded by normalisation key. Needs READ on the
+  // records that hold the group's values — products for colourway colours, tech_cards for material
+  // colours — and that section's feature; the handler decides per group (PERMISSION_DENIED otherwise).
+  rpc ListUsedValues(ListUsedValuesRequest) returns (ListUsedValuesResponse) {
+    option (google.api.http) = {get: "/api/admin/used-values"};
+  }
+  // Rewrite every spelling of one used value across the group's places. Needs WRITE on the records
+  // that hold them (products for colourway colours, tech_cards for material colours) — the same right
+  // as editing one such record; the dictionaries section grants nothing here.
+  rpc RenameUsedValue(RenameUsedValueRequest) returns (RenameUsedValueResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/used-values/rename"
+      body: "*"
+    };
+  }
+
   rpc ListCollections(ListCollectionsRequest) returns (ListCollectionsResponse) {
     option (google.api.http) = {get: "/api/admin/dictionaries/collections"};
   }
@@ -5891,6 +5907,63 @@ message ArchiveColorRequest {
 }
 message ArchiveColorResponse {
   common.DictionaryRevision revision = 1;
+}
+
+// ==================== Already-used values ====================
+// Free-text columns whose typed values are offered back as suggestions and can be renamed together.
+// Two spellings are one value when they share a key: Unicode NFC, trimmed, inner whitespace collapsed
+// to one space, case-folded. Nothing fuzzier («Black 6 C» is not «Black»).
+
+// UsedValueGroup names a family of free-text columns. The set grows (collections, tags, print colours,
+// suppliers); an unknown group is refused.
+enum UsedValueGroup {
+  USED_VALUE_GROUP_UNKNOWN = 0;
+  // Live colourways: the colourway's NAME — product.dev_name, or product.color when it has no name of
+  // its own; one place per colourway, product.color is otherwise a projection of the name — and each
+  // product_colour.label. A colourway that is archived, or whose style is, is not live.
+  USED_VALUE_GROUP_COLORWAY_COLOUR = 1;
+  // material.color of non-archived catalogue materials.
+  USED_VALUE_GROUP_MATERIAL_COLOUR = 2;
+}
+
+message ListUsedValuesRequest {
+  UsedValueGroup group = 1;
+  // Optional. With a query: exact key match, then keys (or a word of them) starting with it, then
+  // near spellings (1 edit up to five letters, 2 beyond), nothing else. Without: by count.
+  string query = 2;
+  // Default 20, capped at 50.
+  int32 limit = 3;
+}
+
+message UsedValue {
+  // The most frequent spelling under key; a tie goes to the earliest stored one.
+  string value = 1;
+  // Places (column cells) holding any spelling of key.
+  int32 count = 2;
+  // The normalisation key.
+  string key = 3;
+}
+
+message ListUsedValuesResponse {
+  repeated UsedValue values = 1;
+}
+
+// RenameUsedValueRequest rewrites every stored spelling whose key equals key(from) to `to` across all
+// columns of the group, in one transaction. Same-key fixes (capitalisation) and merges into another
+// existing value are both allowed. Frozen places (a released style's colourways) are left as they are
+// and counted in skipped.
+message RenameUsedValueRequest {
+  UsedValueGroup group = 1;
+  string from = 2;
+  // Trimmed, inner whitespace collapsed, NFC; must not be empty; at most 64 characters.
+  string to = 3;
+}
+
+message RenameUsedValueResponse {
+  // Places rewritten; 0 when nothing matched.
+  int32 changed = 1;
+  // Places holding a matching spelling that are frozen and were not rewritten.
+  int32 skipped = 2;
 }
 
 message ListCollectionsRequest {
@@ -12521,6 +12594,11 @@ message MaterialPlanContribution {
   // физических факта: ткань под лекалами и ткань, потерянная на концах каждого слоя.
   google.type.Decimal lay_cloth_length_cm = 15; // Σ(длина маркера × слои)
   google.type.Decimal lay_end_loss_cm = 16; // 2 × end_loss_cm × Σ слоёв
+  // OUTPUT-ONLY, ignored on write. The colourway's display name (product.color) and main hex (palette
+  // main colour, else its color_hex override, else the dictionary family's hex; empty when none),
+  // read live — a label beside colorway_id, never part of what was planned or signed.
+  string colorway_display_name = 17;
+  string colorway_main_hex = 18;
 }
 
 // MaterialPlanBlocker is a slot × colourway the plan could NOT count — a missing article (no pin,
@@ -12538,6 +12616,11 @@ message MaterialPlanBlocker {
   // The readiness gate (Ф6) computes these two facts from THIS list rather than recomputing them,
   // so the key is what keeps one fact from acquiring a second definition.
   string key = 7;
+  // OUTPUT-ONLY, ignored on write. The colourway's display name (product.color) and main hex (palette
+  // main colour, else its color_hex override, else the dictionary family's hex; empty when none),
+  // read live — a label beside colorway_id, never part of what was planned or signed.
+  string colorway_display_name = 8;
+  string colorway_main_hex = 9;
 }
 
 message GetProductionRunMaterialPlanResponse {
@@ -12635,6 +12718,11 @@ message CutPlanRow {
   // колорвея». Двусмысленный случай (слотов несколько, привязки нет) сюда не попадает вовсе — он
   // уходит в blockers.
   bool slot_inferred = 23;
+  // OUTPUT-ONLY, ignored on write. The colourway's display name (product.color) and main hex (palette
+  // main colour, else its color_hex override, else the dictionary family's hex; empty when none),
+  // read live — a label beside colorway_id, never part of what was planned or signed.
+  string colorway_display_name = 27;
+  string colorway_main_hex = 28;
 }
 
 // CutPlanBlocker — деталь × колорвей, которую наряд НЕ смог привязать к артикулу. Отдельным
@@ -12648,6 +12736,11 @@ message CutPlanBlocker {
   string colorway_name = 4;
   int32 garments = 5; // изделий, чей крой этой детали не попал в наряд
   string reason = 6; // «рецепт колорвея не называет ткань для этой детали» / «в слоте нет артикула»
+  // OUTPUT-ONLY, ignored on write. The colourway's display name (product.color) and main hex (palette
+  // main colour, else its color_hex override, else the dictionary family's hex; empty when none),
+  // read live — a label beside colorway_id, never part of what was planned or signed.
+  string colorway_display_name = 7;
+  string colorway_main_hex = 8;
 }
 
 message GetProductionRunCutPlanResponse {
@@ -12840,6 +12933,11 @@ message ProductionRunReadinessColorway {
   string colorway_name = 2;
   bool ready = 3; // no BLOCKER on this colourway — THIS is what greys the modal's checkbox
   repeated ProductionRunReadinessFinding findings = 4;
+  // OUTPUT-ONLY, ignored on write. The colourway's display name (product.color) and main hex (palette
+  // main colour, else its color_hex override, else the dictionary family's hex; empty when none),
+  // read live — a label beside colorway_id, never part of what was planned or signed.
+  string colorway_display_name = 5;
+  string colorway_main_hex = 6;
 }
 
 // Where the coverage figure came from. Always NORM today. Ф4.6 switches the requirement from the
@@ -14158,6 +14256,11 @@ message OrderPackingSpecItem {
   // without opening the product. Both empty when the colourway could not be loaded (see below).
   string color_code = 10;
   string color_name = 11;
+  // OUTPUT-ONLY, ignored on write. The colourway's display name (product.color) and main hex (palette
+  // main colour, else its color_hex override, else the dictionary family's hex; empty when none),
+  // read live — a label beside product_id, never part of what was planned or signed.
+  string colorway_display_name = 12;
+  string colorway_main_hex = 13;
 }
 
 // OrderPackingSpecPackaging is one packaging material the order needs (WS2 resolution product → style →

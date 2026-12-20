@@ -40,22 +40,6 @@ func styleSkuTokens(ctx context.Context, db dependency.DB, styleID, excludeID in
 	return out, nil
 }
 
-// dictionaryColourCodes lists every dictionary code, archived ones included: a minted token equal
-// to an archived code would still read as that colour in every SKU that carries it.
-func dictionaryColourCodes(ctx context.Context, db dependency.DB) ([]string, error) {
-	rows, err := storeutil.QueryListNamed[struct {
-		Code string `db:"code"`
-	}](ctx, db, dictionaryColourCodesQuery, map[string]any{})
-	if err != nil {
-		return nil, fmt.Errorf("load colour dictionary codes: %w", err)
-	}
-	out := make([]string, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, r.Code)
-	}
-	return out, nil
-}
-
 // colorwayTokenName is the name a token is read from: the colourway's own name (development.name),
 // else its main colour's label, else its family's dictionary name.
 func colorwayTokenName(prd *entity.ColorwayInsert, dev *entity.ColorwayDevelopmentPatch) string {
@@ -68,19 +52,18 @@ func colorwayTokenName(prd *entity.ColorwayInsert, dev *entity.ColorwayDevelopme
 	return prd.ProductBodyInsert.Color
 }
 
-// decideNewColorwaySkuToken is the minting rule for a colourway being CREATED (owner's decision 1):
+// decideNewColorwaySkuToken is the minting rule for a colourway being CREATED (owner's decision 1,
+// dictionaries rework):
 //
 //   - a TRUSTED restore (prd.RestoreSkuColorToken, the archive press only) keeps the token the
 //     colourway had on its source base: taken verbatim when the style does not hold it, refused
 //     with entity.ErrColorwaySkuTokenTaken when it does — never re-minted, because the archive's
 //     idempotency lives in that token;
-//   - created WITHOUT a palette — the pre-T45 shape, every client that predates the palette — the
-//     token is the family's dictionary code, exactly what its SKU segment used to be, whenever the
-//     style does not hold it yet; when it does, a token is minted from the name, so a second
-//     colourway of one family is not refused for its token (until 0377 the family unique still
-//     refuses it — see colorwayDuplicate);
-//   - created WITH a palette — the token is minted from the name (entity.MintColorwaySkuToken): not
-//     a token the style holds, not a dictionary code other than the colourway's own family.
+//   - a colourway WITHOUT a name of its own (dev.OwnName() empty — the pre-T45 request that carries
+//     nothing but a family, whose name is lent by the dictionary) takes the family code as its
+//     token, exactly what its SKU segment used to be, whenever the style does not hold it yet;
+//   - otherwise the token is minted from the name (entity.MintColorwaySkuToken): any token the style
+//     does not hold, a dictionary code included — the family no longer reserves codes.
 func decideNewColorwaySkuToken(ctx context.Context, db dependency.DB, styleID int, prd *entity.ColorwayInsert, dev *entity.ColorwayDevelopmentPatch) (string, error) {
 	family := prd.ProductBodyInsert.ColorCode
 	taken, err := styleSkuTokens(ctx, db, styleID, 0)
@@ -98,14 +81,10 @@ func decideNewColorwaySkuToken(ctx context.Context, db dependency.DB, styleID in
 		}
 		return restore, nil
 	}
-	if dev.MainColour() == nil && !taken[family] && entity.IsValidSkuColorToken(family) {
+	if dev.OwnName() == "" && !taken[family] && entity.IsValidSkuColorToken(family) {
 		return family, nil
 	}
-	codes, err := dictionaryColourCodes(ctx, db)
-	if err != nil {
-		return "", err
-	}
-	token := entity.MintColorwaySkuToken(colorwayTokenName(prd, dev), family, codes, taken)
+	token := entity.MintColorwaySkuToken(colorwayTokenName(prd, dev), taken)
 	if !entity.IsValidSkuColorToken(token) {
 		return "", fmt.Errorf("mint sku colour token for style %d: no free token", styleID)
 	}
@@ -178,15 +157,11 @@ func pinLegacySkuToken(ctx context.Context, db dependency.DB, colorwayID, styleI
 	}
 	pin := colorCode
 	if taken[pin] || !entity.IsValidSkuColorToken(pin) {
-		codes, err := dictionaryColourCodes(ctx, db)
-		if err != nil {
-			return "", err
-		}
 		name := devName.String
 		if strings.TrimSpace(name) == "" {
 			name = colorCode
 		}
-		pin = entity.MintColorwaySkuToken(name, colorCode, codes, taken)
+		pin = entity.MintColorwaySkuToken(name, taken)
 	}
 	if err := storeutil.ExecNamed(ctx, db, pinLegacySkuTokenQuery,
 		map[string]any{"token": pin, "id": colorwayID}); err != nil {
@@ -319,10 +294,12 @@ func applyColorwayNameI18n(ctx context.Context, db dependency.DB, colorwayID int
 }
 
 // refreshColorwayDisplayName recomputes product.color, the name every legacy reader prints (orders,
-// lays, the run pack, the storefront cart): the colourway's own name once it carries a palette, the
-// family's dictionary name otherwise — so a legacy single-colour colourway reads exactly what it
-// read before T45, whatever its dev name. Runs after the development block and the merchandising
-// row of the same write.
+// lays, the run pack, the storefront cart): the colourway's own name (dev_name) whenever it has one,
+// the family's dictionary name only when it has none — the one rule dto.ResolveColorwayFamily
+// follows too (dictionaries rework: a name is the colourway's one required colour fact, and a
+// family the server computed never renames it). A legacy colourway created with nothing but a code
+// has no dev_name and reads exactly what it read before. Runs after the development block and the
+// merchandising row of the same write.
 func refreshColorwayDisplayName(ctx context.Context, db dependency.DB, colorwayID int) error {
 	if err := storeutil.ExecNamed(ctx, db, refreshColorwayDisplayNameQuery, map[string]any{"id": colorwayID}); err != nil {
 		return fmt.Errorf("refresh display name of colourway %d: %w", colorwayID, err)
@@ -390,11 +367,10 @@ const (
 		SELECT COALESCE(sku_color_token, color_code) AS token
 		FROM product
 		WHERE style_id = :sid AND id <> :exclude`
-	dictionaryColourCodesQuery = `SELECT code FROM color ORDER BY code`
-	pinLegacySkuTokenQuery     = `UPDATE product SET sku_color_token = :token WHERE id = :id AND sku_color_token IS NULL`
-	colorwayHasPaletteQuery    = `SELECT COUNT(*) AS n FROM product_colour WHERE product_id = :id`
-	clearColorwayPaletteQuery  = `DELETE FROM product_colour WHERE product_id = :id`
-	mirrorMainColourQuery      = `
+	pinLegacySkuTokenQuery    = `UPDATE product SET sku_color_token = :token WHERE id = :id AND sku_color_token IS NULL`
+	colorwayHasPaletteQuery   = `SELECT COUNT(*) AS n FROM product_colour WHERE product_id = :id`
+	clearColorwayPaletteQuery = `DELETE FROM product_colour WHERE product_id = :id`
+	mirrorMainColourQuery     = `
 		UPDATE product SET pantone = :pantone, pantone_system = :pantone_system, dev_hex = :dev_hex
 		WHERE id = :id`
 	knownLanguagesQuery         = `SELECT id FROM language WHERE id IN (:ids)`
@@ -403,19 +379,10 @@ const (
 		INSERT INTO product_colour_name_i18n (product_id, language_id, name)
 		VALUES (:id, :lang, :name)
 		ON DUPLICATE KEY UPDATE name = VALUES(name)`
-	// product.color: the colourway's own name once it carries a palette, the family's dictionary
-	// name otherwise (see refreshColorwayDisplayName). updated_at moves with it on purpose — the
-	// display name did change.
-	refreshColorwayDisplayNameQuery = `
-		UPDATE product p
-		JOIN color c ON c.code = p.color_code
-		SET p.color = CASE
-			WHEN EXISTS (SELECT 1 FROM product_colour pc WHERE pc.product_id = p.id)
-			     AND NULLIF(TRIM(p.dev_name), '') IS NOT NULL
-			THEN TRIM(p.dev_name)
-			ELSE c.name
-		END
-		WHERE p.id = :id`
+	// product.color: the colourway's own name whenever it has one, the family's dictionary name
+	// otherwise (see refreshColorwayDisplayName). The SQL text lives in storeutil, shared with the
+	// rename of an already-used value (store/dictionary), so the rule has one spelling.
+	refreshColorwayDisplayNameQuery = storeutil.RefreshColorwayDisplayNameQuery
 
 	colorwayPaletteQuery = `
 		SELECT product_id, position, COALESCE(label, '') AS label, COALESCE(hex, '') AS hex,
