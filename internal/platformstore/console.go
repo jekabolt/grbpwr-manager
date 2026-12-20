@@ -396,7 +396,8 @@ type OperatorHandoff struct {
 
 // ExchangeOperatorHandoff consumes an operator-entry hand-off for teamID and opens a team session
 // sid with no membership, on the device of the console session that issued the code (its
-// parent_sid: logging the console out ends it): the code's user must still be an active operator
+// parent_sid: logging the console out ends it, and the exchange refuses a code whose console
+// session is gone or signed out): the code's user must still be an active operator
 // and the team active or suspended. The team row (FOR SHARE) and the account are locked before the code (lock order at
 // DeleteTeam): a delete either commits first (refused) or waits and revokes the session.
 // Everything wrong is ErrTokenInvalid (a provisioning team: ErrTeamNotReady, the code stays alive).
@@ -415,7 +416,7 @@ func (s *Store) ExchangeOperatorHandoff(ctx context.Context, tokenHash, verifier
 			}
 			return fmt.Errorf("platformstore: operator hand-off team: %w", err)
 		}
-		u, err := shareUserByID(ctx, tx, uid)
+		u, err := lockUserByID(ctx, tx, uid) // FOR UPDATE: the session is opened below (lockSessionOwnerTx)
 		if errors.Is(err, ErrUserNotFound) {
 			return ErrTokenInvalid
 		}
@@ -443,6 +444,16 @@ WHERE token_hash = ? AND purpose = 'handoff' FOR UPDATE`, tokenHash); err != nil
 			return ErrTokenInvalid
 		}
 		if u.Status != UserActive || !u.IsOperator {
+			return ErrTokenInvalid
+		}
+		// The console session the code was issued from must still be live: a code outlives neither
+		// its sign-out nor its eviction (the account lock above orders this against capSessionsTx).
+		var heads []string
+		if err := tx.SelectContext(ctx, &heads, `SELECT sid FROM user_session
+WHERE sid = ? AND user_id = ? AND aud = ? AND revoked_at IS NULL FOR SHARE`, t.ParentSID.String, u.ID, SessionConsole); err != nil {
+			return fmt.Errorf("platformstore: operator hand-off console: %w", err)
+		}
+		if !t.ParentSID.Valid || len(heads) == 0 {
 			return ErrTokenInvalid
 		}
 		if err := consumeTx(ctx, tx, t.ID, now); err != nil {

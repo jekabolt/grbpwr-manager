@@ -13,15 +13,18 @@ import (
 	"github.com/jmoiron/sqlx"
 )
 
-// SessionActive reports whether the session exists and is not revoked. An unknown sid is not
-// active (a token whose session row is gone is refused).
+// SessionActive reports whether the session exists and is not revoked, and neither is the row it was
+// opened under (parent_sid: a root, a console, or the team session a bridged root came from). An
+// unknown sid is not active (a token whose session row is gone is refused), and so is one whose
+// parent row is gone: an operator's team session lives no longer than its console session.
 func (s *Store) SessionActive(ctx context.Context, sid string) (bool, error) {
 	if sid == "" {
 		return false, nil
 	}
 	var n int
-	if err := s.db.GetContext(ctx, &n,
-		`SELECT COUNT(*) FROM user_session WHERE sid = ? AND revoked_at IS NULL`, sid); err != nil {
+	if err := s.db.GetContext(ctx, &n, `SELECT COUNT(*) FROM user_session s
+LEFT JOIN user_session h ON h.sid = s.parent_sid AND h.user_id = s.user_id
+WHERE s.sid = ? AND s.revoked_at IS NULL AND (s.parent_sid IS NULL OR (h.sid IS NOT NULL AND h.revoked_at IS NULL))`, sid); err != nil {
 		return false, fmt.Errorf("platformstore: session: %w", err)
 	}
 	return n > 0, nil

@@ -458,8 +458,8 @@ func (s *Store) CreateTeamSession(ctx context.Context, sid string, userID, teamI
 			return nil
 		}
 		var users []int64
-		if err := tx.SelectContext(ctx, &users, `SELECT id FROM platform_user WHERE id = ? FOR SHARE`, userID); err != nil {
-			return fmt.Errorf("platformstore: share user: %w", err)
+		if err := tx.SelectContext(ctx, &users, `SELECT id FROM platform_user WHERE id = ? FOR UPDATE`, userID); err != nil {
+			return fmt.Errorf("platformstore: lock user: %w", err) // FOR UPDATE: lockSessionOwnerTx
 		}
 		var rows []int64
 		if err := tx.SelectContext(ctx, &rows, `SELECT user_id FROM team_member

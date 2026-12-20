@@ -55,7 +55,9 @@ func plantLive(t *testing.T, st *platformstore.Store, tag string) {
 		sql  string
 		args []any
 	}{
-		{`INSERT INTO email_token (user_id, team_id, purpose, token_hash, code_hash, expires_at) VALUES (102, 2, 'handoff', ?, ?, '2099-01-01'), (103, 2, 'handoff', ?, ?, '2099-01-01')`,
+		// the operator's code hangs on the console session it was issued from (the exchange needs it live)
+		{`INSERT IGNORE INTO user_session (sid, user_id, team_id, aud) VALUES ('sopconsole0000000000000000000000', 103, NULL, 'console')`, nil},
+		{`INSERT INTO email_token (user_id, team_id, purpose, token_hash, code_hash, expires_at, parent_sid) VALUES (102, 2, 'handoff', ?, ?, '2099-01-01', NULL), (103, 2, 'handoff', ?, ?, '2099-01-01', 'sopconsole0000000000000000000000')`,
 			[]any{h("f"), hsChallenge, h("g"), hsChallenge}},
 		{`INSERT INTO team_invite (team_id, email, role, permissions, token_hash, invited_by, expires_at) VALUES (2, ?, 'member', '[]', ?, 101, '2099-01-01')`,
 			[]any{"joiner" + tag + "@x.io", h("i")}},
