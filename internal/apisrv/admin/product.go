@@ -110,11 +110,18 @@ var errColorwayInvalid = errors.New("invalid colourway")
 // has no request and no cost to set would be asking them of nobody.
 //
 // T45 (owner's decisions 1 and 4): the SKU colour token is the server's to mint, so a request that
-// names one is refused (field violation merchandising.sku_color_token); the dictionary family is
-// mandatory, and an empty one is proposed from the main colour's hex (dto.ResolveColorwayFamily) —
-// refused with a field violation when there is no hex to go by. Both refusals are
-// *entity.ValidationError, which createColorwayStatus turns into InvalidArgument.
+// names one is refused (field violation merchandising.sku_color_token). The dictionary family is
+// never a reason to refuse (dictionaries rework): an empty or unknown one is proposed from the main
+// colour's hex, else filed under UNK (dto.ResolveColorwayFamily); the one colour fact required is a
+// name — a colourway with no name, no family and no hex is refused on development.name. Both
+// refusals are *entity.ValidationError, which createColorwayStatus turns into InvalidArgument.
 func (s *Server) createColorway(ctx context.Context, in colorwayCreateInput) (int, error) {
+	// The family is resolved here against the cached dictionary, so the cache must be current first:
+	// a family created a moment ago on another instance would otherwise read as «not a family» and be
+	// silently replaced (nearest / UNK). The store's own check comes after the resolution.
+	if _, err := cache.EnsureDictionaryFresh(ctx, s.repo.Dictionary(), s.repo.Cache()); err != nil {
+		return 0, fmt.Errorf("can't refresh dictionary before colourway create: %w", err)
+	}
 	prd, err := dto.BuildColorwayInsertEntity(in.Merchandising, in.CountryCode, in.ThumbnailMediaID,
 		in.SecondaryThumbnailMediaID, in.Translations, in.CostPrice, cache.ColorDictFor(ctx))
 	if err != nil {
@@ -139,7 +146,7 @@ func (s *Server) createColorway(ctx context.Context, in colorwayCreateInput) (in
 			return 0, ve
 		}
 	}
-	if err := dto.ResolveColorwayFamily(prd, dto.ColorwayMainHex(dev), true, cache.ColorDictFor(ctx)); err != nil {
+	if err := dto.ResolveColorwayFamily(prd, dto.ColorwayMainHex(dev), dev.OwnName(), true, cache.ColorDictFor(ctx)); err != nil {
 		return 0, err
 	}
 	prd.RestoreSkuColorToken = in.RestoreSkuColorToken
@@ -167,9 +174,9 @@ func createColorwayStatus(ctx context.Context, err error) error {
 // T45: an update_mask whose every path is under `development` (the lab-dip panel, the palette
 // editor, a name translation) writes the development block ALONE — merchandising is then neither
 // required nor read, and the store leaves the merch row, translations, media, tags and prices as
-// they are. Any other mask keeps the merchandising row a full replace, where an empty family
-// (merchandising.color_code) is proposed from the palette's main hex when this request writes a
-// palette, and otherwise keeps the stored family (the store does that). The SKU colour token is an
+// they are. Any other mask keeps the merchandising row a full replace, where an empty (or unknown)
+// family (merchandising.color_code) keeps the stored one, unless this request changes the main hex
+// (palette or dev_hex) — then the store files it under the family nearest to the new hex. The SKU colour token is an
 // echo guard only (the store refuses a changed one).
 //
 // Labels rework D-02: an update_mask of exactly `country_code` writes the country of origin ALONE
@@ -180,6 +187,12 @@ func (s *Server) UpdateColorway(ctx context.Context, req *pb_admin.UpdateColorwa
 	}
 	if _, write := s.costingAccess(ctx); !write && costPriceProvided(req.GetCostPrice()) {
 		return nil, status.Error(codes.PermissionDenied, "costing:write is required to set a colourway cost_price")
+	}
+	// A family the client names is validated against the cached dictionary below, before the store's
+	// own freshness check: refresh first, or a family created a moment ago on another instance is
+	// read as «not a family» and dropped.
+	if _, err := cache.EnsureDictionaryFresh(ctx, s.repo.Dictionary(), s.repo.Cache()); err != nil {
+		return nil, status.Error(codes.Internal, fmt.Sprintf("can't refresh dictionary before colourway update: %v", err))
 	}
 	if dto.UpdateMaskIsCountryOnly(req.GetUpdateMask()) {
 		return s.updateColorwayCountry(ctx, req)
@@ -195,10 +208,10 @@ func (s *Server) UpdateColorway(ctx context.Context, req *pb_admin.UpdateColorwa
 		if err != nil {
 			return nil, status.Error(codes.InvalidArgument, fmt.Sprintf("invalid colourway: %v", err))
 		}
-		if main := dev.MainColour(); main != nil {
-			if err := dto.ResolveColorwayFamily(prd, main.Hex, false, cache.ColorDictFor(ctx)); err != nil {
-				return nil, colorwayRequestError(err)
-			}
+		// Update: only the own name is settled here; an unnamed family is the store's to decide
+		// (it alone knows the stored family and main hex — storedFamilyOnUpdate).
+		if err := dto.ResolveColorwayFamily(prd, "", dev.OwnName(), false, cache.ColorDictFor(ctx)); err != nil {
+			return nil, colorwayRequestError(err)
 		}
 	}
 	lockVersion, err := s.repo.Products().UpdateColorway(ctx, int(req.GetColorwayId()), int(req.GetExpectedColorwayVersion()), prd,
@@ -416,10 +429,15 @@ func colorwayWriteError(ctx context.Context, op string, id int, err error) error
 // afterColorwayWrite refreshes the server-side hero cache and dictionary counts and triggers storefront
 // revalidation after a colourway create/update (matches the legacy UpsertColorway side effects).
 func (s *Server) afterColorwayWrite(ctx context.Context, id int) {
+	s.afterColorwaysWrite(ctx, []int{id})
+}
+
+// afterColorwaysWrite is afterColorwayWrite for several colourways at once (a colour rename).
+func (s *Server) afterColorwaysWrite(ctx context.Context, ids []int) {
 	if err := s.repo.Hero().RefreshHero(ctx); err != nil {
 		slog.Default().ErrorContext(ctx, "can't refresh hero", slog.String("err", err.Error()))
 	}
-	s.afterColorwayLifecycleChange(ctx, id)
+	s.afterColorwaysLifecycleChange(ctx, ids)
 }
 
 // ArchiveColorwayByID retires a colourway (archive-not-delete, R6): ACTIVE|HIDDEN -> ARCHIVED. Was
@@ -604,12 +622,18 @@ func colorwayTransitionError(ctx context.Context, op string, id int, err error) 
 // afterColorwayLifecycleChange refreshes dictionary counts and triggers storefront revalidation after
 // a colourway's visibility changes.
 func (s *Server) afterColorwayLifecycleChange(ctx context.Context, id int) {
+	s.afterColorwaysLifecycleChange(ctx, []int{id})
+}
+
+// afterColorwaysLifecycleChange is afterColorwayLifecycleChange for several colourways at once:
+// one dictionary refresh, one revalidation naming them all.
+func (s *Server) afterColorwaysLifecycleChange(ctx context.Context, ids []int) {
 	if di, err := s.repo.Cache().GetDictionaryInfo(ctx); err != nil {
 		slog.Default().ErrorContext(ctx, "can't refresh dictionary counts", slog.String("err", err.Error()))
 	} else {
 		cache.RefreshDictionary(ctx, di)
 	}
-	s.revalidateAsync(ctx, &dto.RevalidationData{Products: []int{id}, Hero: true})
+	s.revalidateAsync(ctx, &dto.RevalidationData{Products: ids, Hero: true})
 }
 
 // getPbColorway loads a colourway and projects the admin Colorway (the nested message of ColorwayFull)

@@ -177,6 +177,8 @@ func (s *Service) CreateTeam(ctx context.Context, rootToken string, req *auth.Cr
 		return nil, errAuth()
 	case errors.Is(err, platformstore.ErrTryAgain):
 		return nil, errTryAgain()
+	case errors.Is(err, platformstore.ErrResetPasswordFirst):
+		return nil, errResetPasswordFirst()
 	case err != nil:
 		s.log(ctx, "create team", err)
 		return nil, errInternal()

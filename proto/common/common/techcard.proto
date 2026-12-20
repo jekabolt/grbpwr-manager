@@ -787,6 +787,11 @@ message AdminColorwayRef {
   // OUTPUT-ONLY. The colourway name (dev_name) per storefront language, keyed by Language.id (T45).
   // A language missing here reads dev_name.
   map<int32, string> name_i18n = 30;
+  // OUTPUT-ONLY, ignored on write. The colourway's display name (product.color) and main hex (palette
+  // main colour, else its color_hex override, else the dictionary family's hex; empty when none),
+  // read live — a label beside colorway_id, never part of what was planned or signed.
+  string display_name = 31;
+  string main_hex = 32;
 }
 
 // TechCardColorway was the development-colourway child of a style. Removed in the R1 merge

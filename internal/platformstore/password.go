@@ -61,6 +61,33 @@ func wellFormedHash(stored string) bool {
 	return strings.HasPrefix(stored, "PBKDF2$") && strings.Count(stored, "$") == 4
 }
 
+// ownChangeLifts reports whether the account's own change of its password lifts a team owner's
+// mark: an account with no email (no letter to reset by), marked, changing a password it has
+// (set: the caller checked the current one). Its two doors — the profile (ChangePassword) and the
+// old team #1 change (SetPasswordAndRevokeSessions) — both end every other device with it.
+func ownChangeLifts(u User, set bool) bool {
+	return !u.Email.Valid && u.PasswordSetTeam.Valid && set
+}
+
+// liftOwnMarkTx lifts the mark when ownChangeLifts holds, in the change's own transaction (u locked
+// FOR UPDATE): only password_set_team goes, password_set_by / _at stay as the set's trail
+// (CompleteGoogleLink). Reports whether it lifted one.
+func liftOwnMarkTx(ctx context.Context, tx *sqlx.Tx, u User, set bool) (bool, error) {
+	if !ownChangeLifts(u, set) {
+		return false, nil
+	}
+	r, err := tx.ExecContext(ctx, `UPDATE platform_user SET password_set_team = NULL
+WHERE id = ? AND email IS NULL AND password_set_team IS NOT NULL`, u.ID)
+	if err != nil {
+		return false, fmt.Errorf("platformstore: lift password mark: %w", err)
+	}
+	n, err := r.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("platformstore: lift password mark: %w", err)
+	}
+	return n == 1, nil
+}
+
 // passwordSet reports whether the account has a password its owner can type: a well-formed hash
 // that is not unusable, and not a provider sign-up from before the unusable mark (an identity made
 // with the account and no password written since). q is the caller's transaction or the pool.
@@ -106,11 +133,23 @@ type PasswordChanged struct {
 	// Handle and TeamOne: a team #1 member's admins row mirrors the new hash.
 	Handle  string
 	TeamOne bool
+	// Unmarked: the change lifted a team owner's mark (password_set_team) from an account with no
+	// email, and every other device was signed out with it (ChangePassword). The trail
+	// (password_set_by / _at) stays: such an account still links no Google (CompleteGoogleLink).
+	Unmarked bool
 }
 
 // ChangePassword changes or sets an active account's password in one transaction: the account FOR
 // UPDATE, Verify against its hash, then changeCredentialsKeepChainTx. ErrUserNotFound when the
 // account is missing or not active.
+//
+// An account with no email (email IS NULL) has no letter to reset by, so its own change of a
+// password it has (the current one checked) lifts a team owner's mark (password_set_team), read and
+// cleared under the same lock, and ends every other device whatever SignOutOthers says (the S2
+// decisions of 19.12). The trail password_set_by / _at stays and keeps Google linking closed: the
+// owner who knew the set password could have made this change, and a Google identity would outlive
+// the next set. An account with an email keeps the mark: only a reset by letter or code lifts it,
+// trail and all (resetTx).
 func (s *Store) ChangePassword(ctx context.Context, p PasswordChange) (PasswordChanged, error) {
 	switch {
 	case p.UserID <= 0 || p.Verify == nil:
@@ -136,7 +175,12 @@ func (s *Store) ChangePassword(ctx context.Context, p PasswordChange) (PasswordC
 		if err := p.Verify(u.PasswordHash, set); err != nil {
 			return fmt.Errorf("%w: %w", ErrPasswordMismatch, err)
 		}
-		c, err := changeCredentialsKeepChainTx(ctx, tx, u.ID, p.Hash, p.KeepChain, p.SignOutOthers, p.Live, p.Now)
+		lift := ownChangeLifts(u, set)
+		c, err := changeCredentialsKeepChainTx(ctx, tx, u.ID, p.Hash, p.KeepChain, p.SignOutOthers || lift, p.Live, p.Now)
+		if err != nil {
+			return err
+		}
+		unmarked, err := liftOwnMarkTx(ctx, tx, u, set)
 		if err != nil {
 			return err
 		}
@@ -145,7 +189,7 @@ func (s *Store) ChangePassword(ctx context.Context, p PasswordChange) (PasswordC
 			u.ID); err != nil {
 			return fmt.Errorf("platformstore: team one membership: %w", err)
 		}
-		out = PasswordChanged{Gen: c.Gen, SIDs: c.SIDs, Devices: c.Devices, Handle: u.Handle, TeamOne: n > 0}
+		out = PasswordChanged{Gen: c.Gen, SIDs: c.SIDs, Devices: c.Devices, Handle: u.Handle, TeamOne: n > 0, Unmarked: unmarked}
 		return nil
 	})
 	if err != nil {

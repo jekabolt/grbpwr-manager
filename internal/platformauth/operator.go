@@ -49,7 +49,7 @@ func (s *Service) exchangeOperator(ctx context.Context, team tenant.Team, code, 
 	}
 	ctx = withSessionClient(ctx)
 	now := s.now()
-	res, err := s.d.Store.ExchangeOperatorHandoff(ctx, HashToken(code), verifier, team.ID, sid, now)
+	res, err := s.d.Store.ExchangeOperatorHandoff(ctx, HashToken(code), verifier, team.ID, sid, s.liveness(now), now)
 	switch {
 	case errors.Is(err, platformstore.ErrTeamNotReady):
 		dir.Invalidate(team.ID)
@@ -63,6 +63,11 @@ func (s *Service) exchangeOperator(ctx context.Context, team tenant.Team, code, 
 	ttl := OperatorTTL
 	if s.d.TeamTTL > 0 && s.d.TeamTTL < ttl {
 		ttl = s.d.TeamTTL
+	}
+	// never past the console session the code came from (its fixed TeamTTL)
+	ttl, ok := s.bridgedTTL(&res.Console, ttl, now)
+	if !ok {
+		return nil, s.refuseEndedHead(ctx, sid, now)
 	}
 	tok, err := jwt.NewTeamTokenAt(s.d.JWT, ttl, jwt.TeamClaims{
 		Handle: OperatorActor, UserID: res.User.ID, TeamID: team.ID, SessionID: sid,

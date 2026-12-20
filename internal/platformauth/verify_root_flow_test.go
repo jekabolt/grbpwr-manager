@@ -10,6 +10,7 @@ import (
 
 	"github.com/jekabolt/grbpwr-manager/internal/auth/jwt"
 	"github.com/jekabolt/grbpwr-manager/internal/middleware"
+	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
 	pb_admin "github.com/jekabolt/grbpwr-manager/proto/gen/admin"
 	"github.com/jekabolt/grbpwr-manager/proto/gen/auth"
 	"google.golang.org/grpc/codes"
@@ -437,7 +438,7 @@ func TestVerifyLetterDiesWithPasswordChange(t *testing.T) {
 		}
 	}
 
-	// The team #1 password write (SetPasswordAndRevokeSessions, an admin reset: no current password).
+	// The team #1 password write (SetPasswordAndRevokeSessions, the account's own password).
 	bcode, blink, bobID := held(bob, "e1-rbob", "e1-rbob2")
 	var bobHandle string
 	if err := e.st.DB().Get(&bobHandle, `SELECT handle FROM platform_user WHERE id = ?`, bobID); err != nil {
@@ -456,7 +457,8 @@ ON DUPLICATE KEY UPDATE user_id = user_id`, bobID, e.clock); err != nil {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c, err := e.st.SetPasswordAndRevokeSessions(context.Background(), bobHandle, hash, nil, e.clock); err != nil || c.Gen != 1 || len(c.SIDs) != 1 {
+	if c, err := e.st.SetPasswordAndRevokeSessions(context.Background(), platformstore.TeamOneChange{Handle: bobHandle, Hash: hash,
+		Prove: func(string) platformstore.TeamOneProof { return platformstore.TeamOneProofOwn }, Now: e.clock}); err != nil || c.Gen != 1 || len(c.SIDs) != 1 {
 		t.Fatalf("team #1 password write = %+v, %v", c, err)
 	}
 	refusedAfterChange(bob, bcode, blink, bobID)

@@ -106,17 +106,23 @@ func (s *Service) chainDeadline(h platformstore.BridgeHead) time.Time {
 }
 
 // bridgedTTL is the lifetime of a token minted for a bridged session: ttl, cut to the deadline of
-// its chain's head (nil head: ttl as is). The store refused a head past its deadline, so the cut is
-// positive; a second is the floor against a clock step.
-func (s *Service) bridgedTTL(h *platformstore.BridgeHead, ttl time.Duration, now time.Time) time.Duration {
+// its chain's head (nil head: ttl as is). What is left is rounded down to the second, so the token
+// never outlives its head; under a second left (or a clock step past the deadline) the head counts
+// as ended: false, and the caller refuses as for an expired head.
+func (s *Service) bridgedTTL(h *platformstore.BridgeHead, ttl time.Duration, now time.Time) (time.Duration, bool) {
 	if h == nil {
-		return ttl
+		return ttl, true
 	}
-	if left := s.chainDeadline(*h).Sub(now); left < ttl {
+	if left := s.chainDeadline(*h).Sub(now).Truncate(time.Second); left < ttl {
 		ttl = left
 	}
-	if ttl < time.Second {
-		ttl = time.Second
+	return ttl, ttl > 0
+}
+
+// refuseEndedHead closes the session an exchange just opened under a head with no time left.
+func (s *Service) refuseEndedHead(ctx context.Context, sid string, now time.Time) error {
+	if err := s.d.Store.RevokeSession(ctx, sid, now); err != nil {
+		s.log(ctx, "revoke session", err)
 	}
-	return ttl
+	return errCode()
 }

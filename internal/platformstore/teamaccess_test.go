@@ -64,7 +64,7 @@ func TestTeamSessionRevokeAndPassword(t *testing.T) {
 		t.Fatalf("hand-off from a live root session: %v", err)
 	}
 
-	c, err := st.SetPasswordAndRevokeSessions(ctx, "boss", "h-boss-2", sameHash("h-boss"), now)
+	c, err := st.SetPasswordAndRevokeSessions(ctx, teamOneChange("boss", "h-boss-2", sameHash("h-boss"), now))
 	if err != nil || len(c.SIDs) != 3 || c.Gen != 1 {
 		t.Fatalf("SetPasswordAndRevokeSessions: %+v %v", c, err)
 	}
@@ -96,16 +96,20 @@ func TestTeamSessionRevokeAndPassword(t *testing.T) {
 	if cred, linked, err := st.TeamOneCredentials(ctx, "boss"); err != nil || !linked || cred.Hash != "h-boss-2" || cred.Gen != 1 || cred.Disabled {
 		t.Fatalf("TeamOneCredentials = %+v %v %v", cred, linked, err)
 	}
-	// An admin reset (verify nil) bumps the generation again.
-	if c, err := st.SetPasswordAndRevokeSessions(ctx, "boss", "h-boss-r", nil, now); err != nil || c.Gen != 2 || len(c.SIDs) != 1 {
+	// An admin reset (no current password) bumps the generation again, through the guarded set.
+	if c, err := st.ResetTeamOneByAdmin(ctx, "boss", "h-boss-r", platformstore.TeamOneSet{Via: "accounts"}, now); err != nil || c.Gen != 2 || len(c.SIDs) != 1 {
 		t.Fatalf("admin reset: %+v %v", c, err)
 	}
+	// A change without the current password is never the old write's.
+	if _, err := st.SetPasswordAndRevokeSessions(ctx, teamOneChange("boss", "h-boss-x", nil, now)); err == nil {
+		t.Fatal("a change without verify went through")
+	}
 
-	if _, err := st.SetPasswordAndRevokeSessions(ctx, "nobody", "h", sameHash("h"), now); !errors.Is(err, platformstore.ErrUserNotFound) {
+	if _, err := st.SetPasswordAndRevokeSessions(ctx, teamOneChange("nobody", "h", sameHash("h"), now)); !errors.Is(err, platformstore.ErrUserNotFound) {
 		t.Fatalf("unknown handle: %v", err)
 	}
-	// verify runs against the locked row's hash: the old one is refused and nothing changes.
-	if _, err := st.SetPasswordAndRevokeSessions(ctx, "boss", "h-boss-3", sameHash("h-boss"), now); !errors.Is(err, platformstore.ErrPasswordMismatch) {
+	// Prove runs against the locked row's hash: the old one is refused and nothing changes.
+	if _, err := st.SetPasswordAndRevokeSessions(ctx, teamOneChange("boss", "h-boss-3", sameHash("h-boss"), now)); !errors.Is(err, platformstore.ErrPasswordMismatch) {
 		t.Fatalf("stale current hash: %v", err)
 	}
 	if err := st.DB().Get(&hash, `SELECT password_hash FROM platform_user WHERE id = ?`, boss); err != nil || hash != "h-boss-r" {
@@ -138,7 +142,7 @@ VALUES ('x@example.test', 'x', 'h-stranger', 'active', UTC_TIMESTAMP(3))`); err 
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 
-	if _, err := st.SetPasswordAndRevokeSessions(ctx, "x", "h-evil", nil, now); !errors.Is(err, platformstore.ErrUserNotFound) {
+	if _, err := st.ResetTeamOneByAdmin(ctx, "x", "h-evil", platformstore.TeamOneSet{}, now); !errors.Is(err, platformstore.ErrUserNotFound) {
 		t.Fatalf("reset by bare handle: %v", err)
 	}
 	if err := st.SetPasswordHashByHandle(ctx, "x", "h-evil"); !errors.Is(err, platformstore.ErrUserNotFound) {
@@ -150,7 +154,7 @@ VALUES ('x@example.test', 'x', 'h-stranger', 'active', UTC_TIMESTAMP(3))`); err 
 	if _, linked, err := st.TeamOneCredentials(ctx, "x"); err != nil || linked {
 		t.Fatalf("TeamOneCredentials(stranger) linked=%v, %v", linked, err)
 	}
-	if _, err := st.LinkTeamOneAdmin(ctx, "x", "h-admin-x", true, now); !errors.Is(err, platformstore.ErrHandleTaken) {
+	if _, err := st.LinkTeamOneAdmin(ctx, "x", "h-admin-x", true, platformstore.TeamOneSet{}, now); !errors.Is(err, platformstore.ErrHandleTaken) {
 		t.Fatalf("link onto a stranger: %v", err)
 	}
 	var got struct {
@@ -170,10 +174,10 @@ FROM platform_user u WHERE u.id = ?`, x); err != nil {
 	}
 
 	// A free handle: a new platform user, a team #1 member (owner for a super).
-	if c, err := st.LinkTeamOneAdmin(ctx, "newbie", "h-new", false, now); err != nil || c.Gen != 0 {
+	if c, err := st.LinkTeamOneAdmin(ctx, "newbie", "h-new", false, platformstore.TeamOneSet{}, now); err != nil || c.Gen != 0 {
 		t.Fatalf("link a new admin: %+v %v", c, err)
 	}
-	if c, err := st.LinkTeamOneAdmin(ctx, "chief", "h-chief", true, now); err != nil || c.Gen != 0 {
+	if c, err := st.LinkTeamOneAdmin(ctx, "chief", "h-chief", true, platformstore.TeamOneSet{}, now); err != nil || c.Gen != 0 {
 		t.Fatalf("link a new super: %+v %v", c, err)
 	}
 	for handle, role := range map[string]string{"newbie": "member", "chief": "owner"} {
@@ -189,7 +193,7 @@ WHERE u.handle = ? AND m.team_id = 1`, handle); err != nil || r != role {
 	}
 	// Already linked: the password is set through the credential change (generation bumped);
 	// a disabled account stays disabled.
-	if c, err := st.LinkTeamOneAdmin(ctx, "gone", "h-gone-2", false, now); err != nil || c.Gen != 1 {
+	if c, err := st.LinkTeamOneAdmin(ctx, "gone", "h-gone-2", false, platformstore.TeamOneSet{}, now); err != nil || c.Gen != 1 {
 		t.Fatalf("link an existing team #1 user: %+v %v", c, err)
 	}
 	if cred, linked, err := st.TeamOneCredentials(ctx, "gone"); err != nil || !linked || cred.Hash != "h-gone-2" || !cred.Disabled {
@@ -197,12 +201,17 @@ WHERE u.handle = ? AND m.team_id = 1`, handle); err != nil || r != role {
 	}
 }
 
-// sameHash is a verify that accepts only the given stored hash.
-func sameHash(want string) func(string) error {
-	return func(cur string) error {
+// sameHash is a Prove that takes only the given stored hash for the account's own password.
+func sameHash(want string) func(string) platformstore.TeamOneProof {
+	return func(cur string) platformstore.TeamOneProof {
 		if cur != want {
-			return errors.New("mismatch")
+			return platformstore.TeamOneProofNone
 		}
-		return nil
+		return platformstore.TeamOneProofOwn
 	}
+}
+
+// teamOneChange is the old team #1 change of handle to hash, proved by prove.
+func teamOneChange(handle, hash string, prove func(string) platformstore.TeamOneProof, now time.Time) platformstore.TeamOneChange {
+	return platformstore.TeamOneChange{Handle: handle, Hash: hash, Prove: prove, Now: now}
 }

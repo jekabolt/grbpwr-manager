@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/auth/jwt"
+	"github.com/jekabolt/grbpwr-manager/internal/middleware"
 	"github.com/jekabolt/grbpwr-manager/internal/platformauth"
 	"github.com/jekabolt/grbpwr-manager/internal/platformauth/oauth"
 	"github.com/jekabolt/grbpwr-manager/internal/platformauth/oauthflow"
@@ -49,9 +50,50 @@ func (s *Server) SetPlatform(st *platformstore.Store, cfg platformstore.Config) 
 // teams mode): authoritative for every team #1 admin linked to a platform user through team #1
 // membership. nil = teams mode off (no control-plane call anywhere).
 type credentialPlane interface {
-	SetPasswordAndRevokeSessions(ctx context.Context, handle, hash string, verify func(current string) error, now time.Time) (platformstore.CredentialChange, error)
+	SetPasswordAndRevokeSessions(ctx context.Context, p platformstore.TeamOneChange) (platformstore.TeamOneChanged, error)
+	ResetTeamOneByAdmin(ctx context.Context, handle, hash string, by platformstore.TeamOneSet, now time.Time) (platformstore.CredentialChange, error)
 	TeamOneCredentials(ctx context.Context, handle string) (platformstore.TeamOneCred, bool, error)
-	LinkTeamOneAdmin(ctx context.Context, handle, hash string, super bool, now time.Time) (platformstore.CredentialChange, error)
+	LinkTeamOneAdmin(ctx context.Context, handle, hash string, super bool, by platformstore.TeamOneSet, now time.Time) (platformstore.CredentialChange, error)
+}
+
+// The doors (audit «via») through which an admin of the panel sets another team #1 account's
+// password: the accounts screen's reset, an account created over a handle already linked to team
+// #1, and the master-password bootstrap doing the same.
+const (
+	viaAccountsReset  = "accounts_reset"
+	viaAccountsCreate = "accounts_create"
+	viaBootstrap      = "bootstrap"
+	// viaMasterPassword: the old ChangePassword proved by the master password only — someone
+	// else's hand on the account, signed in as no one.
+	viaMasterPassword = "master_password"
+)
+
+// teamOneSet is who is setting a team #1 password through door via: the signed-in admin (none for
+// the bootstrap), the request's IP, and the base domain of the letter's sign-in link.
+func (s *Server) teamOneSet(ctx context.Context, via string) platformstore.TeamOneSet {
+	by := platformstore.TeamOneSet{IP: middleware.GetClientIP(ctx), Via: via, Base: s.platform.cfg.BaseDomain}
+	if via != viaBootstrap {
+		by.ActorHandle = strings.ToLower(GetAdminUsername(ctx))
+	}
+	return by
+}
+
+// othersPasswordErr maps the refusals of a password set on someone else's account
+// (platformstore.setOthersPasswordTx) the way the people screen's set maps them; nil for the rest.
+func othersPasswordErr(ctx context.Context, username string, err error) error {
+	switch {
+	case errors.Is(err, platformstore.ErrTryAgain):
+		return status.Error(codes.Aborted, "try_again")
+	case errors.Is(err, platformstore.ErrMemberElsewhere):
+		slog.Default().WarnContext(ctx, "team #1 password refused: the account is in another team or is an operator",
+			slog.String("username", username))
+		return status.Error(codes.FailedPrecondition, "other_team")
+	case errors.Is(err, platformstore.ErrMemberPasswordCap):
+		slog.Default().WarnContext(ctx, "team #1 password refused: hourly cap on this account",
+			slog.String("username", username))
+		return status.Error(codes.ResourceExhausted, "rate_limited")
+	}
+	return nil
 }
 
 // passwordMirrorAttempts bounds the retry of the tenant admins mirror after the control plane took
@@ -103,15 +145,19 @@ func (s *Server) issueOpts(gen int64) *jwt.IssueOpts {
 	return &c
 }
 
-// writeTeamOnePassword is the one password write of a team #1 admin in teams mode. The control
-// plane's row (found through team #1 membership, never by bare handle) is locked; verify (nil = an
-// admin resetting another account) checks the current password or the master password against
-// ITS hash; then hash, credential_gen + 1, sessions revoked, hand-offs expired, one tx. The edge
-// drops the revoked sessions and the cached generation; then the tenant admins mirror with a retry.
-// The mirror is no longer a way in (Login checks the control plane), so a mirror that keeps failing
-// is logged, not an error. Returns the new generation: a token handed back carries it.
-func (s *Server) writeTeamOnePassword(ctx context.Context, username, hash string, verify func(string) error) (int64, error) {
-	c, err := s.creds.SetPasswordAndRevokeSessions(ctx, username, hash, verify, time.Now().UTC())
+// writeTeamOnePassword is the old team #1 password change in teams mode
+// (platformstore.SetPasswordAndRevokeSessions): the control plane's row (found through team #1
+// membership, never by bare handle) is locked and prove judges the current password against ITS
+// hash. The account's own password: hash, credential_gen + 1, sessions revoked, hand-offs expired,
+// and with no email a team owner's mark lifted, one tx. Only the master password: the guarded set
+// of someone else's password (another team or an operator refused, the hourly cap, the mark, the
+// letter, the audit via master_password). The edge drops the revoked sessions and the cached
+// generation; then the tenant admins mirror with a retry. The mirror is no longer a way in (Login
+// checks the control plane), so a mirror that keeps failing is logged, not an error. Returns the
+// new generation: a token handed back carries it.
+func (s *Server) writeTeamOnePassword(ctx context.Context, username, hash string, prove func(string) platformstore.TeamOneProof) (int64, error) {
+	c, err := s.creds.SetPasswordAndRevokeSessions(ctx, platformstore.TeamOneChange{Handle: username, Hash: hash, Prove: prove,
+		Master: s.teamOneSet(ctx, viaMasterPassword), Now: time.Now().UTC()})
 	if errors.Is(err, platformstore.ErrUserNotFound) {
 		slog.Default().WarnContext(ctx, "password change refused: team #1 account has no linked platform user",
 			slog.String("username", username))
@@ -122,10 +168,21 @@ func (s *Server) writeTeamOnePassword(ctx context.Context, username, hash string
 			slog.String("err", err.Error()))
 		return 0, status.Errorf(codes.Unauthenticated, "not authenticated")
 	}
+	if rerr := othersPasswordErr(ctx, username, err); rerr != nil {
+		return 0, rerr
+	}
 	if err != nil {
 		slog.Default().ErrorContext(ctx, "change password: control plane write failed, nothing changed",
 			slog.String("username", username), slog.String("err", err.Error()))
 		return 0, status.Error(codes.Unavailable, "password not changed, try again")
+	}
+	switch {
+	case c.Master:
+		slog.Default().WarnContext(ctx, "change password: proved by the master password, set as someone else's",
+			slog.String("username", username))
+	case c.Unmarked:
+		slog.Default().InfoContext(ctx, "change password: own change lifted the team-set mark of an account with no email",
+			slog.String("username", username))
 	}
 	s.dropRevokedCredentials(ctx, username, c.SIDs)
 	s.mirrorTeamOnePassword(ctx, username, hash)
@@ -153,43 +210,75 @@ func (s *Server) mirrorTeamOnePassword(ctx context.Context, username, hash strin
 		slog.String("username", username), slog.String("err", err.Error()))
 }
 
-// changePasswordTeams is ChangePassword in teams mode: the current password (or the master
-// password) is judged by the control plane only.
+// changePasswordTeams is ChangePassword in teams mode: the current password is judged by the
+// control plane only, under its lock, the account's own first (a value that is the master
+// password too is the person's own); the master password alone is someone else's hand.
 func (s *Server) changePasswordTeams(ctx context.Context, username, current, hash string) (int64, error) {
-	return s.writeTeamOnePassword(ctx, username, hash, func(stored string) error {
-		if s.pwhash.Validate(current, s.masterHash) == nil {
-			return nil
+	return s.writeTeamOnePassword(ctx, username, hash, func(stored string) platformstore.TeamOneProof {
+		if s.pwhash.Validate(current, stored) == nil {
+			return platformstore.TeamOneProofOwn
 		}
-		return s.pwhash.Validate(current, stored)
+		if s.masterHash != "" && s.pwhash.Validate(current, s.masterHash) == nil {
+			return platformstore.TeamOneProofMaster
+		}
+		return platformstore.TeamOneProofNone
 	})
 }
 
 // ResetTeamOnePassword is an admin resetting another team #1 account's password in teams mode
-// (AdminService.ResetAccountPassword; the caller checked the accounts permission): the same
-// control-plane write as a change, without a current password. Only wired with teams mode on.
+// (AdminService.ResetAccountPassword; the caller checked the accounts permission): the guarded set
+// of someone else's password (platformstore.ResetTeamOneByAdmin: another team or an operator
+// refused, the hourly cap, the mark, the letter, the audit), then the edge and the tenant mirror as
+// a change. Only wired with teams mode on.
 func (s *Server) ResetTeamOnePassword(ctx context.Context, username, hash string) error {
 	if s.creds == nil {
 		return status.Error(codes.FailedPrecondition, "teams mode is off")
 	}
-	_, err := s.writeTeamOnePassword(ctx, strings.ToLower(username), hash, nil)
-	return err
+	username = strings.ToLower(username)
+	c, err := s.creds.ResetTeamOneByAdmin(ctx, username, hash, s.teamOneSet(ctx, viaAccountsReset), time.Now().UTC())
+	if errors.Is(err, platformstore.ErrUserNotFound) {
+		slog.Default().WarnContext(ctx, "password reset refused: team #1 account has no linked platform user",
+			slog.String("username", username))
+		return errNotLinked()
+	}
+	if rerr := othersPasswordErr(ctx, username, err); rerr != nil {
+		return rerr
+	}
+	if err != nil {
+		slog.Default().ErrorContext(ctx, "reset password: control plane write failed, nothing changed",
+			slog.String("username", username), slog.String("err", err.Error()))
+		return status.Error(codes.Unavailable, "password not changed, try again")
+	}
+	s.dropRevokedCredentials(ctx, username, c.SIDs)
+	s.mirrorTeamOnePassword(ctx, username, hash)
+	return nil
 }
 
 // LinkTeamOneAccount gives a team #1 admin created in teams mode its control-plane account before
-// the tenant row is written (AdminService.CreateAccount, the master-password bootstrap): a free
-// handle gets a new platform user in team #1; a handle already linked to team #1 gets the new
-// password like a reset (old sessions and tokens die); a handle that belongs to a platform user
-// outside team #1 is refused with ALREADY_EXISTS and nothing changes. Returns the generation.
+// the tenant row is written (AdminService.CreateAccount): a free handle gets a new platform user in
+// team #1; a handle already linked to team #1 gets the new password through the guarded set of
+// someone else's password (old sessions and tokens die; another team, an operator or the hourly cap
+// refuse it); a handle that belongs to a platform user outside team #1 is refused with
+// ALREADY_EXISTS and nothing changes. Returns the generation.
 func (s *Server) LinkTeamOneAccount(ctx context.Context, username, hash string, super bool) (int64, error) {
+	return s.linkTeamOneAccount(ctx, username, hash, super, viaAccountsCreate)
+}
+
+// linkTeamOneAccount is LinkTeamOneAccount through door via (the master-password bootstrap
+// passes viaBootstrap: no admin is signed in).
+func (s *Server) linkTeamOneAccount(ctx context.Context, username, hash string, super bool, via string) (int64, error) {
 	if s.creds == nil {
 		return 0, status.Error(codes.FailedPrecondition, "teams mode is off")
 	}
 	username = strings.ToLower(username)
-	c, err := s.creds.LinkTeamOneAdmin(ctx, username, hash, super, time.Now().UTC())
+	c, err := s.creds.LinkTeamOneAdmin(ctx, username, hash, super, s.teamOneSet(ctx, via), time.Now().UTC())
 	if errors.Is(err, platformstore.ErrHandleTaken) {
 		slog.Default().WarnContext(ctx, "team #1 account refused: the handle belongs to a platform user outside team #1",
 			slog.String("username", username))
 		return 0, status.Error(codes.AlreadyExists, "username_taken")
+	}
+	if rerr := othersPasswordErr(ctx, username, err); rerr != nil {
+		return 0, rerr
 	}
 	if err != nil {
 		slog.Default().ErrorContext(ctx, "team #1 account: control plane write failed",

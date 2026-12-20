@@ -34,7 +34,7 @@ func deletePaths(st *platformstore.Store, now time.Time) map[string]func(ctx con
 			return err
 		},
 		"operator enter": func(ctx context.Context, tag string) error {
-			_, err := st.ExchangeOperatorHandoff(ctx, h(tag, "g"), hsVerifier, 2, sid(tag, "sopx"), now)
+			_, err := st.ExchangeOperatorHandoff(ctx, h(tag, "g"), hsVerifier, 2, sid(tag, "sopx"), platformstore.SessionLiveness{}, now)
 			return err
 		},
 		"accept invite": func(ctx context.Context, tag string) error {

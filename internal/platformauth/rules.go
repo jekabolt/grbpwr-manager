@@ -17,7 +17,7 @@ import (
 // Lifetimes (02-DESIGN §4, §5, §8).
 const (
 	VerifyTTL      = 24 * time.Hour
-	ResetTTL       = time.Hour
+	ResetTTL       = time.Hour // at least platformstore.ResetLetterWindow, the letters' cap window
 	RestoreTTL     = time.Hour // a restore letter (RequestAccountRestore, a sign-up with a deleted account's email)
 	HandoffTTL     = 60 * time.Second
 	HandoffLongTTL = 10 * time.Minute // issued by VerifyEmail / AcceptInvite
@@ -39,7 +39,13 @@ const (
 	MaxUserCodeFailures  = 10 // wrong codes per account and trusted source before that source locks
 	MaxCodeTriesPerIPHr  = 30
 	MaxLettersPerEmailHr = 3
-	MaxSignUpsPerIPHr    = 5
+	// MaxOwnerResetLettersHr caps the reset letters a team owner sends a member's address
+	// (SendTeamMemberPasswordReset), counted with the other reset letters to that address in the
+	// hour (invites and the rest do not count): since the last password change, and twice it in
+	// all (platformstore resetRoomTx). One place under MaxLettersPerEmailHr, on both counts,
+	// always stays with the person's own «forgot password», which counts reset letters only too.
+	MaxOwnerResetLettersHr = MaxLettersPerEmailHr - 1
+	MaxSignUpsPerIPHr      = 5
 	// MaxResetRequestsPerIPMin bounds the public, generic password-reset request path before its
 	// timing-equalizing PBKDF2 check.
 	MaxResetRequestsPerIPMin = 10

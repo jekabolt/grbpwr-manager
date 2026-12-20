@@ -45,7 +45,7 @@ func TestCapEvictionSpendsTheChainsOperatorCode(t *testing.T) {
 	if got := countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND used_at IS NULL`, code); got != 0 {
 		t.Fatalf("the evicted console's code is still unused")
 	}
-	if _, err := st.ExchangeOperatorHandoff(ctx, code, hsVerifier, 2, "scapop00000000000000000000000000", now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeOperatorHandoff(ctx, code, hsVerifier, 2, "scapop00000000000000000000000000", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("exchange of the evicted console's code: %v", err)
 	}
 
@@ -53,7 +53,7 @@ func TestCapEvictionSpendsTheChainsOperatorCode(t *testing.T) {
 	orphan := strings.Repeat("8", 64)
 	s23Exec(t, st, `INSERT INTO email_token (user_id, team_id, purpose, token_hash, code_hash, code_attempts, expires_at, created_at, parent_sid)
 VALUES (?, 2, 'handoff', ?, ?, 0, ?, ?, ?)`, op, orphan, hsChallenge, now.Add(10*time.Minute), now, "sgone000000000000000000000000000")
-	if _, err := st.ExchangeOperatorHandoff(ctx, orphan, hsVerifier, 2, "scapop10000000000000000000000000", now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeOperatorHandoff(ctx, orphan, hsVerifier, 2, "scapop10000000000000000000000000", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("exchange of a code without its console row: %v", err)
 	}
 	// and one whose console signed out
@@ -66,7 +66,7 @@ VALUES (?, 2, 'handoff', ?, ?, 0, ?, ?, ?)`, op, orphan, hsChallenge, now.Add(10
 		t.Fatal(err)
 	}
 	s23Exec(t, st, `UPDATE user_session SET revoked_at = ? WHERE sid = ?`, now, live)
-	if _, err := st.ExchangeOperatorHandoff(ctx, signedOut, hsVerifier, 2, "scapop20000000000000000000000000", now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeOperatorHandoff(ctx, signedOut, hsVerifier, 2, "scapop20000000000000000000000000", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("exchange of a signed-out console's code: %v", err)
 	}
 }
@@ -172,7 +172,7 @@ func TestOperatorExchangeWaitsForAnEviction(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := st.ExchangeOperatorHandoff(ctx, code, hsVerifier, 2, "sraceop00000000000000000000000xx", now)
+		_, err := st.ExchangeOperatorHandoff(ctx, code, hsVerifier, 2, "sraceop00000000000000000000000xx", platformstore.SessionLiveness{}, now)
 		done <- err
 	}()
 	select {

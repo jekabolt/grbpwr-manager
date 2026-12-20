@@ -3,7 +3,6 @@ package auth
 import (
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
@@ -35,6 +34,10 @@ type fakeCreds struct {
 	revoked map[string]bool
 	err     error
 	calls   int
+	// sets are the TeamOneSet of every guarded set of someone else's password (ResetTeamOneByAdmin,
+	// LinkTeamOneAdmin's re-link); refuse is what the guard answers them (nil = allowed).
+	sets   []platformstore.TeamOneSet
+	refuse error
 }
 
 func newCreds() *fakeCreds {
@@ -52,7 +55,36 @@ func (f *fakeCreds) change(u *planeUser, hash string) platformstore.CredentialCh
 	return platformstore.CredentialChange{Gen: u.gen, SIDs: sids}
 }
 
-func (f *fakeCreds) SetPasswordAndRevokeSessions(_ context.Context, handle, hash string, verify func(string) error, _ time.Time) (platformstore.CredentialChange, error) {
+// SetPasswordAndRevokeSessions judges as the store does: Prove on the account's own hash; the own
+// password changes it, the master password alone goes as a guarded set (recorded in sets, refused
+// by refuse), nothing else changes anything.
+func (f *fakeCreds) SetPasswordAndRevokeSessions(_ context.Context, p platformstore.TeamOneChange) (platformstore.TeamOneChanged, error) {
+	f.calls++
+	if f.err != nil {
+		return platformstore.TeamOneChanged{}, f.err
+	}
+	u := f.users[p.Handle]
+	if u == nil || !u.teamOne {
+		return platformstore.TeamOneChanged{}, platformstore.ErrUserNotFound
+	}
+	if p.Prove == nil {
+		return platformstore.TeamOneChanged{}, errors.New("a change without the current password")
+	}
+	switch p.Prove(u.hash) {
+	case platformstore.TeamOneProofOwn:
+		return platformstore.TeamOneChanged{CredentialChange: f.change(u, p.Hash)}, nil
+	case platformstore.TeamOneProofMaster:
+		f.sets = append(f.sets, p.Master)
+		if f.refuse != nil {
+			return platformstore.TeamOneChanged{}, f.refuse
+		}
+		return platformstore.TeamOneChanged{CredentialChange: f.change(u, p.Hash), Master: true}, nil
+	default:
+		return platformstore.TeamOneChanged{}, platformstore.ErrPasswordMismatch
+	}
+}
+
+func (f *fakeCreds) ResetTeamOneByAdmin(_ context.Context, handle, hash string, by platformstore.TeamOneSet, _ time.Time) (platformstore.CredentialChange, error) {
 	f.calls++
 	if f.err != nil {
 		return platformstore.CredentialChange{}, f.err
@@ -61,10 +93,9 @@ func (f *fakeCreds) SetPasswordAndRevokeSessions(_ context.Context, handle, hash
 	if u == nil || !u.teamOne {
 		return platformstore.CredentialChange{}, platformstore.ErrUserNotFound
 	}
-	if verify != nil {
-		if err := verify(u.hash); err != nil {
-			return platformstore.CredentialChange{}, fmt.Errorf("%w: %w", platformstore.ErrPasswordMismatch, err)
-		}
+	f.sets = append(f.sets, by)
+	if f.refuse != nil {
+		return platformstore.CredentialChange{}, f.refuse
 	}
 	return f.change(u, hash), nil
 }
@@ -81,7 +112,7 @@ func (f *fakeCreds) TeamOneCredentials(_ context.Context, handle string) (platfo
 	return platformstore.TeamOneCred{Hash: u.hash, Gen: u.gen, Disabled: u.disabled}, true, nil
 }
 
-func (f *fakeCreds) LinkTeamOneAdmin(_ context.Context, handle, hash string, _ bool, _ time.Time) (platformstore.CredentialChange, error) {
+func (f *fakeCreds) LinkTeamOneAdmin(_ context.Context, handle, hash string, _ bool, by platformstore.TeamOneSet, _ time.Time) (platformstore.CredentialChange, error) {
 	f.calls++
 	if f.err != nil {
 		return platformstore.CredentialChange{}, f.err
@@ -94,6 +125,10 @@ func (f *fakeCreds) LinkTeamOneAdmin(_ context.Context, handle, hash string, _ b
 	case !u.teamOne:
 		return platformstore.CredentialChange{}, platformstore.ErrHandleTaken
 	default:
+		f.sets = append(f.sets, by)
+		if f.refuse != nil {
+			return platformstore.CredentialChange{}, f.refuse
+		}
 		return f.change(u, hash), nil
 	}
 }
@@ -244,13 +279,51 @@ func TestChangePasswordTeamsMode(t *testing.T) {
 		require.NoError(t, err)
 	})
 
-	t.Run("master password still accepted in teams mode", func(t *testing.T) {
-		srv, as, _, _ := passwordServer(t)
+	t.Run("master password: someone else's set, guarded, refusals answered", func(t *testing.T) {
+		srv, as, _, creds := passwordServer(t)
 		as.EXPECT().ChangePassword(mock.Anything, "u", mock.Anything).Return(nil).Once()
 		_, err := srv.ChangePassword(context.Background(), &pb_auth.ChangePasswordRequest{
 			Username: "u", CurrentPassword: masterPassword, NewPassword: "third-password-1",
 		})
 		require.NoError(t, err)
+		require.Equal(t, []platformstore.TeamOneSet{{IP: "unknown", Via: viaMasterPassword}}, creds.sets,
+			"the master password is a guarded set naming no one")
+		require.EqualValues(t, 1, creds.users["u"].gen)
+
+		for _, c := range []struct {
+			refuse error
+			code   codes.Code
+			msg    string
+		}{
+			{platformstore.ErrMemberElsewhere, codes.FailedPrecondition, "other_team"},
+			{platformstore.ErrMemberPasswordCap, codes.ResourceExhausted, "rate_limited"},
+		} {
+			creds.refuse = c.refuse
+			_, err := srv.ChangePassword(context.Background(), &pb_auth.ChangePasswordRequest{
+				Username: "u", CurrentPassword: masterPassword, NewPassword: "fourth-password-1",
+			})
+			require.Equal(t, c.code, status.Code(err))
+			require.Equal(t, c.msg, status.Convert(err).Message())
+			require.EqualValues(t, 1, creds.users["u"].gen, "a refused set changes nothing")
+		}
+		as.AssertNotCalled(t, "ChangePassword", mock.Anything, "u", mock.MatchedBy(func(h string) bool {
+			return srv.pwhash.Validate("fourth-password-1", h) == nil
+		}))
+	})
+
+	t.Run("own password that is the master password too: an own change, no guarded set", func(t *testing.T) {
+		srv, as, _, creds := passwordServer(t)
+		mine, err := srv.pwhash.HashPassword(masterPassword)
+		require.NoError(t, err)
+		creds.users["u"].hash = mine
+		creds.refuse = platformstore.ErrMemberElsewhere
+		as.EXPECT().ChangePassword(mock.Anything, "u", mock.Anything).Return(nil).Once()
+		_, err = srv.ChangePassword(context.Background(), &pb_auth.ChangePasswordRequest{
+			Username: "u", CurrentPassword: masterPassword, NewPassword: "third-password-1",
+		})
+		require.NoError(t, err)
+		require.Empty(t, creds.sets)
+		require.EqualValues(t, 1, creds.users["u"].gen)
 	})
 
 	t.Run("no linked platform user: refused, no tenant-only change", func(t *testing.T) {
@@ -399,4 +472,46 @@ func TestCreateTeamsModeLinks(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.True(t, creds.users["v"].teamOne)
+}
+
+// The old doors that set someone else's team #1 password (the accounts screen's reset, an account
+// created over a linked handle, the master-password bootstrap) all go through the guarded set,
+// say who and which door, and answer its refusals as the people screen does; a refused set changes
+// nothing, mirror included.
+func TestTeamOneOldDoorsGuarded(t *testing.T) {
+	srv, as, _, creds := passwordServer(t)
+	admin := PutAdminUsername(context.Background(), "Boss")
+
+	as.EXPECT().ChangePassword(mock.Anything, "u", "h-reset").Return(nil).Once()
+	require.NoError(t, srv.ResetTeamOnePassword(admin, "U", "h-reset"))
+	require.Equal(t, "h-reset", creds.users["u"].hash)
+	require.Equal(t, platformstore.TeamOneSet{ActorHandle: "boss", IP: "unknown", Via: viaAccountsReset}, creds.sets[0])
+
+	for _, c := range []struct {
+		refuse error
+		code   codes.Code
+		msg    string
+	}{
+		{platformstore.ErrMemberElsewhere, codes.FailedPrecondition, "other_team"},
+		{platformstore.ErrMemberPasswordCap, codes.ResourceExhausted, "rate_limited"},
+	} {
+		creds.refuse = c.refuse
+		err := srv.ResetTeamOnePassword(admin, "u", "h-refused")
+		require.Equal(t, c.code, status.Code(err))
+		require.Equal(t, c.msg, status.Convert(err).Message())
+		_, err = srv.LinkTeamOneAccount(admin, "u", "h-refused", false)
+		require.Equal(t, c.code, status.Code(err))
+		require.Equal(t, c.msg, status.Convert(err).Message())
+		_, err = srv.Create(context.Background(), &pb_auth.CreateRequest{
+			MasterPassword: masterPassword, User: &pb_auth.User{Username: "u", Password: "pw-of-u-1234"},
+		})
+		require.Equal(t, c.code, status.Code(err))
+		require.Equal(t, "h-reset", creds.users["u"].hash)
+	}
+	as.AssertNotCalled(t, "AddAccount", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	as.AssertNotCalled(t, "ChangePassword", mock.Anything, "u", "h-refused")
+
+	n := len(creds.sets)
+	require.Equal(t, platformstore.TeamOneSet{ActorHandle: "boss", IP: "unknown", Via: viaAccountsCreate}, creds.sets[n-2])
+	require.Equal(t, platformstore.TeamOneSet{IP: "unknown", Via: viaBootstrap}, creds.sets[n-1])
 }

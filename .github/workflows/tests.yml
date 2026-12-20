@@ -74,6 +74,22 @@ jobs:
           go build ./...
           go test -count=1 -exec /bin/true ./...  # compile every test binary, run none (store tests need a DB)
 
+      # The AI panel's guards need neither a database nor the network, so they run on every PR and
+      # push. GOPROXY=off: go/packages loads the package from the module cache the build just filled.
+      # Each test must report PASS: a renamed test or a -run that matches nothing fails the step.
+      - name: Run the AI panel boundary tests
+        shell: bash
+        env:
+          GOPROXY: "off"
+          GOFLAGS: "-mod=readonly"
+        run: |
+          go test -count=1 -v -run '^(TestAIRegistryOnlyBehindThePanel|TestAIPanelEveryMethodChecksFirst)$' ./internal/apisrv/admin/ | tee panel-guards.log
+          go test -count=1 -v -run '^TestProviderAdmin' ./internal/apisrv/auth/ | tee -a panel-guards.log
+          for t in TestAIRegistryOnlyBehindThePanel TestAIPanelEveryMethodChecksFirst \
+            TestProviderAdminMintedOnlyByTheChains TestProviderAdminOnlyOnTheConsoleChain TestProviderAdminModeOffSuper; do
+            grep -q -- "--- PASS: $t (" panel-guards.log || { echo "::error::$t did not run and pass"; exit 1; }
+          done
+
   tests:
     # Full DB test gate (~13 min): only with the `full-ci` label, a manual run or the nightly run.
     if: >-

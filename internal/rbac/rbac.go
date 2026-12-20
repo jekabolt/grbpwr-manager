@@ -150,6 +150,13 @@ func ValidSection(key string) bool {
 // pre-RBAC token either, although a legacy token is full access everywhere else. Section and Access
 // stay meaningful on a SuperOnly entry (they keep the classification test's invariants and say where
 // the method would live if it were ever delegated); the flag is what gates.
+//
+// ConsoleOnly narrows a SuperOnly method to the operator console when teams mode is on: no team
+// token opens it, not even a team #1 owner's super token or an operator's team entry — only an
+// aud=console operator token, which the auth edge checks on a chain of its own (edge.go
+// consoleAdminChain). rbac cannot tell the modes apart, so Allow still answers SuperOnly for these
+// methods; the edge never asks it in teams mode. With teams mode off (one store, no console) the
+// installation's super keeps them, as before.
 type Requirement struct {
 	Section string
 	Access  entity.AccessLevel
@@ -157,8 +164,9 @@ type Requirement struct {
 	// size chart, economics and alert-threshold read carry it: the tech-card page reads and saves them,
 	// so a tech_cards (or costing) member must not need products / analytics too (X7). altMethods in
 	// rbac_test.go pins the set.
-	Alt       string
-	SuperOnly bool
+	Alt         string
+	SuperOnly   bool
+	ConsoleOnly bool
 }
 
 func rd(section string) Requirement { return Requirement{Section: section, Access: entity.AccessRead} }
@@ -167,9 +175,10 @@ func wr(section string) Requirement { return Requirement{Section: section, Acces
 // or adds the Alt section to a requirement (same access level).
 func (r Requirement) or(alt string) Requirement { r.Alt = alt; return r }
 
-// wrSuper is wr(section) that only a super account may call (see Requirement.SuperOnly).
-func wrSuper(section string) Requirement {
-	return Requirement{Section: section, Access: entity.AccessWrite, SuperOnly: true}
+// wrConsole is wr(section) that only the operator console may call in teams mode, and only a super
+// account with teams mode off (see Requirement.ConsoleOnly).
+func wrConsole(section string) Requirement {
+	return Requirement{Section: section, Access: entity.AccessWrite, SuperOnly: true, ConsoleOnly: true}
 }
 
 // methodRequirements maps each mutating/reading admin method (bare method name,
@@ -938,12 +947,17 @@ var methodRequirements = map[string]Requirement{
 	// A legacy pre-RBAC token is refused here too, although it passes everywhere else: "full access"
 	// on such a token means "minted before permissions existed", not "is a super admin", and the
 	// panel's whole point is that exactly the supers hold the keys.
-	"GetAiProvidersConfig": wrSuper(SectionSettings),
-	"UpdateAiProvider":     wrSuper(SectionSettings),
-	"SetAiProviderKey":     wrSuper(SectionSettings),
-	"SetAiDefaults":        wrSuper(SectionSettings),
-	"SetAiRoute":           wrSuper(SectionSettings),
-	"GetAiSpendReport":     wrSuper(SectionSettings),
+	//
+	// CONSOLE ONLY in teams mode (accounts-flow lane G, owner: «AI PROVIDERS должен быть только у
+	// суперадмина лекало студио»): the keys and routes are the installation's, not a team's, so no
+	// team sign-in opens them — not team #1's owners, not an operator who entered a team. Only an
+	// operator signed in to the console does (auth edge, consoleAdminChain).
+	"GetAiProvidersConfig": wrConsole(SectionSettings),
+	"UpdateAiProvider":     wrConsole(SectionSettings),
+	"SetAiProviderKey":     wrConsole(SectionSettings),
+	"SetAiDefaults":        wrConsole(SectionSettings),
+	"SetAiRoute":           wrConsole(SectionSettings),
+	"GetAiSpendReport":     wrConsole(SectionSettings),
 	// support
 	"GetSupportTicketById":         rd(SectionSupport),
 	"GetSupportTicketByCaseNumber": rd(SectionSupport),
@@ -980,15 +994,18 @@ var methodRequirements = map[string]Requirement{
 	"ResetAccountPassword":     wr(SectionAccounts),
 	// team members (multi-tenant): people and invites of the calling team (ListTeamMembers is on the
 	// allowlist: every member opens the workspace screen)
-	"InviteTeamMember":       wr(SectionAccounts),
-	"RevokeTeamInvite":       wr(SectionAccounts),
-	"ResendTeamInvite":       wr(SectionAccounts),
-	"GetTeamJoinLink":        wr(SectionAccounts),
-	"RotateTeamJoinLink":     wr(SectionAccounts),
-	"ApproveTeamJoinRequest": wr(SectionAccounts),
-	"DeclineTeamJoinRequest": wr(SectionAccounts),
-	"RemoveTeamMember":       wr(SectionAccounts),
-	"SetTeamMemberRole":      wr(SectionAccounts),
+	"InviteTeamMember":            wr(SectionAccounts),
+	"RevokeTeamInvite":            wr(SectionAccounts),
+	"ResendTeamInvite":            wr(SectionAccounts),
+	"GetTeamJoinLink":             wr(SectionAccounts),
+	"RotateTeamJoinLink":          wr(SectionAccounts),
+	"SetTeamJoinLinkEnabled":      wr(SectionAccounts),
+	"ApproveTeamJoinRequest":      wr(SectionAccounts),
+	"DeclineTeamJoinRequest":      wr(SectionAccounts),
+	"RemoveTeamMember":            wr(SectionAccounts),
+	"SetTeamMemberRole":           wr(SectionAccounts),
+	"SendTeamMemberPasswordReset": wr(SectionAccounts),
+	"SetTeamMemberPassword":       wr(SectionAccounts),
 	// workspace screen: the team's brand data and a member's section rights (owner-only writes)
 	"SetTeamBrand":        wr(SectionAccounts),
 	"SetTeamMemberAccess": wr(SectionAccounts),
@@ -1074,7 +1091,13 @@ var methodRequirements = map[string]Requirement{
 // Each entry carries its access class: a suspended (read-only) team may call the
 // read ones only (Access).
 var allowlist = map[string]entity.AccessLevel{
-	"GetDictionary":       entity.AccessRead,
+	"GetDictionary": entity.AccessRead,
+	// Already-used values: the right follows the RECORDS that hold them, per group, so no single
+	// section can gate the method — the handler (apisrv/admin used_values.go) decides: colourway
+	// colours need products, material colours tech_cards (read to list, write to rename), and it fails
+	// closed. The write class keeps a suspended (read-only) team out of the rename.
+	"ListUsedValues":      entity.AccessRead,
+	"RenameUsedValue":     entity.AccessWrite,
 	"GetCurrentAccount":   entity.AccessRead,
 	"ListAccountSections": entity.AccessRead,
 	// Настройки цеха are shop-wide reference data — how long the cutting table is, and later the
@@ -1239,6 +1262,14 @@ func Allow(fullMethod string, super bool, perms map[string]entity.AccessLevel) b
 func AllowPreRBAC(fullMethod string) bool {
 	req, _, known := Lookup(fullMethod)
 	return !known || !req.SuperOnly
+}
+
+// ConsoleOnly reports whether fullMethod is an AdminService method that, in teams mode, only the
+// operator console may call (Requirement.ConsoleOnly). An unmapped method is not: it fails closed
+// on the team chain anyway.
+func ConsoleOnly(fullMethod string) bool {
+	req, _, known := Lookup(fullMethod)
+	return known && req.ConsoleOnly
 }
 
 // Authorize is Allow with the old signature. The legacy flag is IGNORED: a token

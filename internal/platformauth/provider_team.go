@@ -151,6 +151,10 @@ func (s *Service) joinKey(ctx context.Context, err error) string {
 		return KeyTeamReadOnly
 	case errors.Is(err, platformstore.ErrJoinConfirmEmail):
 		return KeyConfirmEmail
+	case errors.Is(err, platformstore.ErrResetPasswordFirst):
+		// A team owner set the password (accounts-flow S2): Google proved the inbox but leaves the
+		// mark, and the mark joins nothing outside its team; a reset by letter clears it.
+		return KeyResetPasswordFirst
 	case errors.Is(err, platformstore.ErrJoinQueueFull):
 		return KeyJoinQueueFull
 	case errors.Is(err, platformstore.ErrJoinRateLimited):

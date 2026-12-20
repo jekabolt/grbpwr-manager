@@ -65,8 +65,14 @@ func createSessionTx(ctx context.Context, e sqlx.ExtContext, sid string, userID,
 		return err
 	}
 	ua, ip := sessionClientArgs(ctx)
+	// A console session needs an operator whose password no team owner set (the mark: an owner who
+	// knows the password must never reach the console), whatever path opens it.
+	console := ""
+	if aud == SessionConsole {
+		console = ` AND is_operator = 1 AND password_set_team IS NULL`
+	}
 	r, err := e.ExecContext(ctx, `INSERT INTO user_session (sid, user_id, team_id, aud, created_at, last_seen_at, parent_sid, user_agent, ip)
-SELECT ?, id, ?, ?, ?, ?, ?, ?, ? FROM platform_user WHERE id = ? AND credential_gen = ?`,
+SELECT ?, id, ?, ?, ?, ?, ?, ?, ? FROM platform_user WHERE id = ? AND credential_gen = ?`+console,
 		sid, team, aud, now, now, parent, ua, ip, userID, credGen)
 	if err != nil {
 		return fmt.Errorf("platformstore: create session: %w", err)
@@ -291,6 +297,9 @@ type HandoffResult struct {
 	User   User
 	Member MemberTeam
 	Bridge *BridgeHead
+	// Head is the head of the new session's chain (nil: the code had no parent): the token minted
+	// for the session never outlives it.
+	Head *BridgeHead
 }
 
 // ExchangeHandoff consumes a hand-off for teamID and opens a team session sid; the membership row is
@@ -336,17 +345,20 @@ WHERE token_hash = ? AND purpose = 'handoff' FOR UPDATE`, tokenHash); err != nil
 			return ErrTokenInvalid // bound to another browser, or to none
 		}
 		parent := t.ParentSID.String
-		var bridge *BridgeHead
+		var bridge, chainHead *BridgeHead
 		if parent != "" {
-			var pp []sql.NullString
-			if err := tx.SelectContext(ctx, &pp, `SELECT parent_sid FROM user_session
+			var pp []struct {
+				Parent sql.NullString `db:"parent_sid"`
+				BridgeHead
+			}
+			if err := tx.SelectContext(ctx, &pp, `SELECT parent_sid, aud, created_at FROM user_session
 WHERE sid = ? AND user_id = ? AND aud IN ('root', 'console') AND revoked_at IS NULL FOR SHARE`, parent, u.ID); err != nil {
 				return fmt.Errorf("platformstore: hand-off parent: %w", err)
 			}
 			if len(pp) == 0 {
 				return ErrTokenInvalid // the session it was issued from is gone or signed out (evicted: capSessionsTx)
 			}
-			if pp[0].Valid { // a bridged root
+			if pp[0].Parent.Valid { // a bridged root
 				o, head, ok, err := bridgeChainTx(ctx, tx, parent, u.ID, l)
 				if err != nil {
 					return err
@@ -354,7 +366,14 @@ WHERE sid = ? AND user_id = ? AND aud IN ('root', 'console') AND revoked_at IS N
 				if !ok || o.Aud != SessionRoot {
 					return ErrTokenInvalid
 				}
-				parent, bridge = o.Chain, &head
+				parent, bridge, chainHead = o.Chain, &head, &head
+			} else {
+				// The parent is the head: a code issued minutes before it ends must not open a
+				// session past it.
+				if !l.headLive(pp[0].Aud, pp[0].CreatedAt) {
+					return ErrTokenInvalid
+				}
+				chainHead = &pp[0].BridgeHead
 			}
 		}
 		var m MemberTeam
@@ -383,7 +402,7 @@ WHERE m.user_id = ? AND m.team_id = ? AND m.status = 'active' FOR UPDATE OF m`, 
 		if err := createSessionTx(ctx, tx, sid, u.ID, teamID, SessionTeam, parent, u.CredGen, now); err != nil {
 			return err
 		}
-		res = HandoffResult{User: u, Member: m, Bridge: bridge}
+		res = HandoffResult{User: u, Member: m, Bridge: bridge, Head: chainHead}
 		return nil
 	})
 	return res, err

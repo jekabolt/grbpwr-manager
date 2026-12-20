@@ -49,9 +49,12 @@ func withSessionClient(ctx context.Context) context.Context {
 }
 
 // liveness is when a session stops counting as a live device: a root session after
-// RootSessionTTL, a team session after its token's lifetime (team tokens are never renewed).
+// RootSessionTTL, a team session after its token's lifetime (team tokens are never renewed); a
+// console session stops being a head a hand-off may lean on after its token's lifetime (TeamTTL,
+// minted once when the session opens, never renewed).
 func (s *Service) liveness(now time.Time) platformstore.SessionLiveness {
-	return platformstore.SessionLiveness{RootNotBefore: now.Add(-RootSessionTTL), TeamNotBefore: now.Add(-s.d.TeamTTL)}
+	return platformstore.SessionLiveness{RootNotBefore: now.Add(-RootSessionTTL), TeamNotBefore: now.Add(-s.d.TeamTTL),
+		ConsoleNotBefore: now.Add(-s.d.TeamTTL)}
 }
 
 // touch moves the session's last seen time (at most every platformstore.TouchEvery); a failure

@@ -731,6 +731,8 @@ message StorefrontColorway {
   // required_tier is the minimum loyalty tier code required to purchase (0=member, 1=plus,
   // 2=plus_plus, 99=hacker/invite-only). 0 for ordinary, ungated products.
   int32 required_tier = 12;
+  // OUTPUT-ONLY, ignored on write. The colourway's display name (product.color).
+  string display_name = 13;
 }
 
 // ─── Storefront archive projections (R3, §7.6) ──────────────────────────────────────────────────

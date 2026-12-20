@@ -111,7 +111,8 @@ type InviteParams struct {
 	Actor  Actor
 	Letter Letter
 	Now    time.Time
-	// MaxPerHour caps letters to one address per hour (verify, invite and reset together).
+	// MaxPerHour caps letters to one address per hour (every kind counts here, resets included; the
+	// reset paths count reset letters only, resetRoomTx).
 	MaxPerHour int
 	// TeamCap caps the team's invite letters (X6; zero fields = no cap).
 	TeamCap TeamLetterCap
@@ -351,10 +352,17 @@ func (s *Store) SetMemberRole(ctx context.Context, p MemberChangeParams, role st
 func (s *Store) changeMember(ctx context.Context, p MemberChangeParams, role string) (MemberChange, error) {
 	var out MemberChange
 	teamID, userID := p.TeamID, p.UserID
-	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxRetry(ctx, func(tx *sqlx.Tx) error {
 		out = MemberChange{}
-		// Every owner row of the team is locked first: two owners demoting each other at once are
-		// serialised, so the last-owner rule cannot be raced.
+		// The target's account comes first (team → account → membership, the joins' order: a join
+		// holds the account and asks for the membership row). A missing account locks nothing and
+		// is found below as not a member.
+		var acc []int64
+		if err := tx.SelectContext(ctx, &acc, `SELECT id FROM platform_user WHERE id = ? FOR UPDATE`, userID); err != nil {
+			return fmt.Errorf("platformstore: lock member account: %w", err)
+		}
+		// Then every owner row of the team: two owners demoting each other at once are serialised,
+		// so the last-owner rule cannot be raced.
 		var owners []int64
 		if err := tx.SelectContext(ctx, &owners, `SELECT user_id FROM team_member
 WHERE team_id = ? AND role = 'owner' AND status = 'active' FOR UPDATE`, teamID); err != nil {
@@ -369,7 +377,7 @@ WHERE team_id = ? AND role = 'owner' AND status = 'active' FOR UPDATE`, teamID);
 			Email  sql.NullString `db:"email"`
 		}
 		if err := tx.GetContext(ctx, &m, `SELECT m.role, u.handle, u.email FROM team_member m JOIN platform_user u ON u.id = m.user_id
-WHERE m.team_id = ? AND m.user_id = ? AND m.status = 'active' FOR UPDATE`, teamID, userID); err != nil {
+WHERE m.team_id = ? AND m.user_id = ? AND m.status = 'active' FOR UPDATE OF m`, teamID, userID); err != nil {
 			if isNoRows(err) {
 				return ErrNotMember
 			}
@@ -441,15 +449,17 @@ WHERE user_id = ? AND team_id = ? AND revoked_at IS NULL`, now.UTC(), userID, te
 
 // CreateTeamSession opens a team session only while the team is active or read-only and the user
 // is an active member of it. The team row (FOR SHARE), the account and the membership row are
-// locked in that order (lock order at DeleteTeam): a delete, removal or role change either runs
-// first (ok=false, nothing written) or waits for this commit and then sees and revokes the new
-// session.
+// locked in that order, the one order of every team write (team → account → membership, as
+// changeMember and the joins take it): a delete, removal or role change either runs first
+// (ok=false, nothing written) or waits for this commit and then sees and revokes the new session.
+// A deadlock victim is run again (inTxRetry).
 func (s *Store) CreateTeamSession(ctx context.Context, sid string, userID, teamID, credGen int64, now time.Time) (bool, error) {
 	if teamID <= 0 {
 		return false, errors.New("platformstore: a team session needs a team")
 	}
 	ok := false
-	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxRetry(ctx, func(tx *sqlx.Tx) error {
+		ok = false
 		st, err := shareTeamTx(ctx, tx, teamID)
 		if err != nil {
 			return err

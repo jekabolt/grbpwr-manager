@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
+
+	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 )
 
 // TeamSession reads the live tuple behind a team token in one query: the session sid belongs to
@@ -96,7 +98,8 @@ WHERE u.handle = ?`
 // for a usable one, NULL for an unusable one), credential_gen + 1, every live session revoked, every
 // unused hand-off, provider sign-in code and verify letter expired (a verify letter signs in: one
 // held from before the change must not open a session on the new generation; a pending team still
-// waiting gets a fresh letter by ResendVerification), and every Google connect in flight ended.
+// waiting gets a fresh letter by ResendVerification), with a hash every unused reset letter too, and
+// every Google connect in flight ended.
 // Inside the caller's transaction.
 func changeCredentialsTx(ctx context.Context, tx *sqlx.Tx, userID int64, hash string, now time.Time) (CredentialChange, error) {
 	now = now.UTC()
@@ -129,9 +132,16 @@ password_changed_at = ? WHERE id = ?`, hash, changed, userID); err != nil {
 			return CredentialChange{}, fmt.Errorf("platformstore: revoke sessions: %w", err)
 		}
 	}
+	// A written password also expires every unused reset letter (link and code): one sent before the
+	// change must not change the password again. A bump with no new hash (sign-out everywhere) keeps
+	// them: the letter in the account's own inbox is the way back from a stolen session.
+	purposes := `'handoff', 'signin', 'verify', 'verify_join'`
+	if hash != "" {
+		purposes += `, 'reset'`
+	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE email_token SET used_at = ? WHERE user_id = ? AND purpose IN ('handoff', 'signin', 'verify', 'verify_join') AND used_at IS NULL`, now, userID); err != nil {
-		return CredentialChange{}, fmt.Errorf("platformstore: expire hand-offs, sign-in codes and verify letters: %w", err)
+		`UPDATE email_token SET used_at = ? WHERE user_id = ? AND purpose IN (`+purposes+`) AND used_at IS NULL`, now, userID); err != nil {
+		return CredentialChange{}, fmt.Errorf("platformstore: expire hand-offs, sign-in codes, verify and reset letters: %w", err)
 	}
 	return c, nil
 }
@@ -179,33 +189,231 @@ WHERE user_id = ? AND purpose IN ('handoff', 'signin', 'verify', 'verify_join', 
 	return c, nil
 }
 
-// SetPasswordAndRevokeSessions is the authoritative password write of a team #1 admin in teams
-// mode: the platform user linked to team #1 under this handle is locked, verify checks the current
-// password against ITS hash (the tenant admins hash is only a mirror and may lag), then
-// changeCredentialsTx runs, all in ONE transaction. ErrUserNotFound when no team #1 member has the
-// handle (a platform user who only shares it is never touched); ErrPasswordMismatch (wrapping
-// verify's error) when verify refuses, and nothing changes. verify nil = an admin resetting
-// another account (the caller checked its right to).
-func (s *Store) SetPasswordAndRevokeSessions(ctx context.Context, handle, hash string, verify func(current string) error, now time.Time) (CredentialChange, error) {
-	if strings.TrimSpace(hash) == "" {
-		return CredentialChange{}, fmt.Errorf("platformstore: empty password hash")
+// TeamOneProof is what the current-password field of the old team #1 change proved, judged on the
+// locked account's own hash (TeamOneChange.Prove).
+type TeamOneProof int
+
+const (
+	// TeamOneProofNone: neither the account's password nor the master password — refused.
+	TeamOneProofNone TeamOneProof = iota
+	// TeamOneProofOwn: the account's current password. A value that is the master password too
+	// counts here: it is the person's own.
+	TeamOneProofOwn
+	// TeamOneProofMaster: only the master password. Someone else's hand: the guarded set.
+	TeamOneProofMaster
+)
+
+// TeamOneChange is the old team #1 password change (AuthService.ChangePassword in teams mode).
+type TeamOneChange struct {
+	Handle, Hash string
+	// Prove judges the request's current password against the locked account's stored hash, the
+	// account's own first. Required.
+	Prove func(stored string) TeamOneProof
+	// Master is the master branch's door: the request's IP, the audit's «via», the letter's base
+	// domain. Its ActorHandle is ignored: the caller is signed in as no one. Its IP also goes on the
+	// own branch's lift row.
+	Master TeamOneSet
+	Now    time.Time
+}
+
+// TeamOneChanged is what the old team #1 change did.
+type TeamOneChanged struct {
+	CredentialChange
+	// Master: only the master password proved it, and it went as someone else's set
+	// (teamOneSetTx → setOthersPasswordTx): another team or an operator refused, the hourly cap,
+	// the mark of team #1, every session revoked, the letter, the audit naming no actor.
+	Master bool
+	// Unmarked: the account's own change lifted a team owner's mark from an account with no email
+	// (liftOwnMarkTx, audited as password_change with mark_lifted).
+	Unmarked bool
+}
+
+// SetPasswordAndRevokeSessions is the authoritative password write of the old team #1 change in
+// teams mode, in ONE transaction, locked as ResetTeamOneByAdmin locks (team #1 FOR SHARE, the
+// membership, the account): Prove judges the current password against the account's own hash (the
+// tenant admins hash is only a mirror and may lag), then
+//   - the account's own password: changeCredentialsTx (every session revoked), and an account with
+//     no email lifts a team owner's mark as the profile change does (liftOwnMarkTx);
+//   - only the master password: the guarded set of someone else's password (teamOneSetTx with no
+//     actor): ErrMemberElsewhere for an account in another team or an operator, ErrMemberPasswordCap
+//     over the hourly cap, else the mark, the revocation, the letter and the audit (via Master.Via).
+//
+// ErrUserNotFound when no team #1 member has the handle (a platform user who only shares it is
+// never touched); ErrPasswordMismatch when neither proves it, and nothing changes.
+func (s *Store) SetPasswordAndRevokeSessions(ctx context.Context, p TeamOneChange) (TeamOneChanged, error) {
+	if strings.TrimSpace(p.Hash) == "" {
+		return TeamOneChanged{}, fmt.Errorf("platformstore: empty password hash")
+	}
+	if p.Prove == nil {
+		return TeamOneChanged{}, errors.New("platformstore: a password change without the current password")
+	}
+	var out TeamOneChanged
+	err := s.inTxFreshRetry(ctx, func(tx *sqlx.Tx) error {
+		out = TeamOneChanged{}
+		team, err := shareTeamOneTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		u, err := lockTeamOneMemberTx(ctx, tx, p.Handle)
+		if err != nil {
+			return err
+		}
+		switch p.Prove(u.PasswordHash) {
+		case TeamOneProofOwn:
+			c, err := changeCredentialsTx(ctx, tx, u.ID, p.Hash, p.Now)
+			if err != nil {
+				return err
+			}
+			out.CredentialChange = c
+			if out.Unmarked, err = liftOwnMarkTx(ctx, tx, u, true); err != nil {
+				return err
+			}
+			if out.Unmarked {
+				return memberPasswordAuditTx(ctx, tx, passwordAction{TeamID: tenant.TeamOneID, ActorID: u.ID, IP: p.Master.IP,
+					Via: viaTeamOneChange, Now: p.Now}, auditPasswordChange, u, map[string]string{"mark_lifted": "true"})
+			}
+			return nil
+		case TeamOneProofMaster:
+			by := p.Master
+			by.ActorHandle = ""
+			c, err := teamOneSetTx(ctx, tx, u, team, by, p.Hash, p.Now)
+			if err != nil {
+				return err
+			}
+			out.CredentialChange, out.Master = c, true
+			return nil
+		default:
+			return ErrPasswordMismatch
+		}
+	})
+	if err != nil {
+		return TeamOneChanged{}, err
+	}
+	return out, nil
+}
+
+const (
+	// viaTeamOneChange is the audit's «via» of the old team #1 change made with the account's own password.
+	viaTeamOneChange = "team_one_change"
+	// auditPasswordChange is the action of an own password change (the profile writes the same).
+	auditPasswordChange = "password_change"
+)
+
+// lockTeamOneMemberTx locks the team #1 account under handle as the guarded writes do, after team
+// #1 FOR SHARE: the id read plainly through team #1 membership, then the account and the membership
+// row FOR UPDATE (team → account → membership, the joins' order), and the handle re-checked.
+// ErrUserNotFound when there is none. The plain first read comes before the lock, so its callers run
+// in inTxFresh: the pair cap counts after it.
+func lockTeamOneMemberTx(ctx context.Context, tx *sqlx.Tx, handle string) (User, error) {
+	var ids []int64
+	if err := tx.SelectContext(ctx, &ids, `SELECT m.user_id FROM team_member m JOIN platform_user u ON u.id = m.user_id
+WHERE m.team_id = 1 AND u.handle = ?`, handle); err != nil {
+		return User{}, fmt.Errorf("platformstore: find team #1 user: %w", err)
+	}
+	if len(ids) == 0 {
+		return User{}, ErrUserNotFound
+	}
+	u, err := lockUserByID(ctx, tx, ids[0])
+	if err != nil {
+		return User{}, err
+	}
+	var n int
+	if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) FROM team_member WHERE team_id = 1 AND user_id = ? FOR UPDATE`, ids[0]); err != nil {
+		return User{}, fmt.Errorf("platformstore: lock team #1 member: %w", err)
+	}
+	if n == 0 {
+		return User{}, ErrUserNotFound
+	}
+	if u.Handle != handle {
+		return User{}, ErrUserNotFound
+	}
+	return u, nil
+}
+
+// TeamOneSet is who sets a team #1 account's password through an old door of the admin panel, and
+// from where: the acting admin's handle ("" = the master-password bootstrap, no person), the
+// request's IP, the door (the audit's «via»), and the base domain the letter's sign-in link is
+// built on (https://<team #1 slug>.<Base>/).
+type TeamOneSet struct {
+	ActorHandle string
+	IP, Via     string
+	Base        string
+}
+
+// teamOneSetTx is the old doors' way into setOthersPasswordTx for the team #1 account u (locked
+// FOR UPDATE, after team #1 FOR SHARE). The actor is resolved through team #1 membership (unknown
+// or none = no person: the audit and the mark name nobody, the letter names the team). The actor
+// setting their own account's password is their own change: the one credential write, no mark.
+func teamOneSetTx(ctx context.Context, tx *sqlx.Tx, u User, team TeamBrief, by TeamOneSet, hash string, now time.Time) (CredentialChange, error) {
+	a := passwordAction{TeamID: tenant.TeamOneID, IP: by.IP, Via: by.Via, Now: now, Hash: hash}
+	if h := strings.TrimSpace(by.ActorHandle); h != "" {
+		var rows []struct {
+			ID     int64  `db:"id"`
+			First  string `db:"first_name"`
+			Last   string `db:"last_name"`
+			Public string `db:"public_username"`
+		}
+		if err := tx.SelectContext(ctx, &rows, `SELECT u.id, COALESCE(u.first_name, '') AS first_name,
+COALESCE(u.last_name, '') AS last_name, COALESCE(u.public_username, '') AS public_username
+FROM platform_user u JOIN team_member m ON m.user_id = u.id AND m.team_id = 1 WHERE u.handle = ?`, h); err != nil {
+			return CredentialChange{}, fmt.Errorf("platformstore: team #1 actor: %w", err)
+		}
+		a.From = h
+		if len(rows) > 0 {
+			a.ActorID = rows[0].ID
+			if name := DisplayName(rows[0].First, rows[0].Last); name != "" {
+				a.From = name
+			} else if rows[0].Public != "" {
+				a.From = rows[0].Public
+			}
+		}
+	}
+	if a.ActorID == u.ID {
+		return changeCredentialsTx(ctx, tx, u.ID, hash, now)
+	}
+	if base := strings.ToLower(strings.TrimSpace(by.Base)); base != "" && team.Slug != "" {
+		a.Link = "https://" + team.Slug + "." + base + "/"
+	}
+	c, _, err := setOthersPasswordTx(ctx, tx, u, team, a)
+	return c, err
+}
+
+// shareTeamOneTx takes team #1 FOR SHARE (the first lock, as every membership change) and reads
+// it. A missing team #1 has no members: ErrUserNotFound.
+func shareTeamOneTx(ctx context.Context, tx *sqlx.Tx) (TeamBrief, error) {
+	var rows []TeamBrief
+	if err := tx.SelectContext(ctx, &rows, `SELECT id, slug, name, status FROM team WHERE id = 1 FOR SHARE`); err != nil {
+		return TeamBrief{}, fmt.Errorf("platformstore: share team #1: %w", err)
+	}
+	if len(rows) == 0 {
+		return TeamBrief{}, ErrUserNotFound
+	}
+	return rows[0], nil
+}
+
+// ResetTeamOneByAdmin is an admin of the panel setting another team #1 account's password
+// (AdminService.ResetAccountPassword in teams mode; the caller checked the accounts permission):
+// team #1 FOR SHARE, the team #1 membership row FOR UPDATE, the account FOR UPDATE, then
+// setOthersPasswordTx through teamOneSetTx — the same rules as an owner's set on the people screen
+// (other teams and operators refused, the team's hourly cap, the mark, the letter, the audit).
+// ErrUserNotFound when no team #1 member has the handle.
+func (s *Store) ResetTeamOneByAdmin(ctx context.Context, handle, hash string, by TeamOneSet, now time.Time) (CredentialChange, error) {
+	if strings.TrimSpace(hash) == "" || IsUnusableHash(hash) {
+		return CredentialChange{}, fmt.Errorf("platformstore: reset without a usable hash")
 	}
 	var c CredentialChange
-	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
-		var u teamOneUser
-		if err := tx.GetContext(ctx, &u, teamOneUserSQL+` FOR UPDATE`, handle); err != nil {
-			if isNoRows(err) {
-				return ErrUserNotFound
-			}
-			return fmt.Errorf("platformstore: find team #1 user: %w", err)
+	err := s.inTxFreshRetry(ctx, func(tx *sqlx.Tx) error {
+		c = CredentialChange{}
+		team, err := shareTeamOneTx(ctx, tx)
+		if err != nil {
+			return err
 		}
-		if verify != nil {
-			if err := verify(u.Hash); err != nil {
-				return fmt.Errorf("%w: %w", ErrPasswordMismatch, err)
-			}
+		// Lock order team, account, member row (the joins' and SetMemberPassword's).
+		u, err := lockTeamOneMemberTx(ctx, tx, handle)
+		if err != nil {
+			return err
 		}
-		var err error
-		c, err = changeCredentialsTx(ctx, tx, u.ID, hash, now)
+		c, err = teamOneSetTx(ctx, tx, u, team, by, hash, now)
 		return err
 	})
 	if err != nil {
@@ -252,12 +460,13 @@ WHERE u.handle = ?`, handle); err != nil {
 }
 
 // LinkTeamOneAdmin gives a team #1 admin created in the admin panel its control-plane account, in
-// one transaction: a free handle → a new platform user (no email) with a team #1 membership (owner
-// for super, else member); a handle already linked to team #1 (an account re-created after a
-// delete) → its password is set like a reset (changeCredentialsTx); a handle that belongs to a
-// platform user outside team #1 → ErrHandleTaken and nothing changes. A disabled linked user stays
-// disabled (an operator decided that).
-func (s *Store) LinkTeamOneAdmin(ctx context.Context, handle, hash string, super bool, now time.Time) (CredentialChange, error) {
+// one transaction (team #1 FOR SHARE first): a free handle → a new platform user (no email) with a
+// team #1 membership (owner for super, else member); a handle already linked to team #1 (an account
+// re-created after a delete) → its password is set by someone else, through teamOneSetTx (other
+// teams and operators refused, the cap, the mark, the letter, the audit: setOthersPasswordTx); a
+// handle that belongs to a platform user outside team #1 → ErrHandleTaken and nothing changes. A
+// disabled linked user stays disabled (an operator decided that).
+func (s *Store) LinkTeamOneAdmin(ctx context.Context, handle, hash string, super bool, by TeamOneSet, now time.Time) (CredentialChange, error) {
 	handle = strings.TrimSpace(handle)
 	if handle == "" || len(handle) > 64 {
 		return CredentialChange{}, fmt.Errorf("platformstore: admin handle %q does not fit", handle)
@@ -267,10 +476,15 @@ func (s *Store) LinkTeamOneAdmin(ctx context.Context, handle, hash string, super
 	}
 	var c CredentialChange
 	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+		c = CredentialChange{}
+		team, err := shareTeamOneTx(ctx, tx)
+		if err != nil {
+			return err
+		}
 		var u struct {
 			ID int64 `db:"id"`
 		}
-		err := tx.GetContext(ctx, &u, `SELECT id FROM platform_user WHERE handle = ? FOR UPDATE`, handle)
+		err = tx.GetContext(ctx, &u, `SELECT id FROM platform_user WHERE handle = ? FOR UPDATE`, handle)
 		switch {
 		case err == nil:
 			var member int
@@ -280,7 +494,11 @@ func (s *Store) LinkTeamOneAdmin(ctx context.Context, handle, hash string, super
 			if member == 0 {
 				return ErrHandleTaken
 			}
-			c, err = changeCredentialsTx(ctx, tx, u.ID, hash, now)
+			acc, err := lockUserByID(ctx, tx, u.ID)
+			if err != nil {
+				return err
+			}
+			c, err = teamOneSetTx(ctx, tx, acc, team, by, hash, now)
 			return err
 		case isNoRows(err):
 			res, err := tx.ExecContext(ctx, `INSERT INTO platform_user (email, handle, password_hash, status, created_at)

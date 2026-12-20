@@ -25,6 +25,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	netmail "net/mail"
 	"strings"
 	texttemplate "text/template"
 	"time"
@@ -112,8 +113,23 @@ func New(db *sqlx.DB, sender Sender, cfg Config) (*Worker, error) {
 		return nil, err
 	}
 	cfg.BaseDomain = strings.ToLower(strings.Trim(strings.TrimSpace(cfg.BaseDomain), "./"))
-	cfg.From = strings.TrimSpace(cfg.From)
+	cfg.From = senderFrom(cfg.From)
 	return &Worker{db: db, sender: sender, cfg: cfg, tpl: tpl, now: time.Now, interval: defaultInterval}, nil
+}
+
+// SenderName is the name the inbox shows for a PLATFORM_MAIL_FROM that carries only an address.
+const SenderName = "lekalo"
+
+// senderFrom is the letters' From: PLATFORM_MAIL_FROM as set when it names a sender, else the bare
+// address under SenderName ("no-reply@lekalo.studio" → "lekalo <no-reply@lekalo.studio>"), so the
+// inbox shows "lekalo" and never "no-reply". A value that does not parse is left as it is.
+func senderFrom(from string) string {
+	from = strings.TrimSpace(from)
+	a, err := netmail.ParseAddress(from)
+	if err != nil || a.Name != "" {
+		return from
+	}
+	return SenderName + " <" + a.Address + ">"
 }
 
 // SetClock replaces the clock (tests).
@@ -430,6 +446,8 @@ const (
 	KindTaskDigest = "task_digest"
 	// KindTaskDue reminds the assignees of one task that it is due tomorrow.
 	KindTaskDue = "task_due"
+	// KindPasswordSet tells a member that an owner of a team set their password, and who.
+	KindPasswordSet = "password_set"
 )
 
 type buttonData struct{ Link, Label string }
@@ -442,7 +460,13 @@ type letterData struct {
 	Event string
 	// Groups are the task letters' blocks.
 	Groups []TaskGroup
+	// Ignore adds the «not expecting this? ignore it» line above the footer (ignoreLine).
+	Ignore bool
 }
+
+// ignoreLine: the letters someone may ask for with another person's address (sign-up and join
+// codes, invites, resets, restores) end with «not expecting this? ignore it».
+var ignoreLine = map[string]bool{KindVerify: true, KindJoinCode: true, KindInvite: true, KindReset: true, KindRestore: true}
 
 // day renders a date as the letters show it: "dec 19" (UTC).
 func day(t *time.Time) string {
@@ -455,7 +479,7 @@ func day(t *time.Time) string {
 func parseTemplates() (*templates, error) {
 	t := &templates{html: map[string]*htmltemplate.Template{}, text: map[string]*texttemplate.Template{}}
 	funcs := htmltemplate.FuncMap{"button": func(link, label string) buttonData { return buttonData{link, label} }}
-	for _, k := range []string{KindVerify, KindReset, KindInvite, KindJoinCode, KindJoinRequest, KindJoinApproved, KindTeamRequest, KindTeamApproved, KindRestore, KindAccountDeleted, KindOperatorSetup, KindOperatorAlert, KindTaskDigest, KindTaskDue} {
+	for _, k := range []string{KindVerify, KindReset, KindInvite, KindJoinCode, KindJoinRequest, KindJoinApproved, KindTeamRequest, KindTeamApproved, KindRestore, KindAccountDeleted, KindOperatorSetup, KindOperatorAlert, KindTaskDigest, KindTaskDue, KindPasswordSet} {
 		h, err := htmltemplate.New("layout").Funcs(funcs).ParseFS(templateFS, "templates/layout.html.gohtml", "templates/"+k+".html.gohtml")
 		if err != nil {
 			return nil, fmt.Errorf("platformmail: parse %s html: %w", k, err)
@@ -536,6 +560,11 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 			return Message{}, errors.New("platformmail: restore letter without a code or a date")
 		}
 		d.Subject = d.Code + " · restore account"
+	case KindPasswordSet:
+		if p.TeamName == "" || p.From == "" {
+			return Message{}, errors.New("platformmail: password set letter without a team or a name")
+		}
+		d.Subject = p.TeamName + " · password changed"
 	case KindAccountDeleted:
 		if d.Until == "" {
 			return Message{}, errors.New("platformmail: account deleted letter without a date")
@@ -563,6 +592,7 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 			d.Subject = "due tomorrow · " + p.Event
 		}
 	}
+	d.Ignore = ignoreLine[kind]
 	var hb, tb bytes.Buffer
 	if err := h.ExecuteTemplate(&hb, "layout", d); err != nil {
 		return Message{}, fmt.Errorf("platformmail: render %s html: %w", kind, err)

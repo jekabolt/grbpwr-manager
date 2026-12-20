@@ -2,6 +2,7 @@ package entity
 
 import (
 	"database/sql"
+	"strings"
 	"time"
 )
 
@@ -58,6 +59,43 @@ func (p *ColorwayDevelopmentPatch) MainColour() *ColorwayColour {
 		return nil
 	}
 	return &p.Colours[0]
+}
+
+// OwnName is the colourway's own colour name as this patch states it: development.name, else the
+// main colour's label, trimmed; "" when the patch names nothing. A colourway without one borrows
+// its family's dictionary name (the pre-T45 shape: a request that carries nothing but a code).
+func (p *ColorwayDevelopmentPatch) OwnName() string {
+	if p == nil {
+		return ""
+	}
+	if p.Name != nil {
+		if n := strings.TrimSpace(*p.Name); n != "" {
+			return n
+		}
+	}
+	if main := p.MainColour(); main != nil {
+		return strings.TrimSpace(main.Label)
+	}
+	return ""
+}
+
+// WritesMainHex reports whether the patch states the main colour's hex — a palette (its main
+// colour's hex, empty included) or a development dev_hex — so the stored one no longer applies.
+func (p *ColorwayDevelopmentPatch) WritesMainHex() bool {
+	return p != nil && (p.Colours != nil || p.DevHex != nil)
+}
+
+// MainHex is the main colour's hex as this patch states it: the palette's main colour when the
+// patch writes a palette, else the development dev_hex it writes, trimmed; "" when it states none
+// (or states an empty one — WritesMainHex tells those apart).
+func (p *ColorwayDevelopmentPatch) MainHex() string {
+	if main := p.MainColour(); main != nil {
+		return strings.TrimSpace(main.Hex)
+	}
+	if p != nil && p.DevHex != nil {
+		return strings.TrimSpace(*p.DevHex)
+	}
+	return ""
 }
 
 // TouchesLabDip reports whether the patch changes any lab-dip field — i.e. whether the round journal
