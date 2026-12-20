@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	authsrv "github.com/jekabolt/grbpwr-manager/internal/apisrv/auth"
 	"log/slog"
 	"time"
 
@@ -27,10 +28,14 @@ const aiSpendMaxDays = 366
 // The period is checked here, before the store is asked anything; the store repeats the day checks
 // for its other callers.
 func (s *Server) GetAiSpendReport(ctx context.Context, req *pb_admin.GetAiSpendReportRequest) (*pb_admin.GetAiSpendReportResponse, error) {
+	op, err := authsrv.ProviderAdminFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if ve := validateAiSpendPeriod(req.GetFromDay(), req.GetToDay()); ve != nil {
 		return nil, apierr.Invalid(ve)
 	}
-	rep, err := s.repo.AI().SpendReport(ctx, req.GetFromDay(), req.GetToDay())
+	rep, err := s.aiPanel().SpendReport(ctx, op, req.GetFromDay(), req.GetToDay())
 	if err != nil {
 		var ve *entity.ValidationError
 		if errors.As(err, &ve) {

@@ -43,6 +43,7 @@ func t45Dictionary() *entity.DictionaryInfo {
 		{ID: 2, Code: "WHT", Name: "white", Hex: hex("#FFFFFF")},
 		{ID: 3, Code: "NAV", Name: "navy", Hex: hex("#1A2238")},
 		{ID: 4, Code: "GRY", Name: "grey", Hex: hex("#808080")},
+		{ID: 5, Code: "UNK", Name: "unknown"}, // 0130: no hex, so never a nearest family
 	}}
 }
 
@@ -63,6 +64,11 @@ func t45Server(t *testing.T) *t45Rig {
 	repo.EXPECT().Cache().Return(dict).Maybe()
 	hero.EXPECT().RefreshHero(mock.Anything).Return(nil).Maybe()
 	dict.EXPECT().GetDictionaryInfo(mock.Anything).Return(t45Dictionary(), nil).Maybe()
+	// The colourway handlers check the dictionary is fresh before resolving a family; revisions the
+	// cache already holds (none) read as fresh, so the seeded dictionary stays.
+	revs := mocks.NewMockDictionary(t)
+	repo.EXPECT().Dictionary().Return(revs).Maybe()
+	revs.EXPECT().GetDictionaryRevisions(mock.Anything).Return(map[entity.DictionaryNamespace]int64{}, nil).Maybe()
 	re.EXPECT().RevalidateAll(mock.Anything, mock.Anything).Return(nil).Maybe()
 	return &t45Rig{
 		s: &Server{
@@ -126,24 +132,57 @@ func TestCreateColorwayProposesTheFamilyFromThePalette(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int32(41), resp.GetColorwayId())
 	require.Equal(t, "BLK", got.ProductBodyInsert.ColorCode, "a fabric black files under BLK, not NAV")
-	require.Equal(t, "black", got.ProductBodyInsert.Color)
+	require.Equal(t, "Stretch Limo", got.ProductBodyInsert.Color, "the colourway keeps its own name")
 	require.Empty(t, got.ProductBodyInsert.SkuColorToken, "the token is minted by the store, inside its transaction")
 	require.Empty(t, got.RestoreSkuColorToken, "an RPC create never restores a token: only the archive press does")
 	require.Len(t, dev.Colours, 2)
 	require.Equal(t, "#2B2C30", dev.Colours[0].Hex)
 }
 
-func TestCreateColorwayRefusesAFamilyItCannotPropose(t *testing.T) {
+// Dictionaries rework: a name is the one colour fact required. Named with no hex → filed under UNK;
+// nothing at all → refused on development.name; an unknown code is treated as not supplied.
+func TestCreateColorwayNeedsOnlyAName(t *testing.T) {
 	r := t45Server(t)
+	var got []*entity.ColorwayInsert
+	r.products.EXPECT().CreateColorway(mock.Anything, 3, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		Run(func(_ context.Context, _ int, prd *entity.ColorwayInsert, _ []int, _ []entity.ColorwayTagInsert,
+			_ []entity.ColorwayPriceInsert, _ *entity.ColorwayDevelopmentPatch) {
+			got = append(got, prd)
+		}).Return(41, nil).Times(3)
+
 	_, err := r.s.CreateColorway(context.Background(), &pb_admin.CreateColorwayRequest{
 		StyleId:       3,
 		Merchandising: &pb_common.ColorwayMerchandisingInsert{},
-		// Named, so the one thing missing is a hex to propose the family from.
-		Development: &pb_common.ColorwayDevelopmentInsert{Name: "Undyed", Colours: []*pb_common.ColorwayColour{{Label: "undyed"}}},
+		Development:   &pb_common.ColorwayDevelopmentInsert{Name: "Undyed", Colours: []*pb_common.ColorwayColour{{Label: "undyed"}}},
+	})
+	require.NoError(t, err)
+	_, err = r.s.CreateColorway(context.Background(), &pb_admin.CreateColorwayRequest{
+		StyleId:       3,
+		Merchandising: &pb_common.ColorwayMerchandisingInsert{ColorCode: "ZZZ"},
+		Development:   &pb_common.ColorwayDevelopmentInsert{Name: "Midnight"},
+	})
+	require.NoError(t, err)
+	_, err = r.s.CreateColorway(context.Background(), &pb_admin.CreateColorwayRequest{
+		StyleId:       3,
+		Merchandising: &pb_common.ColorwayMerchandisingInsert{ColorCode: "ZZZ"},
+		Development:   &pb_common.ColorwayDevelopmentInsert{Name: "Midnight", DevHex: "#1F2A44"},
+	})
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+	require.Equal(t, entity.ColorCodeUnknown, got[0].ProductBodyInsert.ColorCode)
+	require.Equal(t, "Undyed", got[0].ProductBodyInsert.Color)
+	require.Equal(t, entity.ColorCodeUnknown, got[1].ProductBodyInsert.ColorCode, "an unknown code is not supplied")
+	require.Equal(t, "Midnight", got[1].ProductBodyInsert.Color)
+	require.Equal(t, "NAV", got[2].ProductBodyInsert.ColorCode)
+	require.Equal(t, "Midnight", got[2].ProductBodyInsert.Color, "the own name is never replaced by the family's")
+
+	_, err = r.s.CreateColorway(context.Background(), &pb_admin.CreateColorwayRequest{
+		StyleId:       3,
+		Merchandising: &pb_common.ColorwayMerchandisingInsert{ColorCode: "bl"},
 	})
 	fv := t45Violation(t, err, codes.InvalidArgument)
-	require.Equal(t, "merchandising.color_code", fv.GetField())
-	require.Contains(t, fv.GetDescription(), "family_required")
+	require.Equal(t, "development.name", fv.GetField())
+	require.Contains(t, fv.GetDescription(), "name_required")
 }
 
 func TestCreateColorwayRefusesABadPaletteBeforeTheStore(t *testing.T) {
@@ -195,34 +234,39 @@ func TestUpdateColorwayDevelopmentOnlyMaskWritesNoMerchandising(t *testing.T) {
 	require.Equal(t, []int{5}, gotMedia)
 }
 
-// A merchandising write with an empty family and a palette re-proposes the family from the new
-// main colour; without a palette the store keeps the stored family — even when the request moves
-// dev_hex (that is a lab-dip fact, not a palette). MUTATION: propose from ColorwayMainHex (dev_hex
-// fallback) on update — the second call files the colourway under NAV.
-func TestUpdateColorwayReproposesTheFamilyOnlyWithAPalette(t *testing.T) {
+// On update the API never proposes a family: an empty or unknown one reaches the store empty even
+// when the request writes a main hex (palette or dev_hex) — only the store knows the stored family
+// and hex, and keeps the family unless the hex changes (storedFamilyOnUpdate). A valid code is kept
+// and the own name still becomes the display name. MUTATION: resolve the update with the request's
+// main hex — the first two calls come back NAV instead of empty.
+func TestUpdateColorwayLeavesAnUnnamedFamilyToTheStore(t *testing.T) {
 	r := t45Server(t)
 	var calls []*entity.ColorwayInsert
 	r.products.EXPECT().UpdateColorway(mock.Anything, 41, 7, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 		Run(func(_ context.Context, _ int, _ int, prd *entity.ColorwayInsert, _ []int, _ []entity.ColorwayTagInsert,
 			_ []entity.ColorwayPriceInsert, _ *entity.ColorwayDevelopmentPatch) {
 			calls = append(calls, prd)
-		}).Return(8, nil).Twice()
+		}).Return(8, nil).Times(4)
 
-	_, err := r.s.UpdateColorway(context.Background(), &pb_admin.UpdateColorwayRequest{
-		ColorwayId: 41, ExpectedColorwayVersion: 7,
-		Merchandising: &pb_common.ColorwayMerchandisingInsert{},
-		Development:   &pb_common.ColorwayDevelopmentInsert{Colours: []*pb_common.ColorwayColour{{Label: "ink", Hex: "#1F2A44"}}},
-	})
-	require.NoError(t, err)
-	_, err = r.s.UpdateColorway(context.Background(), &pb_admin.UpdateColorwayRequest{
-		ColorwayId: 41, ExpectedColorwayVersion: 7,
-		Merchandising: &pb_common.ColorwayMerchandisingInsert{},
-		Development:   &pb_common.ColorwayDevelopmentInsert{DevHex: "#1F2A44"},
-	})
-	require.NoError(t, err)
-	require.Len(t, calls, 2)
-	require.Equal(t, "NAV", calls[0].ProductBodyInsert.ColorCode)
-	require.Empty(t, calls[1].ProductBodyInsert.ColorCode, "no palette in the request: the store keeps the family")
+	for _, req := range []*pb_admin.UpdateColorwayRequest{
+		{Merchandising: &pb_common.ColorwayMerchandisingInsert{},
+			Development: &pb_common.ColorwayDevelopmentInsert{Colours: []*pb_common.ColorwayColour{{Label: "ink", Hex: "#1F2A44"}}}},
+		{Merchandising: &pb_common.ColorwayMerchandisingInsert{},
+			Development: &pb_common.ColorwayDevelopmentInsert{DevHex: "#1F2A44"}},
+		{Merchandising: &pb_common.ColorwayMerchandisingInsert{ColorCode: "ZZZ"}}, // unknown = not supplied
+		{Merchandising: &pb_common.ColorwayMerchandisingInsert{ColorCode: "WHT"}, // a valid one is kept
+			Development: &pb_common.ColorwayDevelopmentInsert{DevHex: "#1F2A44"}},
+	} {
+		req.ColorwayId, req.ExpectedColorwayVersion = 41, 7
+		_, err := r.s.UpdateColorway(context.Background(), req)
+		require.NoError(t, err)
+	}
+	require.Len(t, calls, 4)
+	require.Empty(t, calls[0].ProductBodyInsert.ColorCode, "a palette hex does not propose a family on update")
+	require.Equal(t, "ink", calls[0].ProductBodyInsert.Color, "the own name is still settled")
+	require.Empty(t, calls[1].ProductBodyInsert.ColorCode, "nor does a dev_hex")
+	require.Empty(t, calls[2].ProductBodyInsert.ColorCode, "no hex in the request: the store decides")
+	require.Equal(t, "WHT", calls[3].ProductBodyInsert.ColorCode)
 }
 
 // A field-tagged refusal from the store (T45: a changed SKU token) reaches the client as

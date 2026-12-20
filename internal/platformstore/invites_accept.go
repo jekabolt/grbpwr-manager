@@ -2,6 +2,7 @@ package platformstore
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -184,18 +185,30 @@ func (s *Store) AcceptInvite(ctx context.Context, p AcceptParams) (AcceptResult,
 
 // SweepJoining removes reserved memberships whose invite is no longer live (expired, revoked or
 // gone): the join can never finish, and the staged admins row stays disabled. It returns how many.
+//
+// Both statements may meet a join or an accept in the other lock order (the plan of a multi-table
+// DELETE is MySQL's), so each is retried as a deadlock victim; each is one statement, nothing
+// outside it.
 func (s *Store) SweepJoining(ctx context.Context, now time.Time) (int64, error) {
-	if _, err := s.db.ExecContext(ctx, `UPDATE team_join_request SET status = 'expired', decided_at = ?
-WHERE status = 'pending' AND created_at <= ?`, now, now.Add(-joinRequestLifetime)); err != nil {
+	if err := s.retryDeadlock(func() error {
+		_, err := s.db.ExecContext(ctx, `UPDATE team_join_request SET status = 'expired', decided_at = ?
+WHERE status = 'pending' AND created_at <= ?`, now, now.Add(-joinRequestLifetime))
+		return err
+	}); err != nil {
 		return 0, fmt.Errorf("platformstore: expire join requests: %w", err)
 	}
-	r, err := s.db.ExecContext(ctx, `DELETE m FROM team_member m JOIN platform_user u ON u.id = m.user_id
+	var r sql.Result
+	err := s.retryDeadlock(func() error {
+		var err error
+		r, err = s.db.ExecContext(ctx, `DELETE m FROM team_member m JOIN platform_user u ON u.id = m.user_id
 WHERE m.status = 'joining' AND NOT EXISTS (
   SELECT 1 FROM team_invite i
   WHERE i.team_id = m.team_id AND i.email = u.email AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ?)
 AND NOT EXISTS (
   SELECT 1 FROM team_join_request r
   WHERE r.team_id = m.team_id AND r.user_id = m.user_id AND r.status = 'approved')`, now)
+		return err
+	})
 	if err != nil {
 		return 0, fmt.Errorf("platformstore: sweep joining: %w", err)
 	}
@@ -205,6 +218,18 @@ AND NOT EXISTS (
 // lockLiveInviteTx locks the team row FOR SHARE, then the live invite of tokenHash (lock order at
 // DeleteTeam), and checks that the invite belongs to teamID and its team takes members. A delete
 // either commits first (the invite is revoked, the team deleted: refused) or waits for this commit.
+// lockMembershipTx locks the person's membership row of the team (or its gap when there is none)
+// before the invite: the joins hold the account, then the membership row, then ask for the team's
+// live invites (decideJoinTx, activateJoinReservation), so an accept takes them in that order too.
+func lockMembershipTx(ctx context.Context, tx *sqlx.Tx, teamID, userID int64) error {
+	var sts []string
+	if err := tx.SelectContext(ctx, &sts, `SELECT status FROM team_member WHERE team_id = ? AND user_id = ? FOR UPDATE`,
+		teamID, userID); err != nil {
+		return fmt.Errorf("platformstore: lock membership: %w", err)
+	}
+	return nil
+}
+
 func lockLiveInviteTx(ctx context.Context, tx *sqlx.Tx, teamID int64, tokenHash string, now time.Time) (Invite, error) {
 	st, err := shareTeamTx(ctx, tx, teamID)
 	if err != nil {
@@ -259,74 +284,83 @@ func (s *Store) reserveInvite(ctx context.Context, p AcceptParams) (AcceptResult
 		inv   Invite
 		claim bool
 	)
-	err = s.withPendingAccountTeamLocks(ctx, inviteEmail,
-		func(context.Context) ([]int64, error) { return []int64{teamID}, nil },
-		func(tx *sqlx.Tx) error {
-			var err error
-			inv, err = lockLiveInviteTx(ctx, tx, teamID, p.TokenHash, p.Now)
-			if err == nil && inv.Email != inviteEmail {
-				return ErrTokenInvalid
-			}
-			return err
-		}, func(tx *sqlx.Tx, u User, userErr error) error {
-			res, claim = AcceptResult{}, false
-			var err error
-			if p.Provider != nil {
-				if res, claim, err = reserveProviderAccountTx(ctx, tx, inv, p, u, userErr); err != nil {
+	// Lock order team → account → membership → invite, the joins' (JoinTeam holds the account and
+	// its membership and asks for this team's live invites): the account is found by the invite's
+	// address read above, and the invite, locked after it, must still be that address's.
+	err = s.retryDeadlock(func() error {
+		return s.withPendingAccountTeamLocks(ctx, inviteEmail,
+			func(context.Context) ([]int64, error) { return []int64{teamID}, nil }, nil,
+			func(tx *sqlx.Tx, u User, userErr error) error {
+				res, claim, inv = AcceptResult{}, false, Invite{}
+				if userErr == nil {
+					if err := lockMembershipTx(ctx, tx, teamID, u.ID); err != nil {
+						return err
+					}
+				}
+				var err error
+				if inv, err = lockLiveInviteTx(ctx, tx, teamID, p.TokenHash, p.Now); err != nil {
 					return err
+				}
+				if inv.Email != inviteEmail {
+					return ErrTokenInvalid
+				}
+				if p.Provider != nil {
+					if res, claim, err = reserveProviderAccountTx(ctx, tx, inv, p, u, userErr); err != nil {
+						return err
+					}
+					return reserveMembershipTx(ctx, tx, inv, res.UserID, p.Now)
+				}
+				switch {
+				case errors.Is(userErr, ErrUserNotFound):
+					if p.TermsVersion == "" {
+						return ErrTermsRequired
+					}
+					verified := p.Now
+					handle, fixed := p.Handle, true
+					if handle == "" {
+						handle, fixed = p.HandleBase, false
+					}
+					id, h, err := insertUserTx(ctx, tx, inv.Email, p.NewPasswordHash, UserActive, &verified, false, handle, fixed, p.TermsVersion,
+						p.FirstName, p.LastName, p.Now)
+					if err != nil {
+						return err
+					}
+					res.UserID, res.Handle, res.Created = id, h, true
+				case userErr != nil:
+					return userErr
+				case u.Status == UserActive:
+					if p.PasswordMatches == nil || !p.PasswordMatches(u.PasswordHash) {
+						return ErrWrongPassword
+					}
+					// After the password: the membership state is not told to someone who only holds the link.
+					var active int
+					if err := tx.GetContext(ctx, &active, `SELECT COUNT(*) FROM team_member
+WHERE team_id = ? AND user_id = ? AND status = 'active'`, inv.TeamID, u.ID); err != nil {
+						return fmt.Errorf("platformstore: read membership: %w", err)
+					}
+					if active > 0 {
+						return ErrAlreadyMember
+					}
+					if err := teamSetElsewhere(u, inv.TeamID); err != nil {
+						return err
+					}
+					res.UserID, res.Handle = u.ID, u.Handle
+				case u.Status == UserPending:
+					// Claimed in step 3, in the commit that consumes the invite (claimInvitedPendingTx): a
+					// join that fails before it leaves the sign-up as it was.
+					res.UserID, res.Handle, claim = u.ID, u.Handle, true
+				case u.Status == UserDeleted:
+					// After the password, as for an active account: only its holder learns it is deleted.
+					if p.PasswordMatches == nil || !p.PasswordMatches(u.PasswordHash) {
+						return ErrWrongPassword
+					}
+					return deletedAccountErr(u, p.Now)
+				default:
+					return ErrTokenInvalid
 				}
 				return reserveMembershipTx(ctx, tx, inv, res.UserID, p.Now)
-			}
-			switch {
-			case errors.Is(userErr, ErrUserNotFound):
-				if p.TermsVersion == "" {
-					return ErrTermsRequired
-				}
-				verified := p.Now
-				handle, fixed := p.Handle, true
-				if handle == "" {
-					handle, fixed = p.HandleBase, false
-				}
-				id, h, err := insertUserTx(ctx, tx, inv.Email, p.NewPasswordHash, UserActive, &verified, false, handle, fixed, p.TermsVersion,
-					p.FirstName, p.LastName, p.Now)
-				if err != nil {
-					return err
-				}
-				res.UserID, res.Handle, res.Created = id, h, true
-			case userErr != nil:
-				return userErr
-			case u.Status == UserActive:
-				if p.PasswordMatches == nil || !p.PasswordMatches(u.PasswordHash) {
-					return ErrWrongPassword
-				}
-				// After the password: the membership state is not told to someone who only holds the link.
-				var active int
-				if err := tx.GetContext(ctx, &active, `SELECT COUNT(*) FROM team_member
-WHERE team_id = ? AND user_id = ? AND status = 'active'`, inv.TeamID, u.ID); err != nil {
-					return fmt.Errorf("platformstore: read membership: %w", err)
-				}
-				if active > 0 {
-					return ErrAlreadyMember
-				}
-				if err := teamSetElsewhere(u, inv.TeamID); err != nil {
-					return err
-				}
-				res.UserID, res.Handle = u.ID, u.Handle
-			case u.Status == UserPending:
-				// Claimed in step 3, in the commit that consumes the invite (claimInvitedPendingTx): a
-				// join that fails before it leaves the sign-up as it was.
-				res.UserID, res.Handle, claim = u.ID, u.Handle, true
-			case u.Status == UserDeleted:
-				// After the password, as for an active account: only its holder learns it is deleted.
-				if p.PasswordMatches == nil || !p.PasswordMatches(u.PasswordHash) {
-					return ErrWrongPassword
-				}
-				return deletedAccountErr(u, p.Now)
-			default:
-				return ErrTokenInvalid
-			}
-			return reserveMembershipTx(ctx, tx, inv, res.UserID, p.Now)
-		})
+			})
+	})
 	return res, inv, claim, err
 }
 
@@ -496,52 +530,60 @@ func (s *Store) activateInvite(ctx context.Context, p AcceptParams, reserved Inv
 			swept []int64
 			sids  []string
 		)
-		err := s.withPendingAccountTeamLocks(ctx, reserved.Email,
-			func(context.Context) ([]int64, error) { return []int64{reserved.TeamID}, nil },
-			func(tx *sqlx.Tx) error {
-				var err error
-				inv, err = lockLiveInviteTx(ctx, tx, reserved.TeamID, p.TokenHash, p.Now)
-				if err == nil && inv.ID != reserved.ID {
-					return ErrTokenInvalid
-				}
-				return err
-			}, func(tx *sqlx.Tx, u User, userErr error) error {
-				swept, sids = nil, nil
-				switch {
-				case errors.Is(userErr, ErrUserNotFound):
-					return ErrTokenInvalid // swept or replaced between the steps
-				case userErr != nil:
-					return userErr
-				case u.ID != userID:
-					return ErrTokenInvalid
-				case p.Provider != nil:
+		// team → account → membership → invite, as in step 1.
+		err := s.retryDeadlock(func() error {
+			return s.withPendingAccountTeamLocks(ctx, reserved.Email,
+				func(context.Context) ([]int64, error) { return []int64{reserved.TeamID}, nil }, nil,
+				func(tx *sqlx.Tx, u User, userErr error) error {
+					swept, sids, inv = nil, nil, Invite{}
+					if userErr == nil {
+						if err := lockMembershipTx(ctx, tx, reserved.TeamID, u.ID); err != nil {
+							return err
+						}
+					}
 					var err error
-					if sids, swept, err = claimInvitedProviderTx(ctx, tx, p, u); err != nil {
+					if inv, err = lockLiveInviteTx(ctx, tx, reserved.TeamID, p.TokenHash, p.Now); err != nil {
 						return err
 					}
-				case u.Status == UserDeleted:
-					// As in step 1: only the holder of the password learns the account is deleted.
-					if p.PasswordMatches == nil || !p.PasswordMatches(u.PasswordHash) {
-						return ErrWrongPassword
+					if inv.ID != reserved.ID {
+						return ErrTokenInvalid
 					}
-					return deletedAccountErr(u, p.Now)
-				case u.Status == UserPending:
-					gone, err := claimInvitedPendingTx(ctx, tx, u.ID, p)
-					if err != nil {
-						return err
+					switch {
+					case errors.Is(userErr, ErrUserNotFound):
+						return ErrTokenInvalid // swept or replaced between the steps
+					case userErr != nil:
+						return userErr
+					case u.ID != userID:
+						return ErrTokenInvalid
+					case p.Provider != nil:
+						var err error
+						if sids, swept, err = claimInvitedProviderTx(ctx, tx, p, u); err != nil {
+							return err
+						}
+					case u.Status == UserDeleted:
+						// As in step 1: only the holder of the password learns the account is deleted.
+						if p.PasswordMatches == nil || !p.PasswordMatches(u.PasswordHash) {
+							return ErrWrongPassword
+						}
+						return deletedAccountErr(u, p.Now)
+					case u.Status == UserPending:
+						gone, err := claimInvitedPendingTx(ctx, tx, u.ID, p)
+						if err != nil {
+							return err
+						}
+						swept = gone
+					case u.Status == UserActive:
+						// The sign-up was confirmed (or claimed) between the steps: the account now has a
+						// password the person accepting did not prove.
+						if p.PasswordMatches == nil || !p.PasswordMatches(u.PasswordHash) {
+							return ErrWrongPassword
+						}
+					default:
+						return ErrTokenInvalid
 					}
-					swept = gone
-				case u.Status == UserActive:
-					// The sign-up was confirmed (or claimed) between the steps: the account now has a
-					// password the person accepting did not prove.
-					if p.PasswordMatches == nil || !p.PasswordMatches(u.PasswordHash) {
-						return ErrWrongPassword
-					}
-				default:
-					return ErrTokenInvalid
-				}
-				return finishInviteTx(ctx, tx, p, inv, userID)
-			})
+					return finishInviteTx(ctx, tx, p, inv, userID)
+				})
+		})
 		for _, id := range swept {
 			s.dir.Invalidate(id)
 		}
@@ -550,7 +592,21 @@ func (s *Store) activateInvite(ctx context.Context, p AcceptParams, reserved Inv
 		}
 		return sids, nil
 	}
-	return nil, s.inTx(ctx, func(tx *sqlx.Tx) error {
+	return nil, s.inTxRetry(ctx, func(tx *sqlx.Tx) error {
+		// team → account → membership → invite, as in step 1. The account again, FOR SHARE: a delete
+		// that committed after step 1 left the reservation 'joining', and it must not turn active for
+		// a deleted account; a delete that comes later waits for this commit and freezes the
+		// membership it finds active. The invite's refusals keep their place before the account's.
+		if _, err := shareTeamTx(ctx, tx, reserved.TeamID); err != nil {
+			return err
+		}
+		u, uerr := shareUserByID(ctx, tx, userID)
+		if uerr != nil && !errors.Is(uerr, ErrUserNotFound) {
+			return uerr
+		}
+		if err := lockMembershipTx(ctx, tx, reserved.TeamID, userID); err != nil {
+			return err
+		}
 		inv, err := lockLiveInviteTx(ctx, tx, reserved.TeamID, p.TokenHash, p.Now)
 		if err != nil {
 			return err
@@ -558,16 +614,8 @@ func (s *Store) activateInvite(ctx context.Context, p AcceptParams, reserved Inv
 		if inv.ID != reserved.ID {
 			return ErrTokenInvalid
 		}
-		// The account again, FOR SHARE (after the invite: AcceptInvite's exception to the lock order):
-		// a delete that committed after step 1 left the reservation 'joining', and it must not turn
-		// active for a deleted account; a delete that comes later waits for this commit and freezes
-		// the membership it finds active.
-		u, err := shareUserByID(ctx, tx, userID)
-		if errors.Is(err, ErrUserNotFound) {
+		if uerr != nil {
 			return ErrTokenInvalid
-		}
-		if err != nil {
-			return err
 		}
 		if u.Status == UserDeleted {
 			return deletedAccountErr(u, p.Now)

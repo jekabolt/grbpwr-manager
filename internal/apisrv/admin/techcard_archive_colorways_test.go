@@ -89,6 +89,11 @@ func tcacServer(t *testing.T) *tcacRig {
 	repo.EXPECT().Cache().Return(dict).Maybe()
 	hero.EXPECT().RefreshHero(mock.Anything).Return(nil).Maybe()
 	dict.EXPECT().GetDictionaryInfo(mock.Anything).Return(tcacDictionary(), nil).Maybe()
+	// The colourway handlers check the dictionary is fresh before resolving a family; revisions the
+	// cache already holds (none) read as fresh, so the seeded dictionary stays.
+	revs := mocks.NewMockDictionary(t)
+	repo.EXPECT().Dictionary().Return(revs).Maybe()
+	revs.EXPECT().GetDictionaryRevisions(mock.Anything).Return(map[entity.DictionaryNamespace]int64{}, nil).Maybe()
 	re.EXPECT().RevalidateAll(mock.Anything, mock.Anything).Return(nil).Maybe()
 
 	return &tcacRig{

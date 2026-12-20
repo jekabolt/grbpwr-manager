@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 	pb_admin "github.com/jekabolt/grbpwr-manager/proto/gen/admin"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
@@ -58,4 +60,14 @@ func TestLeaveTeamFailsClosed(t *testing.T) {
 	adm.EXPECT().GetAdminByUsername(mock.Anything, "bob").Return(&entity.Admin{Username: "bob", Disabled: true}, nil).Once()
 	_, err = s.LeaveTeam(bob, &pb_admin.LeaveTeamRequest{})
 	require.Equal(t, "NotFound not_member", msg(err))
+}
+
+// TestLeaveTeamTryAgain: LeaveTeam runs in changeMember's shared victim retry (inTxRetry, #184); a
+// victim three times over comes back as ErrTryAgain wrapped round the last deadlock, and the leave
+// answers it as Aborted try_again (the same request may go again), never as a 500.
+func TestLeaveTeamTryAgain(t *testing.T) {
+	victim := fmt.Errorf("%w: %w", platformstore.ErrTryAgain, errors.New("Error 1213: Deadlock found"))
+	err := peopleErr(context.Background(), "leave team", fmt.Errorf("platformstore: leave: %w", victim))
+	require.Equal(t, codes.Aborted, status.Code(err))
+	require.Equal(t, "try_again", status.Convert(err).Message())
 }
