@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
+	"github.com/jmoiron/sqlx"
 )
 
 // SetSweepLockedHook installs f to run in the pending sweep right after it locks a team row, and
@@ -79,3 +80,21 @@ func (s *Store) SetMemberRowsLockedHook(f func(teamID int64)) (undo func()) {
 
 // DeadlockVictims is how many transactions of this store were run again as a deadlock victim.
 func (s *Store) DeadlockVictims() int64 { return s.deadlockVictims.Load() }
+
+// Handle allocation (insertUserTx) for the external tests.
+const (
+	MaxHandleTriesForTest = maxHandleTries
+	HandleMaxLenForTest   = handleMaxLen
+)
+
+// InsertUserForTest creates an active account with the handle base (derived, or fixed) and returns
+// the handle it got.
+func InsertUserForTest(ctx context.Context, s *Store, email, base string, fixed bool, now time.Time) (string, error) {
+	var got string
+	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+		_, h, err := insertUserTx(ctx, tx, email, "h", UserActive, nil, false, base, fixed, "", "", "", now)
+		got = h
+		return err
+	})
+	return got, err
+}

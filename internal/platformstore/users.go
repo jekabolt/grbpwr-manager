@@ -2,6 +2,7 @@ package platformstore
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -46,8 +47,54 @@ const (
 	UserDeleted = "deleted"
 )
 
-// maxHandleTries bounds the -2, -3 … search for a derived handle.
-const maxHandleTries = 50
+// maxHandleTries bounds the -2, -3 … search for a derived handle; after it, randomHandleTries
+// candidates with a random tail (base-xxxxxx) follow, so a derived handle is always found (a 51st
+// info@… is not refused).
+const (
+	maxHandleTries    = 50
+	randomHandleTries = 8
+	// handleMaxLen is a handle's length rule (platformauth: 2–63 of [a-z0-9._-]); the column is 64.
+	handleMaxLen = 63
+	// handleTailLen is the random tail's length; with its dash, a random candidate is the base cut
+	// to handleMaxLen-1-handleTailLen plus "-" and the tail.
+	handleTailLen = 6
+)
+
+const handleTailChars = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+// randomHandleCandidate is base-<6 of a–z0–9 from crypto/rand>, the base cut so the whole fits.
+func randomHandleCandidate(base string) (string, error) {
+	if limit := handleMaxLen - 1 - handleTailLen; len(base) > limit {
+		base = base[:limit]
+	}
+	tail := make([]byte, handleTailLen)
+	if _, err := rand.Read(tail); err != nil {
+		return "", fmt.Errorf("platformstore: random handle: %w", err)
+	}
+	for i, b := range tail {
+		tail[i] = handleTailChars[int(b)%len(handleTailChars)]
+	}
+	return base + "-" + string(tail), nil
+}
+
+// takenHandlesTx is every handle and public username that is base or base-…, in one read: the
+// numbered candidates known taken are skipped without an insert (50 failed inserts cost 1.5 s). It
+// is only a hint: each candidate is still inserted against the unique key and checked against the
+// public usernames under lock, so a name taken a moment later is still caught.
+func takenHandlesTx(ctx context.Context, tx *sqlx.Tx, base string) (map[string]bool, error) {
+	like := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(base) + "-%"
+	var names []string
+	if err := tx.SelectContext(ctx, &names, `SELECT handle FROM platform_user WHERE handle = ? OR handle LIKE ?
+UNION SELECT public_username FROM platform_user WHERE public_username = ? OR public_username LIKE ?`,
+		base, like, base, like); err != nil {
+		return nil, fmt.Errorf("platformstore: read taken handles: %w", err)
+	}
+	taken := make(map[string]bool, len(names))
+	for _, n := range names {
+		taken[strings.ToLower(n)] = true
+	}
+	return taken, nil
+}
 
 // User is one platform_user row.
 type User struct {
@@ -294,7 +341,8 @@ func dupKey(err error, key string) bool {
 }
 
 // insertUserTx creates a user. With fixed, handle is used as is (ErrHandleTaken when held);
-// otherwise handle is a base tried as base, base-2, base-3 …
+// otherwise handle is a base tried as base, base-2 … base-50 (those already taken skipped from one
+// read), then base-<random 6>: a derived handle is always found.
 // insertUserTx creates an account. terms is the terms version the person accepted now ("" = none:
 // operators and team #1 accounts carry NULLs). first and last seed its name ("" = none).
 //
@@ -305,46 +353,78 @@ func dupKey(err error, key string) bool {
 func insertUserTx(ctx context.Context, tx *sqlx.Tx, email, hash, status string, verifiedAt *time.Time, operator bool,
 	handle string, fixed bool, terms, first, last string, now time.Time) (int64, string, error) {
 	termsVersion, termsAt := termsColumns(terms, now)
-	tries := maxHandleTries
-	if fixed {
-		tries = 1
-	}
-	for n := 1; n <= tries; n++ {
-		cand := handle
-		if n > 1 {
-			cand = handle + "-" + strconv.Itoa(n)
-		}
+	// try inserts one candidate: placed = false when the handle (or the @username namespace) holds it.
+	try := func(cand string) (id int64, placed bool, err error) {
 		res, err := tx.ExecContext(ctx, `INSERT INTO platform_user
 (email, handle, password_hash, email_verified_at, is_operator, status, terms_version, terms_accepted_at, first_name, last_name, created_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			email, cand, hash, verifiedAt, operator, status, termsVersion, termsAt, first, last, now)
-		if err == nil {
-			id, err := res.LastInsertId()
-			if err != nil {
-				return 0, "", fmt.Errorf("platformstore: user id: %w", err)
+		if err != nil {
+			if dupKey(err, "uq_platform_user_handle") {
+				return 0, false, nil
 			}
-			held, err := publicUsernameHeldTx(ctx, tx, cand)
-			if err != nil {
-				return 0, "", err
+			if dupKey(err, "uq_platform_user_email") {
+				return 0, false, ErrTokenInvalid // a concurrent sign-up of the same email won
 			}
-			if held {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM platform_user WHERE id = ?`, id); err != nil {
-					return 0, "", fmt.Errorf("platformstore: drop held handle: %w", err)
-				}
-				continue
+			return 0, false, fmt.Errorf("platformstore: insert user: %w", err)
+		}
+		if id, err = res.LastInsertId(); err != nil {
+			return 0, false, fmt.Errorf("platformstore: user id: %w", err)
+		}
+		held, err := publicUsernameHeldTx(ctx, tx, cand)
+		if err != nil {
+			return 0, false, err
+		}
+		if held {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM platform_user WHERE id = ?`, id); err != nil {
+				return 0, false, fmt.Errorf("platformstore: drop held handle: %w", err)
 			}
-			return id, cand, nil
+			return 0, false, nil
 		}
-		if dupKey(err, "uq_platform_user_handle") {
-			continue
-		}
-		if dupKey(err, "uq_platform_user_email") {
-			return 0, "", ErrTokenInvalid // a concurrent sign-up of the same email won
-		}
-		return 0, "", fmt.Errorf("platformstore: insert user: %w", err)
+		return id, true, nil
 	}
 	if fixed {
-		return 0, "", ErrHandleTaken
+		id, placed, err := try(handle)
+		if err != nil {
+			return 0, "", err
+		}
+		if !placed {
+			return 0, "", ErrHandleTaken
+		}
+		return id, handle, nil
+	}
+	taken, err := takenHandlesTx(ctx, tx, handle)
+	if err != nil {
+		return 0, "", err
+	}
+	for n := 1; n <= maxHandleTries; n++ {
+		cand := handle
+		if n > 1 {
+			cand = handle + "-" + strconv.Itoa(n)
+		}
+		if taken[cand] {
+			continue
+		}
+		id, placed, err := try(cand)
+		if err != nil {
+			return 0, "", err
+		}
+		if placed {
+			return id, cand, nil
+		}
+	}
+	for i := 0; i < randomHandleTries; i++ {
+		cand, err := randomHandleCandidate(handle)
+		if err != nil {
+			return 0, "", err
+		}
+		id, placed, err := try(cand)
+		if err != nil {
+			return 0, "", err
+		}
+		if placed {
+			return id, cand, nil
+		}
 	}
 	return 0, "", fmt.Errorf("platformstore: no free handle for %q", handle)
 }
