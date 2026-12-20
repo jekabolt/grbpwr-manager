@@ -2,7 +2,6 @@ package platformstore_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -62,10 +61,10 @@ func TestEmailAddCapAcrossAccounts(t *testing.T) {
 	}
 }
 
-// TestOneLetterCapPerAddress (Codex #182 pass 2, no. 5): an address's hourly cap counts every kind of
-// letter to it. Invites fill it and an add-email request sends nothing; add-email letters fill it and
-// an invite answers ErrLetterCap.
-func TestOneLetterCapPerAddress(t *testing.T) {
+// TestEmailAddCapIsOneWay (Codex #182 pass 3, no. 2): the add-email cap counts every letter to the
+// address, invites included, so invites fill the hour and no add-email letter goes; the other caps do
+// not count add-email letters, so a stranger's three add-email letters leave the invite free.
+func TestEmailAddCapIsOneWay(t *testing.T) {
 	st := openFresh(t)
 	ctx := context.Background()
 	ann, _, _ := seedConsole(t, st)
@@ -96,7 +95,7 @@ func TestOneLetterCapPerAddress(t *testing.T) {
 		return ok
 	}
 
-	// Invites first: three re-invites of one address fill its hour, the add-email letter does not go.
+	// Invites first: three re-invites fill the address's hour, the add-email letter does not go.
 	for i, c := range []string{"a", "b", "c"} {
 		if err := invite("delivered+onecap-a@resend.dev", h(c)); err != nil {
 			t.Fatalf("invite %d: %v", i, err)
@@ -105,18 +104,22 @@ func TestOneLetterCapPerAddress(t *testing.T) {
 	if add("delivered+onecap-a@resend.dev") {
 		t.Fatal("an add-email letter went past the address's invites")
 	}
-	// Add-email letters first: they fill the hour, and the invite is refused.
+	// A stranger's add-email letters first: they fill their own cap, the invite still goes.
 	for i := range limit {
 		if !add("delivered+onecap-b@resend.dev") {
 			t.Fatalf("add-email letter %d refused under the cap", i)
 		}
 	}
-	if err := invite("delivered+onecap-b@resend.dev", h("d")); !errors.Is(err, platformstore.ErrLetterCap) {
-		t.Fatalf("invite after the add-email letters = %v, want ErrLetterCap", err)
+	if add("delivered+onecap-b@resend.dev") {
+		t.Fatal("a fourth add-email letter went")
 	}
-	for to, want := range map[string]int{"delivered+onecap-a@resend.dev": limit, "delivered+onecap-b@resend.dev": limit} {
-		if got := countRows(t, st, `SELECT COUNT(*) FROM platform_email WHERE to_email = '`+to+`'`); got != want {
-			t.Fatalf("%s: %d letters, want %d", to, got, want)
-		}
+	if err := invite("delivered+onecap-b@resend.dev", h("d")); err != nil {
+		t.Fatalf("invite after a stranger's add-email letters = %v, want it sent", err)
+	}
+	if got := countRows(t, st, `SELECT COUNT(*) FROM platform_email WHERE to_email = 'delivered+onecap-a@resend.dev'`); got != limit {
+		t.Fatalf("onecap-a: %d letters, want %d", got, limit)
+	}
+	if got := countRows(t, st, `SELECT COUNT(*) FROM platform_email WHERE to_email = 'delivered+onecap-b@resend.dev'`); got != limit+1 {
+		t.Fatalf("onecap-b: %d letters, want %d", got, limit+1)
 	}
 }
