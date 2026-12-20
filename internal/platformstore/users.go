@@ -518,10 +518,14 @@ func sendResetLetterTx(ctx context.Context, tx *sqlx.Tx, u User, mk MakeLetter, 
 	return sendLetterTx(ctx, tx, u.ID, nil, u.Email.String, mk, at)
 }
 
+// lettersSinceTx is the one per-address count every hourly cap on letters to an address reads:
+// sign-up, join and restore codes, invites, resets, «password changed» and an added address's code
+// alike (Codex #182 pass 2, no. 5: the add-email cap and the rest each counted their own, so one
+// address got both caps' worth an hour).
 func lettersSinceTx(ctx context.Context, tx *sqlx.Tx, email string, since time.Time) (int, error) {
 	var n int
 	if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) FROM platform_email
-WHERE to_email = ? AND template IN ('verify','join_code','invite','reset','restore','password_changed') AND created_at > ?`,
+WHERE to_email = ? AND template IN ('verify','join_code','invite','reset','restore','password_changed','email_add') AND created_at > ?`,
 		email, since); err != nil {
 		return 0, fmt.Errorf("platformstore: count letters: %w", err)
 	}

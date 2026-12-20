@@ -91,10 +91,10 @@ func (s *Store) RequestEmailAdd(ctx context.Context, r EmailAddRequest) (bool, e
 		if _, err := lockAuthAttemptBlockedTx(ctx, tx, emailAddCapKey(r.Email), now); err != nil {
 			return err
 		}
-		var n int
-		if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) FROM platform_email
-WHERE to_email = ? AND template = 'email_add' AND created_at > ?`, r.Email, now.Add(-EmailAddLetterWindow)); err != nil {
-			return fmt.Errorf("platformstore: email add: count letters: %w", err)
+		// The address's letters of every kind count (lettersSinceTx), invites and resets included.
+		n, err := lettersSinceTx(ctx, tx, r.Email, now.Add(-EmailAddLetterWindow))
+		if err != nil {
+			return err
 		}
 		if n >= r.MaxPerHour {
 			return nil

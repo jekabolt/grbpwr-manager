@@ -2,7 +2,9 @@ package platformstore_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -57,5 +59,64 @@ func TestEmailAddCapAcrossAccounts(t *testing.T) {
 	letters := countRows(t, st, `SELECT COUNT(*) FROM platform_email WHERE to_email = 'delivered+cap@resend.dev' AND template = 'email_add'`)
 	if sent != limit || letters != limit {
 		t.Fatalf("sent %d, letters %d, want %d", sent, letters, limit)
+	}
+}
+
+// TestOneLetterCapPerAddress (Codex #182 pass 2, no. 5): an address's hourly cap counts every kind of
+// letter to it. Invites fill it and an add-email request sends nothing; add-email letters fill it and
+// an invite answers ErrLetterCap.
+func TestOneLetterCapPerAddress(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	ann, _, _ := seedConsole(t, st)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	const limit = 3
+	h := func(c string) string { return strings.Repeat(c, 64) }
+	invite := func(email, hash string) error {
+		_, err := st.UpsertInvite(ctx, platformstore.InviteParams{TeamID: 2, Email: email, Role: "member", Permissions: []byte(`[]`),
+			TokenHash: hash, ExpiresAt: now.Add(7 * 24 * time.Hour), Actor: platformstore.Actor{UserID: ann}, Now: now, MaxPerHour: limit,
+			Letter: platformstore.Letter{To: email, Template: "invite", Link: "https://acme.x/join#token=" + hash, TeamName: "Acme", Slug: "acme", From: "ann"}})
+		return err
+	}
+	s23Exec(t, st, `INSERT INTO platform_user (id, email, handle, password_hash, status) VALUES (790, NULL, 'cap-one', 'h', 'active')`)
+	n := 0
+	add := func(email string) bool {
+		n++
+		ok, err := st.RequestEmailAdd(ctx, platformstore.EmailAddRequest{
+			UserID: 790, Email: email, Now: now, MaxPerHour: limit,
+			Chain: fmt.Sprintf("onecap%026d", n), Verify: func(string, bool) error { return nil },
+			Letter: func(int64, *platformstore.TeamBrief) (platformstore.NewToken, platformstore.Letter, error) {
+				return platformstore.NewToken{TokenHash: fmt.Sprintf("%064x", 900+n), CodeHash: fmt.Sprintf("%064x", 950+n),
+					ExpiresAt: now.Add(time.Hour)}, platformstore.Letter{Code: "604217"}, nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+
+	// Invites first: three re-invites of one address fill its hour, the add-email letter does not go.
+	for i, c := range []string{"a", "b", "c"} {
+		if err := invite("delivered+onecap-a@resend.dev", h(c)); err != nil {
+			t.Fatalf("invite %d: %v", i, err)
+		}
+	}
+	if add("delivered+onecap-a@resend.dev") {
+		t.Fatal("an add-email letter went past the address's invites")
+	}
+	// Add-email letters first: they fill the hour, and the invite is refused.
+	for i := range limit {
+		if !add("delivered+onecap-b@resend.dev") {
+			t.Fatalf("add-email letter %d refused under the cap", i)
+		}
+	}
+	if err := invite("delivered+onecap-b@resend.dev", h("d")); !errors.Is(err, platformstore.ErrLetterCap) {
+		t.Fatalf("invite after the add-email letters = %v, want ErrLetterCap", err)
+	}
+	for to, want := range map[string]int{"delivered+onecap-a@resend.dev": limit, "delivered+onecap-b@resend.dev": limit} {
+		if got := countRows(t, st, `SELECT COUNT(*) FROM platform_email WHERE to_email = '`+to+`'`); got != want {
+			t.Fatalf("%s: %d letters, want %d", to, got, want)
+		}
 	}
 }
