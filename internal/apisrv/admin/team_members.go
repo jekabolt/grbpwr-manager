@@ -46,6 +46,14 @@ func (s *Server) SetSessionInvalidator(fn func(sid string)) {
 	s.platform.invalidateSession = fn
 }
 
+// SetCredentialsInvalidator wires the edge's legacy credential-generation cache: a team #1 member
+// whose role, rights or membership changed (the store advanced their credential_gen in the same
+// transaction) has every legacy token refused on the very next call here, on other instances within
+// the cache's TTL. Called once at boot (teams mode only).
+func (s *Server) SetCredentialsInvalidator(fn func(handle string)) {
+	s.platform.invalidateCredentials = fn
+}
+
 // InviteRef is the opaque handle of an invite: first 22 chars of base64url(HMAC-SHA256(pepper,
 // "invite|"+id)). Computed on read; resolved by matching the team's open invites.
 func InviteRef(pepper string, id int64) string {
@@ -797,6 +805,16 @@ func (s *Server) dropSessions(sids []string) {
 	}
 }
 
+// dropChange refuses at the edge what a member change ended in its transaction: the revoked sids
+// and, for a team #1 member, the legacy tokens of the old credential generation (they carry no
+// session, so the cached generation is dropped by handle).
+func (s *Server) dropChange(ch platformstore.MemberChange) {
+	s.dropSessions(ch.RevokedSessions)
+	if s.platform.invalidateCredentials != nil && ch.Handle != "" {
+		s.platform.invalidateCredentials(ch.Handle)
+	}
+}
+
 // mirrorOwners are the team's active owners (other than target) whose admins row in the team
 // database is confirmed super and enabled: only they count as the owner left behind when an owner
 // is demoted or removed.
@@ -867,7 +885,7 @@ func (s *Server) removeMember(ctx context.Context, p peopleCtx, m platformstore.
 	if err != nil {
 		return peopleErr(ctx, "remove member", err)
 	}
-	s.dropSessions(ch.RevokedSessions)
+	s.dropChange(ch)
 	// Membership and sessions are already gone (the edge refuses them); the admins row is the
 	// team database's mirror, so a failure here is logged, not returned.
 	if err := teamsync.DisableAdmin(ctx, s.repo.Admin(), ch.Handle); err != nil {
@@ -919,7 +937,7 @@ func (s *Server) setRole(ctx context.Context, p peopleCtx, m platformstore.Conso
 	if err != nil {
 		return peopleErr(ctx, "set role", err)
 	}
-	s.dropSessions(ch.RevokedSessions)
+	s.dropChange(ch)
 	// The admins row takes the role only (teamsync.MirrorRole): a promotion drops the rights, a step
 	// down grants none (the member has no zones until an owner grants some), and the row is never
 	// turned on here, so a row an access write staged, a removal or a manual disable turned off stays

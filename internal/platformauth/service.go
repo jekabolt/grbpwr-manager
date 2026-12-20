@@ -1311,9 +1311,6 @@ func (s *Service) AcceptInvite(ctx context.Context, req *auth.AcceptInviteReques
 		return nil, errTerms()
 	case errors.Is(err, platformstore.ErrAlreadyMember):
 		return nil, status.Error(codes.FailedPrecondition, "already_member")
-	case errors.Is(err, platformstore.ErrInviteChanged):
-		// The owner kept changing the invite's access during the join; nothing consumed, send again.
-		return nil, status.Error(codes.Aborted, "invite_changed")
 	case errors.Is(err, platformstore.ErrAccountDeleted):
 		// The right password of a deleted account that can still come back: restore first.
 		return nil, errAccountDeleted()
@@ -1331,14 +1328,13 @@ func (s *Service) AcceptInvite(ctx context.Context, req *auth.AcceptInviteReques
 	return &auth.AcceptInviteResponse{TeamSlug: res.TeamSlug, HandoffCode: code}, nil
 }
 
-// stageInvite is an invite's step 2 (AcceptParams.Stage): the member's admins row, disabled, with the
-// invite's rights.
-func (s *Service) stageInvite(ctx context.Context, inv platformstore.Invite, handle string) error {
-	super, perms, err := InvitePermissions(inv.Permissions, inv.Role)
-	if err != nil {
-		return err
+// stageInvite is the staging inside an invite's accept commit (AcceptParams.Stage): the member's
+// admins row, disabled, with the invite's rights as locked there.
+func (s *Service) stageInvite(ctx context.Context, team tenant.Team, inv platformstore.Invite, handle string) error {
+	if inv.TeamID != team.ID {
+		return errors.New("platformauth: invite staged for another team")
 	}
-	team, err := s.d.Store.Directory().ByID(ctx, inv.TeamID)
+	super, perms, err := InvitePermissions(inv.Permissions, inv.Role)
 	if err != nil {
 		return err
 	}

@@ -197,7 +197,7 @@ func TestRevokeMemberSessions(t *testing.T) {
 	now := time.Now().UTC()
 	revoke := func(actor int64, operator bool, target int64) (platformstore.MemberChange, error) {
 		return st.RevokeMemberSessions(ctx, platformstore.MemberChangeParams{TeamID: 2, UserID: target,
-			Actor: platformstore.Actor{UserID: actor, Operator: operator}, Now: now})
+			Actor: platformstore.Actor{UserID: actor, Operator: operator}, Now: now}, nil)
 	}
 	if _, err := revoke(bob, false, bob); !errors.Is(err, platformstore.ErrNotOwner) {
 		t.Fatalf("member actor: %v, want ErrNotOwner", err)

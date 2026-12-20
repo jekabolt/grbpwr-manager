@@ -34,7 +34,11 @@ type fakeCreds struct {
 	users   map[string]*planeUser
 	revoked map[string]bool
 	err     error
-	calls   int
+	// guardErr stands in for ResetMemberPassword's guard refusal (the creator, no live creator, a
+	// membership no longer active): nothing changes.
+	guardErr error
+	guards   []platformstore.AccountGuard
+	calls    int
 }
 
 func newCreds() *fakeCreds {
@@ -69,6 +73,24 @@ func (f *fakeCreds) SetPasswordAndRevokeSessions(_ context.Context, handle, hash
 	return f.change(u, hash), nil
 }
 
+// ResetMemberPassword is the store's guarded reset: the guard first (guardErr), then the write of
+// SetPasswordAndRevokeSessions without a current password.
+func (f *fakeCreds) ResetMemberPassword(_ context.Context, g platformstore.AccountGuard, hash string, _ time.Time) (platformstore.CredentialChange, error) {
+	f.calls++
+	f.guards = append(f.guards, g)
+	if f.err != nil {
+		return platformstore.CredentialChange{}, f.err
+	}
+	if f.guardErr != nil {
+		return platformstore.CredentialChange{}, f.guardErr
+	}
+	u := f.users[g.Handle]
+	if u == nil || !u.teamOne {
+		return platformstore.CredentialChange{}, platformstore.ErrUserNotFound
+	}
+	return f.change(u, hash), nil
+}
+
 func (f *fakeCreds) TeamOneCredentials(_ context.Context, handle string) (platformstore.TeamOneCred, bool, error) {
 	f.calls++
 	if f.err != nil {
@@ -86,16 +108,12 @@ func (f *fakeCreds) LinkTeamOneAdmin(_ context.Context, handle, hash string, _ b
 	if f.err != nil {
 		return platformstore.CredentialChange{}, f.err
 	}
-	u := f.users[handle]
-	switch {
-	case u == nil:
-		f.users[handle] = &planeUser{hash: hash, teamOne: true}
-		return platformstore.CredentialChange{}, nil
-	case !u.teamOne:
+	// Any existing platform user — outside team #1 or once in it — keeps their password.
+	if f.users[handle] != nil {
 		return platformstore.CredentialChange{}, platformstore.ErrHandleTaken
-	default:
-		return f.change(u, hash), nil
 	}
+	f.users[handle] = &planeUser{hash: hash, teamOne: true}
+	return platformstore.CredentialChange{}, nil
 }
 
 // gen is what tenantbind's storePlane.LegacyCredGen answers: the linked user's generation, else 0.
@@ -382,15 +400,23 @@ func TestCredentialsModeOffNoControlPlane(t *testing.T) {
 }
 
 // The master-password bootstrap in teams mode links the control-plane account first and refuses a
-// handle that belongs to a platform user outside team #1.
+// handle any platform user already has — outside team #1, or a person once in it: creating an
+// account never sets an existing person's password.
 func TestCreateTeamsModeLinks(t *testing.T) {
 	srv, as, _, creds := passwordServer(t)
 	creds.users["taken"] = &planeUser{hash: "stranger-hash"}
+	creds.users["gone"] = &planeUser{hash: "former-hash", teamOne: true, gen: 3}
 	_, err := srv.Create(context.Background(), &pb_auth.CreateRequest{
 		MasterPassword: masterPassword, User: &pb_auth.User{Username: "taken", Password: "pw-of-v-1234"},
 	})
 	require.Equal(t, codes.AlreadyExists, status.Code(err))
 	require.Equal(t, "stranger-hash", creds.users["taken"].hash)
+	_, err = srv.Create(context.Background(), &pb_auth.CreateRequest{
+		MasterPassword: masterPassword, User: &pb_auth.User{Username: "gone", Password: "pw-of-v-1234"},
+	})
+	require.Equal(t, codes.AlreadyExists, status.Code(err))
+	require.Equal(t, "former-hash", creds.users["gone"].hash, "a former member's password is not re-keyed")
+	require.EqualValues(t, 3, creds.users["gone"].gen)
 	as.AssertNotCalled(t, "AddAccount", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 
 	as.EXPECT().AddAccount(mock.Anything, "v", mock.Anything, true, mock.Anything).Return(nil).Once()

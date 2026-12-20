@@ -52,6 +52,19 @@ func setCreator(t *testing.T, st *platformstore.Store, teamID, uid int64) {
 	}
 }
 
+// setBystanderCreator records as the team's creator a live member (cleo, a plain member) who takes
+// no part in the changes under test: only the other rules decide there.
+func setBystanderCreator(t *testing.T, st *platformstore.Store, teamID int64) {
+	t.Helper()
+	if _, err := st.DB().Exec(`INSERT INTO platform_user (id, email, handle, password_hash, status) VALUES (120, 'cleo@x.io', 'cleo', 'h', 'active')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`INSERT INTO team_member (team_id, user_id, role, status) VALUES (?, 120, 'member', 'active')`, teamID); err != nil {
+		t.Fatal(err)
+	}
+	setCreator(t, st, teamID, 120)
+}
+
 func TestConsoleTeamsAndStatus(t *testing.T) {
 	st := openFresh(t)
 	ctx := context.Background()
@@ -145,7 +158,8 @@ func TestMembersLastOwnerAndSessions(t *testing.T) {
 	now := time.Now().UTC()
 	// Both owners' team-side rows confirmed, the recorded creator someone outside these changes:
 	// only the last-owner rule decides here.
-	setCreator(t, st, 2, op)
+	_ = op
+	setBystanderCreator(t, st, 2)
 	by := func(actor, target int64) platformstore.MemberChangeParams {
 		return platformstore.MemberChangeParams{TeamID: 2, UserID: target, Actor: platformstore.Actor{UserID: actor},
 			MirrorOwners: []int64{ann, bob}, Now: now}
@@ -187,7 +201,11 @@ func TestMembersLastOwnerAndSessions(t *testing.T) {
 		t.Fatalf("console session revoked: %d %v", live, err)
 	}
 	members, err := st.TeamMembers(ctx, 2)
-	if err != nil || len(members) != 1 || members[0].Handle != "bob" || members[0].Role != "owner" {
+	roles := map[string]string{}
+	for _, m := range members {
+		roles[m.Handle] = m.Role
+	}
+	if err != nil || len(roles) != 2 || roles["bob"] != "owner" || roles["cleo"] != "member" {
 		t.Fatalf("members %+v %v", members, err)
 	}
 }
@@ -199,7 +217,7 @@ func TestPeopleChangesRecheckActor(t *testing.T) {
 	st := openFresh(t)
 	ctx := context.Background()
 	ann, bob, op := seedConsole(t, st)
-	setCreator(t, st, 2, op) // a creator outside these changes: only the actor re-check decides here
+	setBystanderCreator(t, st, 2) // a creator outside these changes: only the actor re-check decides here
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	both := []int64{ann, bob}
 	by := func(a platformstore.Actor, target int64) platformstore.MemberChangeParams {

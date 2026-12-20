@@ -187,13 +187,13 @@ WHERE u.handle = ? AND m.team_id = 1`, handle); err != nil || r != role {
 			t.Fatalf("%s role %q %v", handle, r, err)
 		}
 	}
-	// Already linked: the password is set through the credential change (generation bumped);
-	// a disabled account stays disabled.
-	if c, err := st.LinkTeamOneAdmin(ctx, "gone", "h-gone-2", false, now); err != nil || c.Gen != 1 {
-		t.Fatalf("link an existing team #1 user: %+v %v", c, err)
+	// Already a team #1 person (an account deleted in the panel, a removed member): refused, and the
+	// person's password — theirs in every team — is not set; a disabled account stays disabled.
+	if _, err := st.LinkTeamOneAdmin(ctx, "gone", "h-gone-2", false, now); !errors.Is(err, platformstore.ErrHandleTaken) {
+		t.Fatalf("link an existing team #1 user: %v", err)
 	}
-	if cred, linked, err := st.TeamOneCredentials(ctx, "gone"); err != nil || !linked || cred.Hash != "h-gone-2" || !cred.Disabled {
-		t.Fatalf("relinked disabled user: %+v %v %v", cred, linked, err)
+	if cred, linked, err := st.TeamOneCredentials(ctx, "gone"); err != nil || !linked || cred.Hash != "h-gone" || cred.Gen != 0 || !cred.Disabled {
+		t.Fatalf("existing user re-keyed: %+v %v %v", cred, linked, err)
 	}
 }
 

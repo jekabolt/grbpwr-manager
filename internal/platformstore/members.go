@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
+
+	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 )
 
 // Member-management errors (AdminService maps them to gRPC codes).
@@ -25,36 +27,71 @@ var (
 	// ErrNotOwner: the actor of a people change is not (or no longer) an active owner of the team,
 	// or not an active operator.
 	ErrNotOwner = errors.New("platformstore: actor is not an active owner")
-	// ErrCreatorTarget: another owner tried to change the team's creator (role or removal). Only the
-	// creator changes their own membership; an entered operator still may.
+	// ErrCreatorTarget: another owner tried to change the team's creator (role, rights, password or
+	// membership). Only the creator changes their own; an entered operator still may.
 	ErrCreatorTarget = errors.New("platformstore: target is the team's creator")
-	// ErrNoCreator: the team has no recorded creator (team #1 predates the record) and another
-	// owner tried to change or remove an owner. Until an operator records the creator
-	// (SetTeamCreator) every owner is guarded from the others; an entered operator still may.
-	ErrNoCreator = errors.New("platformstore: the team has no recorded creator")
+	// ErrNoCreator: the team has no live creator and another owner tried to change an owner. No live
+	// creator is a record that is empty (team #1 predates it) or names someone who is no longer an
+	// active member of the team or no longer an active account (left, removed, deleted, disabled).
+	// Until an operator records a creator (SetTeamCreator) every owner is guarded from the others; an
+	// entered operator still may.
+	ErrNoCreator = errors.New("platformstore: the team has no live creator")
 )
 
+// liveCreatorSQL is the team's live creator (NULL = none): created_by while it names an active
+// member of the team whose account is active. Correlated on t, the team row.
+const liveCreatorSQL = `(SELECT cm.user_id FROM team_member cm JOIN platform_user cu ON cu.id = cm.user_id
+ WHERE cm.team_id = t.id AND cm.user_id = t.created_by AND cm.status = 'active' AND cu.status = 'active')`
+
 // checkCreatorTx refuses a change of a guarded member made by anyone but that member or an
-// operator: the team's creator; and, while the team has no recorded creator, every owner (fail
-// closed: nothing says which owner the team belongs to, so none may act on another). created_by
-// changes only by an operator (SetTeamCreator); a plain read is enough: a change racing that write
-// is judged by the creator just before or just after it, both a state the operator chose.
+// operator: the team's live creator; and, while the team has no live creator, every owner (fail
+// closed: nothing says which owner the team belongs to, so none may act on another). The caller
+// holds the team row FOR UPDATE (lockTeamTx) — the lock SetTeamCreator takes to record a creator —
+// so the creator judged here is the one the change commits under.
 func checkCreatorTx(ctx context.Context, tx *sqlx.Tx, teamID, userID int64, targetOwner bool, a Actor) error {
 	if a.Operator || a.UserID == userID {
 		return nil
 	}
-	var by sql.NullInt64
-	if err := tx.GetContext(ctx, &by, `SELECT created_by FROM team WHERE id = ?`, teamID); err != nil {
-		if isNoRows(err) {
-			return ErrTeamNotFound
-		}
+	var live []sql.NullInt64
+	if err := tx.SelectContext(ctx, &live, `SELECT `+liveCreatorSQL+` FROM team t WHERE t.id = ?`, teamID); err != nil {
 		return fmt.Errorf("platformstore: read team creator: %w", err)
 	}
-	switch {
-	case !by.Valid && targetOwner:
-		return ErrNoCreator
-	case by.Valid && by.Int64 == userID:
+	if len(live) == 0 {
+		return ErrTeamNotFound
+	}
+	switch c := live[0]; {
+	case c.Valid && c.Int64 == userID:
 		return ErrCreatorTarget
+	case !c.Valid && targetOwner:
+		return ErrNoCreator
+	}
+	return nil
+}
+
+// lockTeamTx takes the team row FOR UPDATE and returns its status: the first lock of every people
+// change (removal, role, rights, a legacy account write) and of SetTeamCreator, so a creator
+// recorded meanwhile is seen by the change or waits for it. ErrTeamNotFound when there is no row.
+func lockTeamTx(ctx context.Context, tx *sqlx.Tx, teamID int64) (string, error) {
+	var st string
+	if err := tx.GetContext(ctx, &st, `SELECT status FROM team WHERE id = ? FOR UPDATE`, teamID); err != nil {
+		if isNoRows(err) {
+			return "", ErrTeamNotFound
+		}
+		return "", fmt.Errorf("platformstore: lock team: %w", err)
+	}
+	return st, nil
+}
+
+// retireTeamOneTokensTx advances the credential generation of a team #1 member whose role, rights
+// or membership the transaction changes: a legacy team #1 token has no session to revoke, so the
+// generation it carries is what dies with the change (the edge compares it on every call). Other
+// teams have no legacy tokens and nothing moves.
+func retireTeamOneTokensTx(ctx context.Context, tx *sqlx.Tx, teamID, userID int64) error {
+	if teamID != tenant.TeamOneID {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE platform_user SET credential_gen = credential_gen + 1 WHERE id = ?`, userID); err != nil {
+		return fmt.Errorf("platformstore: retire legacy tokens: %w", err)
 	}
 	return nil
 }
@@ -352,7 +389,8 @@ func letterCapTx(ctx context.Context, tx *sqlx.Tx, email string, now time.Time, 
 	return nil
 }
 
-// MemberChange is a membership change that ended the member's sessions in the team.
+// MemberChange is a membership change that ended the member's sessions in the team (and, in team
+// #1, their legacy tokens: drop the handle's cached credential generation).
 type MemberChange struct {
 	Handle string
 	// WasOwner: the member's role before the change.
@@ -396,7 +434,12 @@ func (s *Store) changeMember(ctx context.Context, p MemberChangeParams, role str
 	teamID, userID := p.TeamID, p.UserID
 	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
 		out = MemberChange{}
-		// Every owner row of the team is locked first: two owners demoting each other at once are
+		// The team row first (the order of SetTeamCreator and RevokeMemberSessions): the creator the
+		// guard judges cannot be recorded meanwhile.
+		if _, err := lockTeamTx(ctx, tx, teamID); err != nil {
+			return err
+		}
+		// Every owner row of the team is locked next: two owners demoting each other at once are
 		// serialised, so the last-owner rule cannot be raced.
 		var owners []int64
 		if err := tx.SelectContext(ctx, &owners, `SELECT user_id FROM team_member
@@ -443,6 +486,9 @@ WHERE m.team_id = ? AND m.user_id = ? AND m.status = 'active' FOR UPDATE`, teamI
 			}
 		} else if _, err := tx.ExecContext(ctx, `UPDATE team_member SET role = ? WHERE team_id = ? AND user_id = ?`, role, teamID, userID); err != nil {
 			return fmt.Errorf("platformstore: set role: %w", err)
+		}
+		if err := retireTeamOneTokensTx(ctx, tx, teamID, userID); err != nil {
+			return err
 		}
 		revoked, err := revokeTeamSessionsTx(ctx, tx, userID, teamID, p.Now)
 		if err != nil {

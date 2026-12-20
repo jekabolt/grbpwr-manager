@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -69,9 +70,13 @@ type AcceptParams struct {
 	Handle, HandleBase string
 	Handoff            NewToken
 	// Stage writes the member's admins row in the team's database DISABLED, with the invite's
-	// rights. It runs between the two control-plane commits, outside any transaction: a failure or
-	// crash leaves the membership reserved ('joining'), the row unusable and the invite live.
-	Stage func(ctx context.Context, inv Invite, handle string) error
+	// rights. It runs inside the commit that consumes the invite, while that commit holds the live
+	// invite and the 'joining' membership: only the access the invite carries at that moment is ever
+	// staged, and an accept that comes late (its invite consumed, revoked or resent, its membership
+	// already active or removed) stages nothing. A failure rolls that commit back: the membership
+	// stays reserved, the row unusable, the invite live. team is resolved before the transaction, so
+	// the hook needs no control-plane connection of its own while it holds one.
+	Stage func(ctx context.Context, team tenant.Team, inv Invite, handle string) error
 	// Enable finishes the staged row once the membership is active (the join's last step): it
 	// re-reads the membership and enables the row only through the team-side compare-and-set.
 	// false = not enabled (the member was removed or the row re-decided meanwhile).
@@ -120,31 +125,33 @@ type AcceptResult struct {
 	SIDs []string
 }
 
-// AcceptInvite consumes an invite in four steps, so the team's admins row is never usable while
+// AcceptInvite consumes an invite in three steps, so the team's admins row is never usable while
 // the control plane has not made the member active:
 //
 //  1. reserve (one commit): the account (existing → its password must match; pending → left as it
-//     is, claimed in step 3; none → created with the chosen handle, email counted verified) and a
+//     is, claimed in step 2; none → created with the chosen handle, email counted verified) and a
 //     'joining' membership (sign-in and hand-off read only 'active'); an invite for a person who is
 //     already an active member is refused (ErrAlreadyMember) and changes nothing;
-//  2. Stage writes the member's admins row DISABLED with the invite's rights and the team-side
-//     join_pending marker;
-//  3. activate (one commit): the invite must still carry the role and rights step 2 staged; one
-//     changed meanwhile (SetInviteAccess) sends the accept back to step 2 with the new access, at
-//     most inviteAccessRounds stagings in all (then ErrInviteChanged, nothing consumed); a pending account is claimed (activated with the new password, or made
-//     a provider account with the identity linked; what its sign-up left waiting dropped) in the same
-//     commit that consumes the invite, so a join that fails before it leaves the sign-up whole; the
-//     membership becomes active, the hand-off inserted;
-//  4. Enable re-reads the membership and enables the row through the team-side compare-and-set.
+//  2. accept (one commit): the team, the invite and the reservation are locked again, and under
+//     those locks the member's admins row is staged DISABLED with the invite's rights as locked
+//     there, with the team-side join_pending marker (Stage); a pending account is claimed (activated
+//     with the new password, or made a provider account with the identity linked; what its sign-up
+//     left waiting dropped) in the same commit, so a join that fails before it leaves the sign-up
+//     whole; the membership becomes active, the invite consumed, the hand-off inserted;
+//  3. Enable re-reads the membership and enables the row through the team-side compare-and-set.
 //
-// The marker lives in the team database, so enabling and clearing it are one write, and any
-// disable of the row clears it: a late finish never re-enables a row someone disabled. A crash
-// after step 2 leaves the row disabled and the invite live (the same link runs again; an expired
-// one is swept by SweepJoining, the row stays disabled). A crash after step 3 leaves the marker on
-// an active member's row: their next platform sign-in to the team finishes it.
+// An owner's change of the invite's access (SetInviteAccess) either commits before step 2 locks the
+// invite (and is what step 2 stages) or waits and finds it consumed: the member never joins with
+// access the owner replaced. Two accepts of one link are one join: the second waits for the first
+// commit and finds the invite spent, so it never writes the row. The marker lives in the team
+// database, so enabling and clearing it are one write, and any disable of the row clears it: a late
+// finish never re-enables a row someone disabled. A failure or crash in step 2 leaves the membership
+// reserved and the invite live (the same link runs again; an expired one is swept by SweepJoining,
+// a staged row stays disabled). A crash after step 2 leaves the marker on an active member's row:
+// their next platform sign-in to the team finishes it.
 // ErrTeamReadOnly for a suspended team, ErrWrongPassword, ErrHandleTaken, ErrTermsRequired,
-// ErrAlreadyMember, ErrInviteChanged, else ErrTokenInvalid; on the provider path (p.Provider) also
-// ErrInviteMismatch, ErrProviderOperator, ErrProviderDisabled.
+// ErrAlreadyMember, else ErrTokenInvalid; on the provider path (p.Provider) also ErrInviteMismatch,
+// ErrProviderOperator, ErrProviderDisabled.
 func (s *Store) AcceptInvite(ctx context.Context, p AcceptParams) (AcceptResult, error) {
 	if p.Provider != nil {
 		in := *p.Provider
@@ -155,29 +162,27 @@ func (s *Store) AcceptInvite(ctx context.Context, p AcceptParams) (AcceptResult,
 		}
 		p.Provider = &in
 	}
-	res, inv, claim, err := s.reserveInvite(ctx, p)
+	res, reserved, claim, err := s.reserveInvite(ctx, p)
 	if err != nil {
 		return AcceptResult{}, err
 	}
-	var sids []string
-	for round := 1; ; round++ {
-		if p.Stage != nil {
-			if err := p.Stage(ctx, inv, res.Handle); err != nil {
-				return AcceptResult{}, fmt.Errorf("platformstore: team admins row: %w", err)
+	if s.hooks.acceptReserved != nil {
+		s.hooks.acceptReserved(reserved.TeamID)
+	}
+	// Resolved before step 2's transaction: the staging inside it must not wait for a second
+	// control-plane connection (a small pool) while it holds one.
+	var team tenant.Team
+	if p.Stage != nil {
+		if team, err = s.dir.ByID(ctx, reserved.TeamID); err != nil {
+			if errors.Is(err, tenant.ErrNotFound) {
+				return AcceptResult{}, ErrTokenInvalid
 			}
+			return AcceptResult{}, fmt.Errorf("platformstore: invite team: %w", err)
 		}
-		var locked Invite
-		sids, locked, err = s.activateInvite(ctx, p, inv, res.UserID, claim)
-		if errors.Is(err, ErrInviteChanged) && round < inviteAccessRounds {
-			// The owner changed the invite's role or rights after step 2 (SetInviteAccess): the row
-			// is staged again with what the invite holds now, still disabled, and step 3 re-checked.
-			inv = locked
-			continue
-		}
-		if err != nil {
-			return AcceptResult{}, err
-		}
-		break
+	}
+	sids, inv, err := s.activateInvite(ctx, p, reserved, team, res, claim)
+	if err != nil {
+		return AcceptResult{}, err
 	}
 	res.TeamID, res.TeamSlug, res.SIDs = inv.TeamID, inv.TeamSlug, sids
 	if p.Enable != nil {
@@ -485,12 +490,23 @@ func claimInvitedProviderTx(ctx context.Context, tx *sqlx.Tx, p AcceptParams, u 
 	return sids, teams, nil
 }
 
-// activateInvite is step 3 of AcceptInvite: the team and the invite are re-checked under lock.
-// claim: the account was a pending sign-up at step 1; it is claimed here, in the commit that consumes
-// the invite, under the same locks as step 1 (its pending teams, the team, the invite, the account).
-// Returns the sessions a provider claim revoked; with ErrInviteChanged, the invite as locked (its
-// new access, for the next staging).
-func (s *Store) activateInvite(ctx context.Context, p AcceptParams, reserved Invite, userID int64, claim bool) ([]string, Invite, error) {
+// activateInvite is step 2 of AcceptInvite: the team and the invite are re-checked under lock, the
+// row staged with the invite as locked, the invite consumed. claim: the account was a pending sign-up
+// at step 1; it is claimed here, in the commit that consumes the invite, under the same locks as step
+// 1 (its pending teams, the team, the invite, the account). Returns the sessions a provider claim
+// revoked and the invite as locked (what was staged and consumed).
+func (s *Store) activateInvite(ctx context.Context, p AcceptParams, reserved Invite, team tenant.Team,
+	res AcceptResult, claim bool) ([]string, Invite, error) {
+	userID := res.UserID
+	stage := func(inv Invite) error {
+		if p.Stage == nil {
+			return nil
+		}
+		if err := p.Stage(ctx, team, inv, res.Handle); err != nil {
+			return fmt.Errorf("platformstore: team admins row: %w", err)
+		}
+		return nil
+	}
 	if claim {
 		var (
 			inv   Invite
@@ -507,8 +523,6 @@ func (s *Store) activateInvite(ctx context.Context, p AcceptParams, reserved Inv
 					return err
 				case inv.ID != reserved.ID:
 					return ErrTokenInvalid
-				case !sameAccess(inv, reserved):
-					return ErrInviteChanged
 				}
 				return nil
 			}, func(tx *sqlx.Tx, u User, userErr error) error {
@@ -546,7 +560,7 @@ func (s *Store) activateInvite(ctx context.Context, p AcceptParams, reserved Inv
 				default:
 					return ErrTokenInvalid
 				}
-				return finishInviteTx(ctx, tx, p, inv, userID)
+				return finishInviteTx(ctx, tx, p, inv, userID, stage)
 			})
 		for _, id := range swept {
 			s.dir.Invalidate(id)
@@ -566,9 +580,6 @@ func (s *Store) activateInvite(ctx context.Context, p AcceptParams, reserved Inv
 		if inv.ID != reserved.ID {
 			return ErrTokenInvalid
 		}
-		if !sameAccess(inv, reserved) {
-			return ErrInviteChanged
-		}
 		// The account again, FOR SHARE (after the invite: AcceptInvite's exception to the lock order):
 		// a delete that committed after step 1 left the reservation 'joining', and it must not turn
 		// active for a deleted account; a delete that comes later waits for this commit and freezes
@@ -586,7 +597,7 @@ func (s *Store) activateInvite(ctx context.Context, p AcceptParams, reserved Inv
 		if u.Status != UserActive {
 			return ErrTokenInvalid
 		}
-		return finishInviteTx(ctx, tx, p, inv, userID)
+		return finishInviteTx(ctx, tx, p, inv, userID, stage)
 	})
 	return nil, inv, err
 }
@@ -618,36 +629,45 @@ email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?`, p.NewPasswordH
 	return gone, nil
 }
 
-// finishInviteTx is the rest of step 3, once the invite and the account are checked under lock: the
-// membership turns active, the invite is consumed, the hand-off inserted.
-func finishInviteTx(ctx context.Context, tx *sqlx.Tx, p AcceptParams, inv Invite, userID int64) error {
-	// A membership coming back (joining → active) starts clean: every older session of the person
-	// in this team is revoked, so nothing from before a removal comes back to life with it.
+// finishInviteTx is the rest of step 2, once the invite and the account are checked under lock: the
+// reservation is locked, the row staged (stage), the membership turns active, the invite is consumed,
+// the hand-off inserted.
+func finishInviteTx(ctx context.Context, tx *sqlx.Tx, p AcceptParams, inv Invite, userID int64, stage func(Invite) error) error {
 	var prev string
 	if err := tx.GetContext(ctx, &prev, `SELECT status FROM team_member WHERE team_id = ? AND user_id = ? FOR UPDATE`,
-		inv.TeamID, userID); err != nil && !isNoRows(err) {
+		inv.TeamID, userID); err != nil {
+		if isNoRows(err) {
+			return ErrTokenInvalid // swept between the steps
+		}
 		return fmt.Errorf("platformstore: lock membership: %w", err)
 	}
-	if prev == "joining" {
-		if _, err := revokeTeamSessionsTx(ctx, tx, userID, inv.TeamID, p.Now); err != nil {
-			return err
-		}
+	switch prev {
+	case "joining":
+	case "active":
+		// Joined meanwhile another way (a request, another link): this accept changes nothing about
+		// the person's access, neither the row nor the role.
+		return ErrAlreadyMember
+	default:
+		return ErrTokenInvalid // removed (or frozen) between the steps: stays out
 	}
-	// Only the reservation (or a membership that was already active) turns active: a member removed
-	// between the steps stays removed. A reservation turning active is a membership that starts, so
-	// it owes the first entry (P0 §4); an active one keeps its flag. entry_pending is assigned before
-	// status, so it reads the old status.
-	r, err := tx.ExecContext(ctx, `UPDATE team_member SET role = ?, entry_pending = IF(status = 'joining', 1, entry_pending),
-status = 'active'
-WHERE team_id = ? AND user_id = ? AND status IN ('joining', 'active')`, inv.Role, inv.TeamID, userID)
+	// Under the invite's lock and the reservation's: no other accept, change of the invite's access,
+	// removal or second staging can come between this write and the commit that consumes the invite.
+	if err := stage(inv); err != nil {
+		return err
+	}
+	// A membership coming back (joining → active) starts clean: every older session of the person
+	// in this team is revoked, so nothing from before a removal comes back to life with it. A
+	// membership that starts owes the first entry (P0 §4).
+	if _, err := revokeTeamSessionsTx(ctx, tx, userID, inv.TeamID, p.Now); err != nil {
+		return err
+	}
+	r, err := tx.ExecContext(ctx, `UPDATE team_member SET role = ?, entry_pending = 1, status = 'active'
+WHERE team_id = ? AND user_id = ? AND status = 'joining'`, inv.Role, inv.TeamID, userID)
 	if err != nil {
 		return fmt.Errorf("platformstore: activate membership: %w", err)
 	}
-	if n, _ := r.RowsAffected(); n == 0 {
-		var st string
-		if err := tx.GetContext(ctx, &st, `SELECT status FROM team_member WHERE team_id = ? AND user_id = ?`, inv.TeamID, userID); err != nil || st != "active" {
-			return ErrTokenInvalid
-		}
+	if n, _ := r.RowsAffected(); n != 1 {
+		return ErrTokenInvalid
 	}
 	r, err = tx.ExecContext(ctx, `UPDATE team_invite SET accepted_at = ? WHERE id = ? AND accepted_at IS NULL`, p.Now, inv.ID)
 	if err != nil {

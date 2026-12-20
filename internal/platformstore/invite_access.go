@@ -1,7 +1,6 @@
 package platformstore
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,19 +9,9 @@ import (
 	"github.com/jmoiron/sqlx"
 )
 
-var (
-	// ErrInviteExpired: the invite's link has expired; its access is changed after a resend (key
-	// invite_expired).
-	ErrInviteExpired = errors.New("platformstore: invite expired")
-	// ErrInviteChanged: the invite's role or rights kept changing while it was being accepted, more
-	// rounds than the accept re-stages (key invite_changed). Nothing was consumed: the same link
-	// runs again.
-	ErrInviteChanged = errors.New("platformstore: invite changed during accept")
-)
-
-// inviteAccessRounds is how many times one accept stages the member's row: the first, plus a
-// re-stage for each change of the invite's access found at the accept commit.
-const inviteAccessRounds = 3
+// ErrInviteExpired: the invite's link has expired; its access is changed after a resend (key
+// invite_expired).
+var ErrInviteExpired = errors.New("platformstore: invite expired")
 
 // InviteAccessParams is one change of a pending invite's role and rights.
 type InviteAccessParams struct {
@@ -39,9 +28,10 @@ type InviteAccessParams struct {
 // not expired (ErrInviteExpired); ErrNotOwner, ErrTeamNotFound, ErrWrongTeamStatus.
 //
 // Against an accept of the same invite: the team row then the invite row, the accept's lock order.
-// An accept that commits first consumed the invite (ErrInviteNotFound here). One that reserved and
-// staged the old access before this commit finds the change at its accept commit and stages again
-// with what is saved here (AcceptInvite): the member never joins with access the owner replaced.
+// The accept stages the member's row inside the commit that consumes the invite, under that invite
+// lock: an accept that locks first consumed the invite (ErrInviteNotFound here, after it); one that
+// locks after this commit stages what is saved here (AcceptInvite). The member never joins with
+// access the owner replaced.
 func (s *Store) SetInviteAccess(ctx context.Context, p InviteAccessParams) (TeamInvite, error) {
 	var out TeamInvite
 	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
@@ -72,9 +62,4 @@ WHERE id = ? AND team_id = ? AND accepted_at IS NULL AND revoked_at IS NULL FOR 
 		return nil
 	})
 	return out, err
-}
-
-// sameAccess: the invite locked at the accept commit carries the role and rights step 2 staged.
-func sameAccess(locked, staged Invite) bool {
-	return locked.Role == staged.Role && bytes.Equal(locked.Permissions, staged.Permissions)
 }

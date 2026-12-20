@@ -330,6 +330,8 @@ type testHooks struct {
 	sweepLocked      func(teamID int64) // sweepPendingTeam, right after the team row is locked
 	verifyTeamLocked func(teamID int64) // a confirm, right after it locks its token's team
 	verifyCodePinned func(teamID int64) // VerifyByCode, after the unlocked team plan, before the tx
+	acceptReserved   func(teamID int64) // AcceptInvite, after step 1 commits, before step 2
+	joinReserved     func(teamID int64) // a join (link, code, request), after its reservation, before activation
 }
 
 // ErrUserNotFound: no platform user with that handle.

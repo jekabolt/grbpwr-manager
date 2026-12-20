@@ -289,7 +289,13 @@ func (s *Server) UpdateAccountPermissions(ctx context.Context, req *pb_admin.Upd
 			return nil, err
 		}
 	}
-	if err := s.repo.Admin().SetAccountPermissions(ctx, username, req.IsSuper, perms); err != nil {
+	refusal, err := s.guardAccount(ctx, tp, username, true, func() error {
+		return s.repo.Admin().SetAccountPermissions(ctx, username, req.IsSuper, perms)
+	})
+	if refusal != nil {
+		return nil, refusal
+	}
+	if err != nil {
 		slog.Default().ErrorContext(ctx, "failed to update admin permissions",
 			slog.String("username", username), slog.String("err", err.Error()))
 		return nil, status.Error(codes.Internal, "failed to update permissions")
@@ -307,10 +313,13 @@ func (s *Server) SetAccountDisabled(ctx context.Context, req *pb_admin.SetAccoun
 	if username == "" {
 		return nil, status.Error(codes.InvalidArgument, "username is required")
 	}
-	// Teams mode: the team screen's rules before the write (accounts_team.go). A disabled row is
-	// refused at the edge on every call, so its sessions are dead without a revoke.
+	// Teams mode: the team screen's rules before the write and again under its lock (accounts_team.go);
+	// enabling a person whose membership is no longer active is refused. A disabled row is refused at
+	// the edge on every call, so its sessions are dead without a revoke.
+	var tp peopleCtx
 	if s.teamsOn() {
-		if _, _, err := s.teamAccount(ctx, username); err != nil {
+		var err error
+		if tp, _, err = s.teamAccount(ctx, username); err != nil {
 			return nil, err
 		}
 	}
@@ -327,7 +336,13 @@ func (s *Server) SetAccountDisabled(ctx context.Context, req *pb_admin.SetAccoun
 			return nil, err
 		}
 	}
-	if err := s.repo.Admin().SetAccountDisabled(ctx, username, req.Disabled); err != nil {
+	refusal, err := s.guardAccount(ctx, tp, username, !req.Disabled, func() error {
+		return s.repo.Admin().SetAccountDisabled(ctx, username, req.Disabled)
+	})
+	if refusal != nil {
+		return nil, refusal
+	}
+	if err != nil {
 		slog.Default().ErrorContext(ctx, "failed to set account disabled",
 			slog.String("username", username), slog.String("err", err.Error()))
 		return nil, status.Error(codes.Internal, "failed to update account")
@@ -345,6 +360,18 @@ func (s *Server) ResetAccountPassword(ctx context.Context, req *pb_admin.ResetAc
 	if len(req.NewPassword) < minAdminPasswordLen {
 		return nil, status.Errorf(codes.InvalidArgument, "password must be at least %d characters", minAdminPasswordLen)
 	}
+	// Teams mode: the team screen's rules, as for every other write of this screen (accounts_team.go):
+	// an owner's or an entered operator's; the team's creator — and every owner while the team has no
+	// live creator — only by themself or an operator; a person whose membership is no longer active
+	// is not reset (their password is theirs, in every other team). Re-checked under the team lock in
+	// the write's transaction.
+	var tp peopleCtx
+	if s.teamsOn() {
+		var err error
+		if tp, _, err = s.teamAccount(ctx, username); err != nil {
+			return nil, err
+		}
+	}
 	current, err := s.repo.Admin().GetAccountWithPermissions(ctx, username)
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "account %q not found", username)
@@ -358,17 +385,27 @@ func (s *Server) ResetAccountPassword(ctx context.Context, req *pb_admin.ResetAc
 		slog.Default().ErrorContext(ctx, "failed to hash password", slog.String("err", err.Error()))
 		return nil, status.Error(codes.Internal, "failed to reset password")
 	}
-	// Teams mode, team #1: the control plane's transaction (hash, credential generation, session
-	// revoke), then the mirror — the same write as a password change, so old sessions, the platform
-	// password and old legacy tokens all die.
+	// Teams mode, team #1: the control plane's transaction (the guard, hash, credential generation,
+	// session revoke), then the mirror — the same write as a password change, so old sessions, the
+	// platform password and old legacy tokens all die.
 	if creds := s.teamOneCredentials(ctx); creds != nil {
-		if err := creds.ResetTeamOnePassword(ctx, username, pwHash); err != nil {
-			return nil, err
+		g := platformstore.AccountGuard{TeamID: tp.w.Team.ID, Handle: username, Actor: tp.actor()}
+		if err := creds.ResetTeamOnePassword(ctx, g, pwHash); err != nil {
+			if _, ok := status.FromError(err); ok {
+				return nil, err
+			}
+			return nil, peopleErr(ctx, "reset password", err)
 		}
 		s.invalidateAccountAuth(username)
 		return &pb_admin.ResetAccountPasswordResponse{}, nil
 	}
-	if err := s.repo.Admin().ChangePassword(ctx, username, pwHash); err != nil {
+	refusal, err := s.guardAccount(ctx, tp, username, true, func() error {
+		return s.repo.Admin().ChangePassword(ctx, username, pwHash)
+	})
+	if refusal != nil {
+		return nil, refusal
+	}
+	if err != nil {
 		slog.Default().ErrorContext(ctx, "failed to reset password",
 			slog.String("username", username), slog.String("err", err.Error()))
 		return nil, status.Errorf(codes.NotFound, "account %q not found", username)
@@ -415,7 +452,13 @@ func (s *Server) DeleteAccount(ctx context.Context, req *pb_admin.DeleteAccountR
 			return nil, err
 		}
 	}
-	if err := s.repo.Admin().DeleteAdmin(ctx, username); err != nil {
+	refusal, err := s.guardAccount(ctx, tp, username, false, func() error {
+		return s.repo.Admin().DeleteAdmin(ctx, username)
+	})
+	if refusal != nil {
+		return nil, refusal
+	}
+	if err != nil {
 		slog.Default().ErrorContext(ctx, "failed to delete account",
 			slog.String("username", username), slog.String("err", err.Error()))
 		return nil, status.Error(codes.Internal, "failed to delete account")

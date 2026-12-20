@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 )
 
 // accounts-flow S1: invite and reset branches found by the lane walk.
@@ -244,7 +245,7 @@ func TestInviteAcceptFailureAfterReserveKeepsSignUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	inv := s1Invite(t, st, 2, "half@x.io", 'i', now)
-	accept := func(h byte, at time.Time, stage func(context.Context, platformstore.Invite, string) error) (platformstore.AcceptResult, error) {
+	accept := func(h byte, at time.Time, stage func(context.Context, tenant.Team, platformstore.Invite, string) error) (platformstore.AcceptResult, error) {
 		return st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: hex64(h), Now: at,
 			PasswordMatches: func(hash string) bool { return hash == "typed-at-accept" },
 			NewPasswordHash: "typed-at-accept",
@@ -253,7 +254,7 @@ func TestInviteAcceptFailureAfterReserveKeepsSignUp(t *testing.T) {
 	}
 
 	// The team admins row cannot be written.
-	if _, err := accept('i', now.Add(time.Minute), func(context.Context, platformstore.Invite, string) error {
+	if _, err := accept('i', now.Add(time.Minute), func(context.Context, tenant.Team, platformstore.Invite, string) error {
 		return errors.New("team database down")
 	}); err == nil {
 		t.Fatal("accept with a failing team admins row succeeded")
@@ -264,11 +265,11 @@ func TestInviteAcceptFailureAfterReserveKeepsSignUp(t *testing.T) {
 	}
 
 	// The invite is resent between the steps: the old link stops, the sign-up stays.
-	if _, err := accept('i', now.Add(2*time.Minute), func(context.Context, platformstore.Invite, string) error {
-		return s1Resend(st, 2, inv.ID, 'k', now.Add(2*time.Minute))
-	}); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	undo := s1Between(t, st, func() error { return s1Resend(st, 2, inv.ID, 'k', now.Add(2*time.Minute)) })
+	if _, err := accept('i', now.Add(2*time.Minute), s1NoStage); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("accept of a link resent between the steps = %v, want ErrTokenInvalid", err)
 	}
+	undo()
 	s1SignUpIntact(t, st, su)
 
 	// The resent invite is accepted: now the sign-up is claimed.
@@ -303,22 +304,37 @@ func TestInviteAcceptRevokedAfterReserveKeepsSignUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	inv := s1Invite(t, st, 2, "half@x.io", 'i', now)
+	defer s1Between(t, st, func() error {
+		return st.RevokeInvite(ctx, 2, inv.ID, platformstore.Actor{UserID: 101}, now.Add(time.Minute))
+	})()
 	_, err := st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: hex64('i'), Now: now.Add(time.Minute),
 		PasswordMatches: func(string) bool { return false }, NewPasswordHash: "typed-at-accept",
 		Handoff: platformstore.NewToken{TokenHash: hex64('j'), ExpiresAt: now.Add(time.Hour)},
-		Stage: func(context.Context, platformstore.Invite, string) error {
-			return st.RevokeInvite(ctx, 2, inv.ID, platformstore.Actor{UserID: 101}, now.Add(time.Minute))
-		}})
+		Stage:   s1NoStage})
 	if !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("accept of an invite revoked between the steps = %v, want ErrTokenInvalid", err)
 	}
 	s1SignUpIntact(t, st, su)
 }
 
+// s1Between runs f between an accept's reservation and its accept commit (the store's test seam) and
+// returns the undo; an error from f fails the test.
+func s1Between(t *testing.T, st *platformstore.Store, f func() error) (undo func()) {
+	t.Helper()
+	return st.SetAcceptReservedHook(func(int64) {
+		if err := f(); err != nil {
+			t.Errorf("between the steps: %v", err)
+		}
+	})
+}
+
+// s1NoStage stages nothing (the team admins row is not part of the test).
+func s1NoStage(context.Context, tenant.Team, platformstore.Invite, string) error { return nil }
+
 // s1ProviderAccept accepts the invite of link h with a verified Google sign-in for half@x.io (subject
-// half-sub), with stage between the reservation and the accept commit.
+// half-sub), with stage as the accept commit's staging.
 func s1ProviderAccept(st *platformstore.Store, h byte, at time.Time,
-	stage func(context.Context, platformstore.Invite, string) error) (platformstore.AcceptResult, error) {
+	stage func(context.Context, tenant.Team, platformstore.Invite, string) error) (platformstore.AcceptResult, error) {
 	return st.AcceptInvite(context.Background(), platformstore.AcceptParams{TokenHash: hex64(h), Now: at,
 		HandleBase:    "half",
 		Provider:      ptrProvider(google("half-sub", "half@x.io", true, true)),
@@ -357,7 +373,7 @@ func TestProviderInviteFailureAfterReserveKeepsSignUp(t *testing.T) {
 	su := s1PendingWithIntent(t, st, now)
 	inv := s1Invite(t, st, 2, "half@x.io", 'i', now)
 
-	if _, err := s1ProviderAccept(st, 'i', now.Add(time.Minute), func(context.Context, platformstore.Invite, string) error {
+	if _, err := s1ProviderAccept(st, 'i', now.Add(time.Minute), func(context.Context, tenant.Team, platformstore.Invite, string) error {
 		return errors.New("team database down")
 	}); err == nil {
 		t.Fatal("provider accept with a failing team admins row succeeded")
@@ -368,11 +384,11 @@ func TestProviderInviteFailureAfterReserveKeepsSignUp(t *testing.T) {
 		t.Fatal("the failed provider accept consumed the invite")
 	}
 
-	if _, err := s1ProviderAccept(st, 'i', now.Add(2*time.Minute), func(context.Context, platformstore.Invite, string) error {
-		return s1Resend(st, 2, inv.ID, 'k', now.Add(2*time.Minute))
-	}); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	undo := s1Between(t, st, func() error { return s1Resend(st, 2, inv.ID, 'k', now.Add(2*time.Minute)) })
+	if _, err := s1ProviderAccept(st, 'i', now.Add(2*time.Minute), s1NoStage); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("provider accept of a link resent between the steps = %v, want ErrTokenInvalid", err)
 	}
+	undo()
 	s1SignUpIntact(t, st, su)
 	s1NoIdentity(t, st)
 
@@ -418,9 +434,10 @@ func TestProviderInviteRevokedAfterReserveKeepsSignUp(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	su := s1PendingWithIntent(t, st, now)
 	inv := s1Invite(t, st, 2, "half@x.io", 'i', now)
-	if _, err := s1ProviderAccept(st, 'i', now.Add(time.Minute), func(context.Context, platformstore.Invite, string) error {
+	defer s1Between(t, st, func() error {
 		return st.RevokeInvite(ctx, 2, inv.ID, platformstore.Actor{UserID: 101}, now.Add(time.Minute))
-	}); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	})()
+	if _, err := s1ProviderAccept(st, 'i', now.Add(time.Minute), s1NoStage); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("provider accept of an invite revoked between the steps = %v, want ErrTokenInvalid", err)
 	}
 	s1SignUpIntact(t, st, su)
@@ -436,11 +453,12 @@ func TestProviderInviteIdentityTakenBetweenStepsKeepsSignUp(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	su := s1PendingWithIntent(t, st, now)
 	s1Invite(t, st, 2, "half@x.io", 'i', now)
-	if _, err := s1ProviderAccept(st, 'i', now.Add(time.Minute), func(context.Context, platformstore.Invite, string) error {
+	defer s1Between(t, st, func() error {
 		_, err := st.DB().Exec(`INSERT INTO platform_identity (user_id, provider, subject, created_at, last_login_at)
 VALUES (102, 'google', 'half-sub', ?, ?)`, now, now)
 		return err
-	}); !errors.Is(err, platformstore.ErrInviteMismatch) {
+	})()
+	if _, err := s1ProviderAccept(st, 'i', now.Add(time.Minute), s1NoStage); !errors.Is(err, platformstore.ErrInviteMismatch) {
 		t.Fatalf("provider accept with the identity taken between the steps = %v, want ErrInviteMismatch", err)
 	}
 	s1SignUpIntact(t, st, su)
@@ -458,11 +476,12 @@ func TestProviderInviteConfirmedBetweenStepsJoins(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	su := s1PendingWithIntent(t, st, now)
 	s1Invite(t, st, 2, "half@x.io", 'i', now)
-	res, err := s1ProviderAccept(st, 'i', now.Add(time.Minute), func(context.Context, platformstore.Invite, string) error {
+	defer s1Between(t, st, func() error {
 		_, err := st.VerifyByLink(ctx, "t-half", now.Add(time.Minute),
 			platformstore.NewToken{Purpose: "handoff", TokenHash: hex64('h'), ExpiresAt: now.Add(time.Hour)}, "", platformstore.Review{})
 		return err
-	})
+	})()
+	res, err := s1ProviderAccept(st, 'i', now.Add(time.Minute), s1NoStage)
 	if err != nil || res.UserID != su.UserID || len(res.SIDs) != 0 {
 		t.Fatalf("provider accept after a confirm between the steps = %+v, %v", res, err)
 	}

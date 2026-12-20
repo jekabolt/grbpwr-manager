@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	authsrv "github.com/jekabolt/grbpwr-manager/internal/apisrv/auth"
+	"github.com/jekabolt/grbpwr-manager/internal/auth/pwhash"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/feature"
 	"github.com/jekabolt/grbpwr-manager/internal/rbac"
@@ -15,12 +16,18 @@ import (
 )
 
 // TestLegacyAccountsTeamsMode: the legacy accounts screen's writes (UpdateAccountPermissions,
-// SetAccountDisabled, DeleteAccount, CreateAccount) in teams mode pass the team screen's rules
-// before any write — local accounts on, an owner caller, the creator guard (every owner while the
-// team has no recorded creator) — and a rights cut through the old request kills the member's live
-// token, as SetTeamMemberAccess does. Strict mocks: a refusal touches no admins row.
+// SetAccountDisabled, ResetAccountPassword, DeleteAccount, CreateAccount) in teams mode pass the team
+// screen's rules before any write — local accounts on, an owner caller, the creator guard (every
+// owner while the team has no live creator) — and a rights cut through the old request kills the
+// member's live token, as SetTeamMemberAccess does. A removed person is not let back in through it.
+// Strict mocks: a refusal touches no admins row.
 func TestLegacyAccountsTeamsMode(t *testing.T) {
 	w := newWorkspaceWorld(t)
+	ph, err := pwhash.New(16, 1000)
+	require.NoError(t, err)
+	w.s.pwhash = ph
+	var credDrops []string
+	w.s.SetCredentialsInvalidator(func(h string) { credDrops = append(credDrops, h) })
 	for _, q := range []string{
 		`INSERT INTO platform_user (id, email, handle, password_hash, status) VALUES (104, 'dave@x.io', 'dave', 'h', 'active')`,
 		`INSERT INTO team_member (team_id, user_id, role, status) VALUES (2, 104, 'owner', 'active')`,
@@ -44,7 +51,8 @@ func TestLegacyAccountsTeamsMode(t *testing.T) {
 		_, upd := w.s.UpdateAccountPermissions(ctx, &pb_admin.UpdateAccountPermissionsRequest{Username: target, Permissions: tasksRead})
 		_, dis := w.s.SetAccountDisabled(ctx, &pb_admin.SetAccountDisabledRequest{Username: target, Disabled: true})
 		_, del := w.s.DeleteAccount(ctx, &pb_admin.DeleteAccountRequest{Username: target})
-		return map[string]error{"update": upd, "disable": dis, "delete": del}
+		_, rst := w.s.ResetAccountPassword(ctx, resetReq(target))
+		return map[string]error{"update": upd, "disable": dis, "delete": del, "reset": rst}
 	}
 	refusedAll := func(want string, errs map[string]error) {
 		t.Helper()
@@ -61,7 +69,7 @@ func TestLegacyAccountsTeamsMode(t *testing.T) {
 
 	// local_accounts off: refused (the edge refuses first; the handler holds without it).
 	refusedAll("PermissionDenied feature_off", writes(as("ann", 101, roleOwner, feature.DefaultOn()), "carl"))
-	_, err := w.s.CreateAccount(as("ann", 101, roleOwner, feature.DefaultOn()), createReq("eve"))
+	_, err = w.s.CreateAccount(as("ann", 101, roleOwner, feature.DefaultOn()), createReq("eve"))
 	require.Equal(t, "PermissionDenied feature_off", refusal(err))
 	// A member holding accounts write is no owner: people changes are an owner's.
 	refusedAll("PermissionDenied owner_only", writes(bob, "carl"))
@@ -96,6 +104,7 @@ func TestLegacyAccountsTeamsMode(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "carl", res.Account.Username)
 	require.False(t, live("scarl000000000000000000000000000", 103), "the old token must die with the rights cut")
+	require.Contains(t, credDrops, "carl", "a legacy token of the old rights is refused at once")
 	require.Equal(t, 1, w.count(t, `SELECT COUNT(*) FROM platform_audit WHERE team_id = 2 AND action = 'member_access'`))
 
 	// The creator demotes another owner through the old request: the role change (sessions
@@ -112,6 +121,7 @@ func TestLegacyAccountsTeamsMode(t *testing.T) {
 	_, err = w.s.UpdateAccountPermissions(ann, &pb_admin.UpdateAccountPermissionsRequest{Username: "dave", Permissions: tasksRead})
 	require.NoError(t, err)
 	require.False(t, live("sdav0000000000000000000000000000", 104))
+	require.Contains(t, credDrops, "dave", "a legacy token of the old role is refused at once")
 	var role string
 	require.NoError(t, w.st.DB().Get(&role, `SELECT role FROM team_member WHERE team_id = 2 AND user_id = 104`))
 	require.Equal(t, roleMember, role)
@@ -131,4 +141,18 @@ func TestLegacyAccountsTeamsMode(t *testing.T) {
 	require.False(t, live("sbob0000000000000000000000000000", 102))
 	require.Equal(t, 0, w.count(t, `SELECT COUNT(*) FROM team_member WHERE team_id = 2 AND user_id = 102 AND status = 'active'`))
 	require.Equal(t, 1, w.count(t, `SELECT COUNT(*) FROM platform_audit WHERE team_id = 2 AND action = 'member_remove'`))
+
+	// bob is removed: the old screen does not let him back in — no enable, no rights, no password
+	// (only a new invite brings him back). A disable is still written.
+	bobRow := &entity.AdminAccount{Admin: entity.Admin{Username: "bob", Disabled: true}}
+	w.adm.EXPECT().GetAccountWithPermissions(mock.Anything, "bob").Return(bobRow, nil).Times(4)
+	_, err = w.s.SetAccountDisabled(ann, &pb_admin.SetAccountDisabledRequest{Username: "bob", Disabled: false})
+	require.Equal(t, "NotFound not_member", refusal(err))
+	_, err = w.s.UpdateAccountPermissions(ann, &pb_admin.UpdateAccountPermissionsRequest{Username: "bob", Permissions: tasksRead})
+	require.Equal(t, "NotFound not_member", refusal(err))
+	_, err = w.s.ResetAccountPassword(ann, resetReq("bob"))
+	require.Equal(t, "NotFound not_member", refusal(err))
+	w.adm.EXPECT().SetAccountDisabled(mock.Anything, "bob", true).Return(nil).Once()
+	_, err = w.s.SetAccountDisabled(ann, &pb_admin.SetAccountDisabledRequest{Username: "bob", Disabled: true})
+	require.NoError(t, err)
 }

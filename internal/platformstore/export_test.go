@@ -23,3 +23,19 @@ func (s *Store) SetVerifyCodePinnedHook(f func(teamID int64)) (undo func()) {
 	s.hooks.verifyCodePinned = f
 	return func() { s.hooks.verifyCodePinned = old }
 }
+
+// SetAcceptReservedHook installs f between AcceptInvite's reservation and its accept commit, and
+// returns the undo. Tests only: it holds one accept there while another runs, or changes the invite.
+func (s *Store) SetAcceptReservedHook(f func(teamID int64)) (undo func()) {
+	old := s.hooks.acceptReserved
+	s.hooks.acceptReserved = f
+	return func() { s.hooks.acceptReserved = old }
+}
+
+// SetJoinReservedHook installs f between a join's reservation (link, code or approved request) and
+// its activation commit, and returns the undo. Tests only.
+func (s *Store) SetJoinReservedHook(f func(teamID int64)) (undo func()) {
+	old := s.hooks.joinReserved
+	s.hooks.joinReserved = f
+	return func() { s.hooks.joinReserved = old }
+}

@@ -217,28 +217,27 @@ func TestTeamMemberAccessFlow(t *testing.T) {
 	_, err = w.s.SetTeamMemberAccess(paused, &pb_admin.SetTeamMemberAccessRequest{Username: "carl"})
 	require.Equal(t, "FailedPrecondition team_read_only", refusal(err))
 
-	// Paused between the edge and the store: step (2) refuses, the row stays disabled with the new
-	// rights (nothing put back), carl's session lives on but his token is refused by the disabled row.
+	// Paused between the edge and the store: the store refuses under the team lock before the row is
+	// staged — nothing is written (strict mocks: only the grants read), carl keeps his old rights and
+	// his session.
 	_, err = w.st.DB().Exec(`UPDATE team SET status = 'suspended' WHERE id = 2`)
 	require.NoError(t, err)
 	newRights := []entity.AdminPermission{{Section: rbac.SectionTasks, Access: entity.AccessRead}}
 	w.adm.EXPECT().GetAccountWithPermissions(mock.Anything, "carl").Return(&entity.AdminAccount{Admin: entity.Admin{Username: "carl"},
 		Permissions: []entity.AdminPermission{{Section: rbac.SectionFiles, Access: entity.AccessWrite}}}, nil).Once()
-	w.adm.EXPECT().GetAdminByUsername(mock.Anything, "carl").Return(&entity.Admin{Username: "carl"}, nil).Once()
-	w.adm.EXPECT().SetAccountDisabled(mock.Anything, "carl", true).Return(nil).Once()
-	w.adm.EXPECT().SetAccountPermissions(mock.Anything, "carl", false, newRights).Return(nil).Once()
 	_, err = w.s.SetTeamMemberAccess(ann, &pb_admin.SetTeamMemberAccessRequest{Username: "carl",
 		Permissions: []*pb_admin.AdminPermission{grant(rbac.SectionTasks, read)}})
 	require.Equal(t, "FailedPrecondition team_read_only", refusal(err))
 	require.Equal(t, 1, w.count(t, `SELECT COUNT(*) FROM user_session WHERE sid = 'scarl000000000000000000000000000' AND revoked_at IS NULL`))
 	require.Equal(t, 2, w.count(t, `SELECT COUNT(*) FROM platform_audit WHERE team_id = 2 AND action = 'member_access'`))
 
-	// The retry once the team is active again: same rights, the session revoked, the row enabled.
+	// The retry once the team is active again: staged, the session revoked, the row enabled.
 	_, err = w.st.DB().Exec(`UPDATE team SET status = 'active' WHERE id = 2`)
 	require.NoError(t, err)
-	w.adm.EXPECT().GetAccountWithPermissions(mock.Anything, "carl").Return(&entity.AdminAccount{Admin: entity.Admin{Username: "carl", Disabled: true},
-		Permissions: newRights}, nil).Once()
-	w.adm.EXPECT().GetAdminByUsername(mock.Anything, "carl").Return(&entity.Admin{Username: "carl", Disabled: true}, nil).Once()
+	w.adm.EXPECT().GetAccountWithPermissions(mock.Anything, "carl").Return(&entity.AdminAccount{Admin: entity.Admin{Username: "carl"},
+		Permissions: []entity.AdminPermission{{Section: rbac.SectionFiles, Access: entity.AccessWrite}}}, nil).Once()
+	w.adm.EXPECT().GetAdminByUsername(mock.Anything, "carl").Return(&entity.Admin{Username: "carl"}, nil).Once()
+	w.adm.EXPECT().SetAccountDisabled(mock.Anything, "carl", true).Return(nil).Once()
 	w.adm.EXPECT().SetAccountPermissions(mock.Anything, "carl", false, newRights).Return(nil).Once()
 	w.adm.EXPECT().GetAdminByUsername(mock.Anything, "carl").Return(&entity.Admin{Username: "carl", Disabled: true}, nil).Once()
 	w.adm.EXPECT().SetAccountDisabled(mock.Anything, "carl", false).Return(nil).Once()

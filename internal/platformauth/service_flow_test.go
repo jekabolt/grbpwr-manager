@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -656,20 +657,39 @@ WHERE u.email = ? AND e.purpose = 'handoff'`, dan); err != nil {
 	if st := memberStatus(dan); st != "active" {
 		t.Fatalf("membership after the retry = %s", st)
 	}
-	// A member removed while the team write runs stays removed; the invite is not consumed.
+	// A removal that arrives while the team write runs waits for the join (the accept holds the
+	// membership under lock) and lands after it: the member ends removed, never half-joined.
 	etok := invite(dan)
 	if _, err := f.st.DB().Exec(`UPDATE team_member m JOIN platform_user u ON u.id = m.user_id SET m.status = 'removed'
 WHERE m.team_id = ? AND u.email = ?`, teamID, dan); err != nil {
 		t.Fatal(err)
 	}
+	removal := make(chan error, 1)
+	var landedEarly atomic.Bool
 	f.teams.onEnsure = func(string) error {
-		_, err := f.st.DB().Exec(`UPDATE team_member m JOIN platform_user u ON u.id = m.user_id SET m.status = 'removed'
-WHERE m.team_id = ? AND u.email = ?`, teamID, dan)
-		return err
+		go func() {
+			_, err := f.st.DB().Exec(`UPDATE team_member SET status = 'removed' WHERE team_id = ? AND user_id = ?`, teamID, danID)
+			removal <- err
+		}()
+		time.Sleep(300 * time.Millisecond)
+		select {
+		case err := <-removal:
+			landedEarly.Store(true)
+			removal <- err
+		default:
+		}
+		return nil
 	}
-	_, err = f.svc.AcceptInvite(ctxFrom("10.4.0.5", ""), &auth.AcceptInviteRequest{Token: etok, Password: "dan-password-1"})
-	wantCode(t, err, codes.InvalidArgument, "member removed during the join")
+	if _, err := f.svc.AcceptInvite(ctxFrom("10.4.0.5", ""), &auth.AcceptInviteRequest{Token: etok, Password: "dan-password-1"}); err != nil {
+		t.Fatalf("join with a removal waiting: %v", err)
+	}
 	f.teams.onEnsure = nil
+	if err := <-removal; err != nil {
+		t.Fatal(err)
+	}
+	if landedEarly.Load() {
+		t.Fatal("a removal landed inside the join's commit")
+	}
 	if st := memberStatus(dan); st != "removed" {
 		t.Fatalf("membership of a member removed during the join = %s", st)
 	}

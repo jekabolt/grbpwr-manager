@@ -92,7 +92,8 @@ const writeProducts = `[{"section":"products","access":"write"}]`
 // TestInviteCrashAfterActivationHealsOnSignIn: the join stops after the control plane made the
 // member active but before the team row was enabled. The row is still disabled and staged, and the
 // next platform sign-in to the team finishes it and lets the person in. A join that stops before
-// activation, with an invite that then dies, is swept back and its row stays disabled.
+// activation (the staging in the accept's commit fails, so nothing is consumed), with an invite that
+// then dies, is swept back and no row of it is enabled.
 func TestInviteCrashAfterActivationHealsOnSignIn(t *testing.T) {
 	j := newJoinTeam(t, "heal-team")
 	const eve = "delivered+b3heal-eve@resend.dev"
@@ -114,19 +115,22 @@ func TestInviteCrashAfterActivationHealsOnSignIn(t *testing.T) {
 		t.Fatalf("after the heal: row disabled %v staged %v", j.teams.disabled["eve"], j.teams.pending["eve"])
 	}
 
-	// Stop after step 2 (the invite is revoked at that point), the invite dies, the sweep removes
-	// the reservation; the row stays disabled and nothing signs in.
+	// Stop before activation: the staging inside the accept's commit fails, nothing is consumed and
+	// the reservation stays; the invite then dies, the sweep removes the reservation, no row of it is
+	// enabled and nothing signs in. (A revoke cannot land during the staging: the accept holds the
+	// invite and the membership under lock, the revoke waits for it.)
 	const fay = "delivered+b3heal-fay@resend.dev"
 	ftok, fid := j.invite(fay, writeProducts)
-	j.teams.onEnsure = func(string) error {
-		_, err := j.st.DB().Exec(`UPDATE team_invite SET revoked_at = ? WHERE id = ?`, j.clock, fid)
-		return err
-	}
+	j.teams.onEnsure = func(string) error { return errors.New("team database down") }
 	_, err = j.svc.AcceptInvite(ctxFrom("10.6.0.5", ""), &auth.AcceptInviteRequest{Token: ftok, Password: "fay-password-1", Handle: "fay", TermsAccepted: true})
-	wantCode(t, err, codes.InvalidArgument, "join stopped before activation")
+	wantCode(t, err, codes.Internal, "join stopped before activation")
 	j.teams.onEnsure = nil
-	if st := j.membership(fay); st != "joining" || !j.teams.disabled["fay"] {
-		t.Fatalf("after a stop before activation: membership %s, row disabled %v", st, j.teams.disabled["fay"])
+	rowOn := func() bool { _, staged := j.teams.ensured["fay"]; return staged && !j.teams.disabled["fay"] }
+	if st := j.membership(fay); st != "joining" || rowOn() {
+		t.Fatalf("after a stop before activation: membership %s, row enabled %v", st, rowOn())
+	}
+	if _, err := j.st.DB().Exec(`UPDATE team_invite SET revoked_at = ? WHERE id = ?`, j.clock, fid); err != nil {
+		t.Fatal(err)
 	}
 	n, err := j.st.SweepJoining(ctxFrom("10.6.0.1", ""), j.clock)
 	if err != nil || n != 1 {
@@ -138,7 +142,7 @@ func TestInviteCrashAfterActivationHealsOnSignIn(t *testing.T) {
 	}
 	_, err = j.teamSignIn("10.6.0.6", fay, "fay-password-1")
 	wantCode(t, err, codes.Unauthenticated, "team sign-in after the sweep")
-	if !j.teams.disabled["fay"] {
+	if rowOn() {
 		t.Fatal("a swept reservation's row was enabled")
 	}
 }

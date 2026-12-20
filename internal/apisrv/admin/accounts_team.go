@@ -16,8 +16,11 @@ import (
 // screen does. In teams mode every write of it goes through the team screen's rules before the
 // first write: the team has local accounts on and is writable, the caller is an owner or an entered
 // operator, and a target who is an active member passes creatorGuard (the creator; every owner while
-// the team has no recorded creator). Rights and role then take the team screen's write path, which
-// revokes the member's sessions; an admins row with no membership is inert and keeps the legacy rules.
+// the team has no live creator). Rights and role then take the team screen's write path, which
+// revokes the member's sessions; every other admins row write (enable or disable, the rights of a
+// row with no active membership, a password reset, the delete) runs under guardAccount — the same
+// team lock and guards re-checked in the write's transaction. A person whose membership is no longer
+// active (removed, left) is never let back in through this screen: only a new invite does that.
 
 // teamAccount checks a legacy account write in teams mode. username "" checks the caller alone (a
 // create). m is nil when the admins row has no active membership.
@@ -70,6 +73,31 @@ func (s *Server) updateMemberAccount(ctx context.Context, p peopleCtx, m platfor
 	}
 	s.peopleAudit(ctx, p, "member_access", map[string]string{"handle": ch.Handle, "grants": grantsDetail(perms), "via": "accounts"})
 	return nil
+}
+
+// guardAccount runs write — a legacy handler's admins row write — in teams mode inside the store's
+// account guard (platformstore.GuardAccountWrite: the team lock SetTeamCreator and every people
+// change take, the actor, the membership, the creator guard, all re-checked under it; letsIn refuses a
+// membership that is no longer active). refusal is the guard's answer as a status (nothing written);
+// werr is write's own error, for the caller to log and map as before. Outside teams mode write runs
+// alone.
+func (s *Server) guardAccount(ctx context.Context, p peopleCtx, username string, letsIn bool, write func() error) (refusal, werr error) {
+	if !s.teamsOn() {
+		return nil, write()
+	}
+	err := s.platform.store.GuardAccountWrite(ctx, platformstore.AccountGuard{
+		TeamID: p.w.Team.ID, Handle: username, Actor: p.actor(), LetsIn: letsIn,
+	}, func() error {
+		werr = write()
+		return werr
+	})
+	if werr != nil {
+		return nil, werr
+	}
+	if err != nil {
+		return peopleErr(ctx, "account write", err), nil
+	}
+	return nil, nil
 }
 
 // accountReply re-reads an account after a write.

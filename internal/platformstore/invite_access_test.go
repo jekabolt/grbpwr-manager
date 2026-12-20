@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 )
 
 // As MySQL's JSON column gives them back (keys in its order), so a staged value compares as text.
@@ -36,23 +39,39 @@ func setAccess(st *platformstore.Store, inviteID, actor int64, role, perms strin
 		Permissions: []byte(perms), Actor: platformstore.Actor{UserID: actor}, Now: now})
 }
 
-// stagings records each staging of the member's row and the enable, in order.
+// stagings records each staging of the member's row and the enable, in order (safe across goroutines).
 type stagings struct {
+	mu  sync.Mutex
 	log []string
-	// edit runs inside the n-th staging (1-based), between the reservation and the accept commit.
-	edit func(n int) error
+	// during runs inside the staging (the accept commit holds the invite and the reservation).
+	during func()
+}
+
+func (s *stagings) add(line string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.log = append(s.log, line)
+}
+
+func (s *stagings) steps() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return fmt.Sprint(s.log)
 }
 
 func (s *stagings) params(p platformstore.AcceptParams) platformstore.AcceptParams {
-	p.Stage = func(_ context.Context, inv platformstore.Invite, _ string) error {
-		s.log = append(s.log, "stage "+inv.Role+" "+compact(inv.Permissions))
-		if s.edit != nil {
-			return s.edit(len(s.log))
+	p.Stage = func(_ context.Context, team tenant.Team, inv platformstore.Invite, _ string) error {
+		if team.ID != inv.TeamID {
+			return fmt.Errorf("staged in team %d for an invite of team %d", team.ID, inv.TeamID)
+		}
+		s.add("stage " + inv.Role + " " + compact(inv.Permissions))
+		if s.during != nil {
+			s.during()
 		}
 		return nil
 	}
 	p.Enable = func(context.Context, platformstore.Invite, int64, string) (bool, error) {
-		s.log = append(s.log, "enable")
+		s.add("enable")
 		return true, nil
 	}
 	return p
@@ -139,31 +158,28 @@ FROM team_invite WHERE id = ?`, inv.ID).Scan(&r.token, &r.expires, &r.sent, &r.n
 	}
 }
 
-// The race with the three-step accept: an access change committed after the accept staged the
-// member's row (reserve → stage → [change] → accept) is never lost and never leaves more than the
-// owner saved. The accept commit finds the change and stages the row again with the new access, then
-// finishes: an owner invite cut down to a member with read rights joins as that member.
-func TestInviteAccessChangedBetweenStageAndAccept(t *testing.T) {
+// An access change committed between the accept's reservation and its accept commit (reserve →
+// [change] → accept) is what the accept commit stages: an owner invite cut down to a member with read
+// rights joins as that member, and the replaced access is never written.
+func TestInviteAccessChangedAfterReserveIsStaged(t *testing.T) {
 	st := openFresh(t)
 	seedConsole(t, st)
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	inv := accessInvite(t, st, "dan@x.io", "owner", tasksWrite, 'd', now)
-	rec := &stagings{edit: func(n int) error {
-		if n == 1 {
-			_, err := setAccess(st, inv.ID, 101, "member", tasksRead, now)
-			return err
+	defer st.SetAcceptReservedHook(func(int64) {
+		if _, err := setAccess(st, inv.ID, 101, "member", tasksRead, now); err != nil {
+			t.Errorf("change between the steps: %v", err)
 		}
-		return nil
-	}}
+	})()
+	rec := &stagings{}
 	res, err := st.AcceptInvite(context.Background(), rec.params(platformstore.AcceptParams{TokenHash: hex64('d'), Now: now.Add(time.Minute),
 		NewPasswordHash: "typed", Handle: "dan", TermsVersion: "v1",
 		Handoff: platformstore.NewToken{TokenHash: hex64('h'), ExpiresAt: now.Add(time.Hour)}}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"stage owner " + tasksWrite, "stage member " + tasksRead, "enable"}
-	if fmt.Sprint(rec.log) != fmt.Sprint(want) {
-		t.Fatalf("steps = %q, want %q", rec.log, want)
+	if want := fmt.Sprint([]string{"stage member " + tasksRead, "enable"}); rec.steps() != want {
+		t.Fatalf("steps = %s, want %s (the replaced owner access is never staged)", rec.steps(), want)
 	}
 	if !res.Created || res.EnablePending {
 		t.Fatalf("result = %+v", res)
@@ -180,39 +196,36 @@ func TestInviteAccessChangedBetweenStageAndAccept(t *testing.T) {
 	}
 }
 
-// The pending sign-up path (the claim in the accept commit) checks the access the same way.
-func TestInviteAccessChangedDuringClaimOfPendingSignUp(t *testing.T) {
+// The pending sign-up path (the claim in the accept commit) stages the access as locked the same way.
+func TestInviteAccessChangedBeforeClaimOfPendingSignUp(t *testing.T) {
 	st := openFresh(t)
 	seedConsole(t, st)
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	su := signUpPending(t, st, "half", now)
 	inv := accessInvite(t, st, "half@x.io", "member", tasksWrite, 'i', now)
-	rec := &stagings{edit: func(n int) error {
-		if n == 1 {
-			_, err := setAccess(st, inv.ID, 101, "member", filesRead, now)
-			return err
+	defer st.SetAcceptReservedHook(func(int64) {
+		if _, err := setAccess(st, inv.ID, 101, "member", filesRead, now); err != nil {
+			t.Errorf("change between the steps: %v", err)
 		}
-		return nil
-	}}
+	})()
+	rec := &stagings{}
 	res, err := st.AcceptInvite(context.Background(), rec.params(platformstore.AcceptParams{TokenHash: hex64('i'), Now: now.Add(time.Minute),
 		PasswordMatches: func(string) bool { return false }, NewPasswordHash: "typed-at-accept",
 		Handoff: platformstore.NewToken{TokenHash: hex64('j'), ExpiresAt: now.Add(time.Hour)}}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"stage member " + tasksWrite, "stage member " + filesRead, "enable"}
-	if fmt.Sprint(rec.log) != fmt.Sprint(want) || res.UserID != su.UserID {
-		t.Fatalf("steps = %q (user %d), want %q", rec.log, res.UserID, want)
+	if want := fmt.Sprint([]string{"stage member " + filesRead, "enable"}); rec.steps() != want || res.UserID != su.UserID {
+		t.Fatalf("steps = %s (user %d), want %s", rec.steps(), res.UserID, want)
 	}
 	if m := membership(t, st, "half@x.io"); m != "member active" {
 		t.Fatalf("membership = %s", m)
 	}
 }
 
-// An owner who keeps changing the invite while it is accepted: after inviteAccessRounds stagings the
-// accept refuses honestly (ErrInviteChanged), consumes nothing and leaves the member out; the same
-// link then joins with the access saved last.
-func TestInviteAccessKeepsChangingRefusesThenRetryJoins(t *testing.T) {
+// A change saved while the accept commit stages the row waits for that commit, then finds the invite
+// spent: what was staged is what the member joined with, and the owner is told the invite is gone.
+func TestInviteAccessChangeDuringStagingWaitsForTheAccept(t *testing.T) {
 	st := openFresh(t)
 	seedConsole(t, st)
 	now := time.Now().UTC().Truncate(time.Millisecond)
@@ -220,38 +233,84 @@ func TestInviteAccessKeepsChangingRefusesThenRetryJoins(t *testing.T) {
 		t.Fatal(err)
 	}
 	inv := accessInvite(t, st, "dan@x.io", "member", tasksWrite, 'd', now)
-	flip := []string{tasksRead, filesRead, tasksWrite, tasksRead}
-	rec := &stagings{edit: func(n int) error {
-		_, err := setAccess(st, inv.ID, 101, "member", flip[n-1], now)
-		return err
+	changed := make(chan error, 1)
+	rec := &stagings{during: func() {
+		go func() {
+			_, err := setAccess(st, inv.ID, 101, "member", tasksRead, now)
+			changed <- err
+		}()
+		select {
+		case err := <-changed:
+			t.Errorf("the change landed while the accept held the invite: %v", err)
+		case <-time.After(300 * time.Millisecond):
+		}
 	}}
+	_, err := st.AcceptInvite(context.Background(), rec.params(platformstore.AcceptParams{TokenHash: hex64('d'), Now: now.Add(time.Minute),
+		PasswordMatches: func(h string) bool { return h == "pw" },
+		Handoff:         platformstore.NewToken{TokenHash: hex64('h'), ExpiresAt: now.Add(time.Hour)}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-changed; !errors.Is(err, platformstore.ErrInviteNotFound) {
+		t.Fatalf("change during the staging = %v, want ErrInviteNotFound after the accept", err)
+	}
+	if want := fmt.Sprint([]string{"stage member " + tasksWrite, "enable"}); rec.steps() != want {
+		t.Fatalf("steps = %s, want %s", rec.steps(), want)
+	}
+	if m := membership(t, st, "dan@x.io"); m != "member active" {
+		t.Fatalf("membership = %s", m)
+	}
+}
+
+// Codex №1: two accepts of one link, the owner cutting the invite between them. The first reserves
+// with the old wide access and stalls before its accept commit; the owner cuts the invite; the second
+// accept joins with the cut access; the first, resumed, finds the invite spent and never writes the
+// member's row (nothing it reserved can be staged or enabled later).
+func TestInviteTwoAcceptsWithACutBetween(t *testing.T) {
+	st := openFresh(t)
+	seedConsole(t, st)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	if _, err := st.DB().Exec(`INSERT INTO platform_user (id, email, handle, password_hash, status) VALUES (104, 'dan@x.io', 'dan', 'pw', 'active')`); err != nil {
+		t.Fatal(err)
+	}
+	inv := accessInvite(t, st, "dan@x.io", "owner", tasksWrite, 'd', now)
+	var calls atomic.Int32
+	held, release := make(chan struct{}), make(chan struct{})
+	defer st.SetAcceptReservedHook(func(int64) {
+		if calls.Add(1) == 1 {
+			close(held)
+			<-release
+		}
+	})()
 	accept := func(r *stagings) (platformstore.AcceptResult, error) {
 		return st.AcceptInvite(context.Background(), r.params(platformstore.AcceptParams{TokenHash: hex64('d'), Now: now.Add(time.Minute),
 			PasswordMatches: func(h string) bool { return h == "pw" },
 			Handoff:         platformstore.NewToken{TokenHash: hex64('h'), ExpiresAt: now.Add(time.Hour)}}))
 	}
-	if _, err := accept(rec); !errors.Is(err, platformstore.ErrInviteChanged) {
-		t.Fatalf("accept under constant change = %v, want ErrInviteChanged", err)
+	first, second := &stagings{}, &stagings{}
+	firstErr := make(chan error, 1)
+	go func() {
+		_, err := accept(first)
+		firstErr <- err
+	}()
+	<-held
+	if _, err := setAccess(st, inv.ID, 101, "member", tasksRead, now); err != nil {
+		t.Fatalf("cut between the accepts: %v", err)
 	}
-	if len(rec.log) != 3 || strings.Contains(strings.Join(rec.log, ","), "enable") {
-		t.Fatalf("steps = %q, want three stagings and no enable", rec.log)
+	if _, err := accept(second); err != nil {
+		t.Fatalf("second accept: %v", err)
 	}
-	if m := membership(t, st, "dan@x.io"); m != "member joining" {
-		t.Fatalf("membership = %s, want the reservation only", m)
+	close(release)
+	if err := <-firstErr; !errors.Is(err, platformstore.ErrTokenInvalid) {
+		t.Fatalf("the stalled first accept = %v, want ErrTokenInvalid", err)
 	}
-	if n := countRows(t, st, `SELECT COUNT(*) FROM team_invite WHERE id = ? AND accepted_at IS NULL AND revoked_at IS NULL`, inv.ID); n != 1 {
-		t.Fatal("the refused accept consumed the invite")
+	if first.steps() != "[]" {
+		t.Fatalf("the stalled first accept wrote the row: %s", first.steps())
 	}
-	again := &stagings{}
-	if _, err := accept(again); err != nil {
-		t.Fatal(err)
-	}
-	// The third staging saved flip[2] last: the retry stages exactly that.
-	want := []string{"stage member " + flip[2], "enable"}
-	if fmt.Sprint(again.log) != fmt.Sprint(want) {
-		t.Fatalf("retry steps = %q, want %q", again.log, want)
+	if want := fmt.Sprint([]string{"stage member " + tasksRead, "enable"}); second.steps() != want {
+		t.Fatalf("second accept steps = %s, want %s", second.steps(), want)
 	}
 	if m := membership(t, st, "dan@x.io"); m != "member active" {
-		t.Fatalf("membership after the retry = %s", m)
+		t.Fatalf("membership = %s, want the cut member access", m)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -71,13 +72,20 @@ type teamOneUser struct {
 	Hash   string `db:"password_hash"`
 	Gen    int64  `db:"credential_gen"`
 	Status string `db:"status"`
+	// Member is the team #1 membership's status: only 'active' signs in.
+	Member string `db:"member_status"`
 }
 
 // teamOneUserSQL finds the platform user of a team #1 admin by handle THROUGH team #1 membership
 // (any membership status): a platform user who only shares the handle is never touched.
-const teamOneUserSQL = `SELECT u.id, u.password_hash, u.credential_gen, u.status
+const teamOneUserSQL = `SELECT u.id, u.password_hash, u.credential_gen, u.status, m.status AS member_status
 FROM platform_user u JOIN team_member m ON m.user_id = u.id AND m.team_id = 1
 WHERE u.handle = ?`
+
+// LegacyGenGone is the credential generation LegacyCredGen answers for a person whose team #1
+// membership is not active (removed, left, frozen, still joining): no token carries it, so every
+// legacy token of the handle is refused, and the edge caches the answer like any generation.
+const LegacyGenGone int64 = math.MaxInt64
 
 // changeCredentialsTx is the one credential write: the hash (when given; password_changed_at is now
 // for a usable one, NULL for an unusable one), credential_gen + 1, every live session revoked, every
@@ -170,9 +178,10 @@ WHERE user_id = ? AND purpose IN ('handoff', 'signin', 'verify', 'verify_join', 
 // mode: the platform user linked to team #1 under this handle is locked, verify checks the current
 // password against ITS hash (the tenant admins hash is only a mirror and may lag), then
 // changeCredentialsTx runs, all in ONE transaction. ErrUserNotFound when no team #1 member has the
-// handle (a platform user who only shares it is never touched); ErrPasswordMismatch (wrapping
-// verify's error) when verify refuses, and nothing changes. verify nil = an admin resetting
-// another account (the caller checked its right to).
+// handle (a platform user who only shares it is never touched); ErrNotMember when that membership is
+// not active (the old entry is closed to a removed person); ErrPasswordMismatch (wrapping verify's
+// error) when verify refuses, and nothing changes. verify nil writes without a current password: an
+// admin resetting another account goes through ResetMemberPassword instead (its guard).
 func (s *Store) SetPasswordAndRevokeSessions(ctx context.Context, handle, hash string, verify func(current string) error, now time.Time) (CredentialChange, error) {
 	if strings.TrimSpace(hash) == "" {
 		return CredentialChange{}, fmt.Errorf("platformstore: empty password hash")
@@ -185,6 +194,9 @@ func (s *Store) SetPasswordAndRevokeSessions(ctx context.Context, handle, hash s
 				return ErrUserNotFound
 			}
 			return fmt.Errorf("platformstore: find team #1 user: %w", err)
+		}
+		if u.Member != "active" {
+			return ErrNotMember
 		}
 		if verify != nil {
 			if err := verify(u.Hash); err != nil {
@@ -210,7 +222,9 @@ type TeamOneCred struct {
 
 // TeamOneCredentials reads the control-plane hash, credential generation and status of the team #1
 // admin with this handle: the old /api/auth/login checks the password against it (the tenant
-// admins row is only a mirror). linked=false: no team #1 member has the handle.
+// admins row is only a mirror). linked=false: no team #1 membership of any status has the handle.
+// Disabled: the account is disabled or deleted, or the membership is not active — a removed or
+// departed person comes back only through a new invite, never through the old login.
 func (s *Store) TeamOneCredentials(ctx context.Context, handle string) (TeamOneCred, bool, error) {
 	var u teamOneUser
 	if err := s.db.GetContext(ctx, &u, teamOneUserSQL, handle); err != nil {
@@ -220,30 +234,38 @@ func (s *Store) TeamOneCredentials(ctx context.Context, handle string) (TeamOneC
 		return TeamOneCred{}, false, fmt.Errorf("platformstore: team #1 credentials: %w", err)
 	}
 	// A deleted account signs in nowhere, the legacy login included, until it is restored.
-	return TeamOneCred{Hash: u.Hash, Gen: u.Gen, Disabled: u.Status == UserDisabled || u.Status == UserDeleted}, true, nil
+	disabled := u.Status == UserDisabled || u.Status == UserDeleted || u.Member != "active"
+	return TeamOneCred{Hash: u.Hash, Gen: u.Gen, Disabled: disabled}, true, nil
 }
 
 // LegacyCredGen is the credential generation a legacy team #1 token must carry to be valid: the
-// linked platform user's credential_gen, 0 for a team #1 admin with no linked platform user.
+// linked platform user's credential_gen while the team #1 membership is active, LegacyGenGone when
+// it is not, 0 for a team #1 admin with no linked platform user.
 func (s *Store) LegacyCredGen(ctx context.Context, handle string) (int64, error) {
-	var gens []int64
-	if err := s.db.SelectContext(ctx, &gens, `SELECT u.credential_gen
+	var rows []struct {
+		Gen    int64  `db:"credential_gen"`
+		Member string `db:"status"`
+	}
+	if err := s.db.SelectContext(ctx, &rows, `SELECT u.credential_gen, m.status
 FROM platform_user u JOIN team_member m ON m.user_id = u.id AND m.team_id = 1
 WHERE u.handle = ?`, handle); err != nil {
 		return 0, fmt.Errorf("platformstore: credential generation: %w", err)
 	}
-	if len(gens) == 0 {
+	if len(rows) == 0 {
 		return 0, nil
 	}
-	return gens[0], nil
+	if rows[0].Member != "active" {
+		return LegacyGenGone, nil
+	}
+	return rows[0].Gen, nil
 }
 
 // LinkTeamOneAdmin gives a team #1 admin created in the admin panel its control-plane account, in
 // one transaction: a free handle → a new platform user (no email) with a team #1 membership (owner
-// for super, else member); a handle already linked to team #1 (an account re-created after a
-// delete) → its password is set like a reset (changeCredentialsTx); a handle that belongs to a
-// platform user outside team #1 → ErrHandleTaken and nothing changes. A disabled linked user stays
-// disabled (an operator decided that).
+// for super, else member). A handle any platform user already has → ErrHandleTaken and nothing
+// changes, whether or not that person was ever in team #1: creating an account never sets an
+// existing person's password (it is theirs in every team they belong to), and a person removed
+// from team #1 or whose account was deleted comes back only through a new invite.
 func (s *Store) LinkTeamOneAdmin(ctx context.Context, handle, hash string, super bool, now time.Time) (CredentialChange, error) {
 	handle = strings.TrimSpace(handle)
 	if handle == "" || len(handle) > 64 {
@@ -260,15 +282,7 @@ func (s *Store) LinkTeamOneAdmin(ctx context.Context, handle, hash string, super
 		err := tx.GetContext(ctx, &u, `SELECT id FROM platform_user WHERE handle = ? FOR UPDATE`, handle)
 		switch {
 		case err == nil:
-			var member int
-			if err := tx.GetContext(ctx, &member, `SELECT COUNT(*) FROM team_member WHERE team_id = 1 AND user_id = ?`, u.ID); err != nil {
-				return fmt.Errorf("platformstore: team #1 membership: %w", err)
-			}
-			if member == 0 {
-				return ErrHandleTaken
-			}
-			c, err = changeCredentialsTx(ctx, tx, u.ID, hash, now)
-			return err
+			return ErrHandleTaken
 		case isNoRows(err):
 			res, err := tx.ExecContext(ctx, `INSERT INTO platform_user (email, handle, password_hash, status, created_at)
 VALUES (NULL, ?, ?, 'active', ?)`, handle, hash, now.UTC())
