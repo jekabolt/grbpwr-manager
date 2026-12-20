@@ -35,6 +35,7 @@ func TestEmailAddCapAcrossAccounts(t *testing.T) {
 			<-start
 			ok, err := st.RequestEmailAdd(ctx, platformstore.EmailAddRequest{
 				UserID: int64(700 + i), Email: "delivered+cap@resend.dev", Now: now, MaxPerHour: limit,
+				Chain: fmt.Sprintf("capchain%024d", i), Verify: func(string, bool) error { return nil },
 				Letter: func(int64, *platformstore.TeamBrief) (platformstore.NewToken, platformstore.Letter, error) {
 					return platformstore.NewToken{TokenHash: fmt.Sprintf("%064x", i+1), CodeHash: fmt.Sprintf("%064x", 100+i),
 						ExpiresAt: now.Add(time.Hour)}, platformstore.Letter{Code: "604217"}, nil
