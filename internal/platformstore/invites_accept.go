@@ -112,6 +112,12 @@ type AcceptParams struct {
 	ProviderEmail string
 	// UnusableHash makes the password hash of an account the provider path creates or claims.
 	UnusableHash func() (string, error)
+
+	// Root, when set, accepts the invite with a root session instead of the password (AcceptMyInvite):
+	// the invited account must be Root's, active, its email verified, the session live
+	// (reserveRootAccountTx). A pending or missing account is refused (ErrTokenInvalid): there is
+	// nothing to create or claim. Not with Provider.
+	Root *RootAccept
 }
 
 // ErrInviteMismatch: a provider sign-in accepting an invite does not vouch for the invited email,
@@ -161,6 +167,9 @@ type AcceptResult struct {
 // ErrAlreadyMember, else ErrTokenInvalid; on the provider path (p.Provider) also ErrInviteMismatch,
 // ErrProviderOperator, ErrProviderDisabled.
 func (s *Store) AcceptInvite(ctx context.Context, p AcceptParams) (AcceptResult, error) {
+	if p.Root != nil && p.Provider != nil {
+		return AcceptResult{}, errors.New("platformstore: an invite is accepted with a root session or a provider, not both")
+	}
 	if p.Provider != nil {
 		in := *p.Provider
 		in.Subject = strings.TrimSpace(in.Subject)
@@ -321,6 +330,12 @@ func (s *Store) reserveInvite(ctx context.Context, p AcceptParams) (AcceptResult
 				}
 				if inv.Email != inviteEmail {
 					return ErrTokenInvalid
+				}
+				if p.Root != nil {
+					if res, err = reserveRootAccountTx(ctx, tx, inv, *p.Root, u, userErr); err != nil {
+						return err
+					}
+					return reserveMembershipTx(ctx, tx, inv, res.UserID, p.Now)
 				}
 				if p.Provider != nil {
 					if res, claim, err = reserveProviderAccountTx(ctx, tx, inv, p, u, userErr); err != nil {

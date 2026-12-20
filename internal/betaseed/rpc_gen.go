@@ -11,7 +11,7 @@ import (
 
 var _ = context.Background
 
-// ---- admin (535 rpc) ----
+// ---- admin (536 rpc) ----
 
 func (c *Client) AccrueCorporationTax(ctx context.Context, in *admin.AccrueCorporationTaxRequest) (*admin.AccrueCorporationTaxResponse, error) {
 	out := new(admin.AccrueCorporationTaxResponse)
@@ -4301,11 +4301,19 @@ func (c *Client) VoidShippingLabel(ctx context.Context, in *admin.VoidShippingLa
 	return out, nil
 }
 
-// ---- auth (43 rpc) ----
+// ---- auth (45 rpc) ----
 
 func (c *Client) AuthAcceptInvite(ctx context.Context, in *auth.AcceptInviteRequest) (*auth.AcceptInviteResponse, error) {
 	out := new(auth.AcceptInviteResponse)
 	if err := c.call(ctx, "POST", "/api/auth/accept-invite", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) AuthAcceptMyInvite(ctx context.Context, in *auth.AcceptMyInviteRequest) (*auth.AcceptMyInviteResponse, error) {
+	out := new(auth.AcceptMyInviteResponse)
+	if err := c.call(ctx, "POST", "/api/auth/accept-my-invite", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil

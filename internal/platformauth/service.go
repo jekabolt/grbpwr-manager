@@ -106,6 +106,8 @@ type Service struct {
 	restoreIP, accountDelete *ratelimit.Limiter
 	// createTeam: `new team` per account (MaxCreateTeamsPerHr); logoSet: logo changes per account.
 	createTeam, logoSet *ratelimit.Limiter
+	// myInvite: AcceptMyInvite per account (each accept stages a row in a team's database).
+	myInvite *ratelimit.Limiter
 	// rootCode: team → root sign-in codes per account (MaxRootCodesPerHr).
 	rootCode *ratelimit.Limiter
 	// profileRead, profileWrite, avatarSet: the account RPCs per account (P0 §1.4).
@@ -172,6 +174,7 @@ func New(d Deps) (*Service, error) {
 		resetRequestIP: ratelimit.NewLimiter(time.Minute, MaxResetRequestsPerIPMin),
 		restoreIP:      ratelimit.NewLimiter(time.Minute, 10),
 		createTeam:     ratelimit.NewLimiter(time.Hour, MaxCreateTeamsPerHr),
+		myInvite:       ratelimit.NewLimiter(time.Hour, MaxMyInviteAcceptsPerHr),
 		logoSet:        ratelimit.NewLimiter(time.Hour, MaxLogoSetsPerHr),
 		rootCode:       ratelimit.NewLimiter(time.Hour, MaxRootCodesPerHr),
 		logoSlots:      make(chan struct{}, MaxLogoDecodes),
@@ -215,7 +218,7 @@ func (s *Service) Ready() error { return s.ready }
 
 // Close stops the limiters' cleanup goroutines.
 func (s *Service) Close() {
-	for _, l := range []*ratelimit.Limiter{s.codeIP, s.signUpIP, s.joinIP, s.signInIP, s.signInLogin, s.slugIP, s.resetIP, s.resetRequestIP, s.createTeam, s.logoSet,
+	for _, l := range []*ratelimit.Limiter{s.codeIP, s.signUpIP, s.joinIP, s.signInIP, s.signInLogin, s.slugIP, s.resetIP, s.resetRequestIP, s.createTeam, s.logoSet, s.myInvite,
 		s.profileRead, s.profileWrite, s.avatarSet, s.sessionRead, s.sessionWrite, s.passwordChange, s.googleLink,
 		s.restoreIP, s.accountDelete, s.rootCode} {
 		l.Stop()

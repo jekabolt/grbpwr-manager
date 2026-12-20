@@ -55,6 +55,8 @@ const (
 	// MaxCreateTeamsPerHr bounds CreateTeam per account (abuse, not a product cap: own teams have
 	// none, only the operator's approval limits them).
 	MaxCreateTeamsPerHr = 5
+	// MaxMyInviteAcceptsPerHr bounds AcceptMyInvite per account (each accept stages a team's row).
+	MaxMyInviteAcceptsPerHr = 30
 	// MaxLogoSetsPerHr bounds SetTeamLogo per account; MaxLogoDecodes bounds the logos decoded at
 	// once across the process (memory).
 	MaxLogoSetsPerHr = 30
