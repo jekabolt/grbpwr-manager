@@ -247,7 +247,7 @@ func TestTeamMembersFlow(t *testing.T) {
 	require.Equal(t, "pending", inv.Invite.Status)
 	var payload string
 	require.NoError(t, st.DB().Get(&payload, `SELECT payload FROM platform_email WHERE to_email = 'new@x.io' ORDER BY id DESC LIMIT 1`))
-	require.Contains(t, payload, "https://acme.beta.lekalo.studio/join#token=")
+	require.Contains(t, payload, "https://beta.lekalo.studio/acme/join#token=")
 	require.NotContains(t, payload, `"code"`)
 	// No name set: the letter has no «invited by» at all — never the login or the handle.
 	require.NotContains(t, payload, `"from"`)
