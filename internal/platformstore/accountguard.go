@@ -30,14 +30,21 @@ type accountTarget struct {
 	Active bool
 }
 
-// guardAccountTx is the guard of a legacy account write, in the order of every people change: the
-// team row FOR UPDATE (lockTeamTx: a creator recorded meanwhile waits for this write), the actor
-// (checkActorTx), the handle's membership FOR UPDATE, then the creator guard on an active one
-// (checkCreatorTx). A handle with no membership in the team is an admins row no person stands behind
-// (the legacy rules apply to it): Found=false, nothing refused.
+// guardAccountTx is the guard of a legacy account write, in the joins' lock order (team → account →
+// membership): the team row FOR UPDATE (lockTeamTx: a creator recorded meanwhile waits for this
+// write), the handle's account FOR UPDATE, the actor (checkActorTx, its membership row), the handle's
+// membership FOR UPDATE, then the creator guard on an active one (checkCreatorTx). A join of the same
+// person holds the account and then asks for the membership, so neither waits on the other in a
+// cycle. A handle with no membership in the team is an admins row no person stands behind (the legacy
+// rules apply to it): Found=false, nothing refused.
 func guardAccountTx(ctx context.Context, tx *sqlx.Tx, g AccountGuard) (accountTarget, error) {
 	if _, err := lockTeamTx(ctx, tx, g.TeamID); err != nil {
 		return accountTarget{}, err
+	}
+	var ids []int64
+	if err := tx.SelectContext(ctx, &ids, `SELECT id FROM platform_user WHERE handle = ? FOR UPDATE`,
+		strings.TrimSpace(g.Handle)); err != nil {
+		return accountTarget{}, fmt.Errorf("platformstore: lock account: %w", err)
 	}
 	if err := checkActorTx(ctx, tx, g.TeamID, g.Actor); err != nil {
 		return accountTarget{}, err
