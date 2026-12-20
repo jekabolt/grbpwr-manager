@@ -285,11 +285,31 @@ service AuthService {
     };
   }
 
-  // ChangeMyPassword changes (or, for a Google-only account, sets) the password.
-  // Errors: wrong_password, weak_password, too_many_attempts.
+  // ChangeMyPassword changes (or, for a Google-only account, sets) the password; an account with an email
+  // gets a «password changed» letter with a forgot-password link.
+  // Errors: wrong_password, weak_password, same_password, too_many_attempts.
   rpc ChangeMyPassword(ChangeMyPasswordRequest) returns (ChangeMyPasswordResponse) {
     option (google.api.http) = {
       post: "/api/auth/change-my-password"
+      body: "*"
+    };
+  }
+
+  // AddMyEmail sends a six-digit code to a new address, for an account that has no email. Always {} for a
+  // usable address (also one that belongs to another account, or over its hourly cap: no letter then).
+  // Errors: email_set (the account has an email), bad_email, too_many_attempts.
+  rpc AddMyEmail(AddMyEmailRequest) returns (AddMyEmailResponse) {
+    option (google.api.http) = {
+      post: "/api/auth/add-my-email"
+      body: "*"
+    };
+  }
+
+  // ConfirmMyEmail types the code AddMyEmail sent: the address becomes the account's confirmed email.
+  // Errors: invalid_code, email_taken, email_set.
+  rpc ConfirmMyEmail(ConfirmMyEmailRequest) returns (ConfirmMyEmailResponse) {
+    option (google.api.http) = {
+      post: "/api/auth/confirm-my-email"
       body: "*"
     };
   }
@@ -336,7 +356,8 @@ service AuthService {
 
   // DeleteMyAccount deletes the calling person's account: sign-in closes at once, the teams where the person
   // is the only member close with it, and RestoreAccount brings everything back for 30 days.
-  // Errors: bad_confirm, sole_owner, try_again (a closing team is still provisioning), operator.
+  // Errors: bad_confirm, sole_owner, email_required (no email: no restore letter could reach it; AddMyEmail
+  // first), try_again (a closing team is still provisioning), operator.
   rpc DeleteMyAccount(DeleteMyAccountRequest) returns (DeleteMyAccountResponse) {
     option (google.api.http) = {
       post: "/api/auth/delete-my-account"
@@ -817,6 +838,8 @@ message MyProfile {
   // closing_teams are the teams where the person is the only active member: they close with the account
   // and come back with it while its 30 days run.
   repeated TeamRef closing_teams = 10;
+  // teams are the account's teams, as ListMyTeams lists them (the profile's other teams).
+  repeated TeamRef teams = 11;
 }
 
 // MySession is one signed-in device: a root session plus the team sessions opened from it.
@@ -875,6 +898,25 @@ message ChangeMyPasswordResponse {
   google.protobuf.Timestamp password_changed_at = 1;
   // signed_out is the number of devices signed out.
   int32 signed_out = 2;
+}
+
+message AddMyEmailRequest {
+  // email is the new address (bad_email when it is not one).
+  string email = 1;
+  // current_password is the account's password (wrong_password; password_required when the
+  // account has none yet: set one first).
+  string current_password = 2;
+}
+
+message AddMyEmailResponse {}
+
+message ConfirmMyEmailRequest {
+  // code is the six digits of the letter.
+  string code = 1;
+}
+
+message ConfirmMyEmailResponse {
+  MyProfile profile = 1;
 }
 
 message ListMySessionsRequest {}

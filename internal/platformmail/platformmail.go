@@ -26,6 +26,7 @@ import (
 	"log/slog"
 	"net/http"
 	netmail "net/mail"
+	"sort"
 	"strings"
 	texttemplate "text/template"
 	"time"
@@ -99,6 +100,7 @@ type Worker struct {
 	sender   Sender // nil with the mailer on: rows wait (ErrNotConfigured)
 	cfg      Config
 	tpl      *templates
+	known    string // kindsSQL(letterKinds): the kinds claim takes
 	now      func() time.Time
 	interval time.Duration
 }
@@ -114,7 +116,7 @@ func New(db *sqlx.DB, sender Sender, cfg Config) (*Worker, error) {
 	}
 	cfg.BaseDomain = strings.ToLower(strings.Trim(strings.TrimSpace(cfg.BaseDomain), "./"))
 	cfg.From = senderFrom(cfg.From)
-	return &Worker{db: db, sender: sender, cfg: cfg, tpl: tpl, now: time.Now, interval: defaultInterval}, nil
+	return &Worker{db: db, sender: sender, cfg: cfg, tpl: tpl, known: kindsSQL(letterKinds), now: time.Now, interval: defaultInterval}, nil
 }
 
 // SenderName is the name the inbox shows for a PLATFORM_MAIL_FROM that carries only an address.
@@ -187,6 +189,8 @@ type outboxRow struct {
 	Template string `db:"template"`
 	Payload  []byte `db:"payload"`
 	Attempts int    `db:"attempts"`
+	// AgeUS is the row's age at claim time in microseconds (now − created_at, by the database).
+	AgeUS int64 `db:"age_us"`
 	// Suppressed is the suppression reason of the recipient ("" = none), read only for the letters
 	// that honour the list (SuppressionApplies).
 	Suppressed string `db:"suppressed"`
@@ -319,13 +323,14 @@ func (w *Worker) claim(ctx context.Context, afterID int64, now time.Time) (r out
 	}
 	defer func() { _ = tx.Rollback() }()
 	if err := tx.GetContext(ctx, &r, `SELECT e.id, e.to_email, e.template, e.payload, e.attempts,
+  TIMESTAMPDIFF(MICROSECOND, e.created_at, ?) AS age_us,
   COALESCE((SELECT s.reason FROM platform_mail_suppression s WHERE s.email = e.to_email
     AND s.last_at >= IF(s.reason = 'complaint', ?, ?)), '') AS suppressed,
   e.team_id IS NOT NULL AS team_letter,
   COALESCE((SELECT t.status FROM team t WHERE t.id = e.team_id), '') AS team_status
 FROM platform_email e
-WHERE e.status = 'pending' AND e.id > ? AND (e.next_attempt_at IS NULL OR e.next_attempt_at <= ?) AND (e.lease_until IS NULL OR e.lease_until <= ?)
-ORDER BY e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED`, now.Add(-w.suppressComplaintFor()), now.Add(-w.suppressBounceFor()), afterID, now, now); err != nil {
+WHERE e.status = 'pending' AND e.template IN (`+w.known+`) AND e.id > ? AND (e.next_attempt_at IS NULL OR e.next_attempt_at <= ?) AND (e.lease_until IS NULL OR e.lease_until <= ?)
+ORDER BY e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED`, now, now.Add(-w.suppressComplaintFor()), now.Add(-w.suppressBounceFor()), afterID, now, now); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return outboxRow{}, m, lease, false, nil
 		}
@@ -354,7 +359,9 @@ ORDER BY e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED`, now.Add(-w.suppressComplaint
 			SuppressedError+r.Suppressed, r.ID)
 	}
 	var p Payload
-	if err := json.Unmarshal(r.Payload, &p); err != nil || p.Link == "" {
+	// The way in is checked by its age here, before render and lease: Sweep blanks it only later.
+	if err := json.Unmarshal(r.Payload, &p); err != nil || !sendable(r.Template, p) ||
+		expired(r.Template, time.Duration(r.AgeUS)*time.Microsecond) {
 		return r, m, lease, true, set(`UPDATE platform_email SET status = 'failed', last_error = ?, lease_until = NULL WHERE id = ?`,
 			"expired before send", r.ID)
 	}
@@ -382,15 +389,12 @@ WHERE id = ? AND status = 'pending' AND lease_until = ?`, args...)
 	return nil
 }
 
-// Sweep blanks code and link in payloads whose letter has expired: verify after 24 h, reset and
-// restore after 1 h, invite after 7 days. No live secret sits in plain text past its expiry.
+// Sweep blanks code and link in payloads whose way in has expired (letterTable's expiry per kind):
+// no live secret sits in plain text past its expiry.
 func (w *Worker) Sweep(ctx context.Context) (int64, error) {
-	now := w.clock()
+	cond, args := sweepSQL(w.clock())
 	r, err := w.db.ExecContext(ctx, `UPDATE platform_email SET payload = JSON_REMOVE(payload, '$.code', '$.link')
-WHERE JSON_CONTAINS_PATH(payload, 'one', '$.code', '$.link')
-  AND ((template IN ('verify','join_code') AND created_at < ?) OR (template = 'reset' AND created_at < ?) OR (template = 'invite' AND created_at < ?)
-    OR (template = 'restore' AND created_at < ?))`,
-		now.Add(-24*time.Hour), now.Add(-time.Hour), now.Add(-7*24*time.Hour), now.Add(-time.Hour))
+WHERE JSON_CONTAINS_PATH(payload, 'one', '$.code', '$.link') AND (`+cond+`)`, args...)
 	if err != nil {
 		return 0, fmt.Errorf("platformmail: sweep: %w", err)
 	}
@@ -448,7 +452,112 @@ const (
 	KindTaskDue = "task_due"
 	// KindPasswordSet tells a member that an owner of a team set their password, and who.
 	KindPasswordSet = "password_set"
+	// KindPasswordChanged tells an account its password was changed from the profile, with a
+	// forgot-password link for the case it was not its owner.
+	KindPasswordChanged = "password_changed"
+	// KindEmailAdd carries the code that confirms an address an account without email adds.
+	KindEmailAdd = "email_add"
 )
+
+// need is what a queued letter must still carry to go out.
+type need int
+
+const (
+	needNothing need = iota // a notice: no link, no code (operator_alert)
+	needLink                // the link it prints as its button (and the code beside it, if any)
+	needCode                // the code it prints, no link (operator_setup, email_add)
+)
+
+// letterKind is one kind of letter: what it needs to be sent and how long its way in lives. expiry 0
+// = nothing secret in it (a plain link to a page, or none): Sweep never blanks it. A letter whose
+// need was swept (or never queued) is marked failed, «expired before send».
+type letterKind struct {
+	needs  need
+	expiry time.Duration
+}
+
+// letterTable has a row for every kind in the platform_email.template ENUM and a template for each
+// (TestLetterTableMatchesTemplateEnum turns a kind without a row red). claim takes only these kinds
+// from the queue: a letter of a kind an older worker does not know (a rollout runs both for minutes)
+// stays pending for the new one instead of being marked failed.
+var letterTable = map[string]letterKind{
+	KindVerify:          {needLink, 24 * time.Hour},
+	KindJoinCode:        {needLink, 24 * time.Hour},
+	KindReset:           {needLink, time.Hour},
+	KindRestore:         {needLink, time.Hour},
+	KindInvite:          {needLink, 7 * 24 * time.Hour},
+	KindEmailAdd:        {needCode, time.Hour},
+	KindOperatorSetup:   {needCode, 10 * time.Minute}, // the second-step ticket's life (platformauth.SecondStepPolicy)
+	KindOperatorAlert:   {needNothing, 0},
+	KindJoinRequest:     {needLink, 0},
+	KindJoinApproved:    {needLink, 0},
+	KindTeamRequest:     {needLink, 0},
+	KindTeamApproved:    {needLink, 0},
+	KindAccountDeleted:  {needLink, 0}, // the root site's /restore page, no token
+	KindTaskDigest:      {needLink, 0},
+	KindTaskDue:         {needLink, 0},
+	KindPasswordSet:     {needLink, 0},
+	KindPasswordChanged: {needLink, 0},
+}
+
+// letterKinds are letterTable's kinds, sorted (templates are parsed and claimed in this order).
+var letterKinds = func() []string {
+	ks := make([]string, 0, len(letterTable))
+	for k := range letterTable {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks)
+	return ks
+}()
+
+// kindsSQL is a quoted SQL list of kinds for claim (constants: no user input).
+func kindsSQL(kinds []string) string { return "'" + strings.Join(kinds, "', '") + "'" }
+
+// sendable reports whether a payload still carries what its kind needs (letterTable).
+func sendable(kind string, p Payload) bool {
+	k, ok := letterTable[kind]
+	if !ok {
+		return false
+	}
+	switch k.needs {
+	case needLink:
+		return p.Link != ""
+	case needCode:
+		return p.Code != ""
+	default:
+		return true
+	}
+}
+
+// expired reports whether a letter of this age carries a dead way in (letterTable's expiry; 0 =
+// nothing to expire). The token behind it dies at the same age, so the letter would open nothing.
+func expired(kind string, age time.Duration) bool {
+	e := letterTable[kind].expiry
+	return e > 0 && age >= e
+}
+
+// sweepSQL is Sweep's condition and its cut-offs: per expiry, the kinds whose way in lives that
+// long, older than now minus it. Built from letterTable (constants: no user input).
+func sweepSQL(now time.Time) (string, []any) {
+	byExpiry := map[time.Duration][]string{}
+	for _, k := range letterKinds {
+		if e := letterTable[k].expiry; e > 0 {
+			byExpiry[e] = append(byExpiry[e], k)
+		}
+	}
+	expiries := make([]time.Duration, 0, len(byExpiry))
+	for e := range byExpiry {
+		expiries = append(expiries, e)
+	}
+	sort.Slice(expiries, func(i, j int) bool { return expiries[i] < expiries[j] })
+	parts := make([]string, 0, len(expiries))
+	args := make([]any, 0, len(expiries))
+	for _, e := range expiries {
+		parts = append(parts, "(template IN ("+kindsSQL(byExpiry[e])+") AND created_at < ?)")
+		args = append(args, now.Add(-e))
+	}
+	return strings.Join(parts, " OR "), args
+}
 
 type buttonData struct{ Link, Label string }
 
@@ -465,8 +574,10 @@ type letterData struct {
 }
 
 // ignoreLine: the letters someone may ask for with another person's address (sign-up and join
-// codes, invites, resets, restores) end with «not expecting this? ignore it».
-var ignoreLine = map[string]bool{KindVerify: true, KindJoinCode: true, KindInvite: true, KindReset: true, KindRestore: true}
+// codes, invites, resets, restores, an added address's code) end with «not expecting this? ignore it».
+// «password changed» does not: a change its owner did not make is not to be ignored (its line is
+// «not you?» and the forgot-password button).
+var ignoreLine = map[string]bool{KindVerify: true, KindJoinCode: true, KindInvite: true, KindReset: true, KindRestore: true, KindEmailAdd: true}
 
 // day renders a date as the letters show it: "dec 19" (UTC).
 func day(t *time.Time) string {
@@ -479,7 +590,7 @@ func day(t *time.Time) string {
 func parseTemplates() (*templates, error) {
 	t := &templates{html: map[string]*htmltemplate.Template{}, text: map[string]*texttemplate.Template{}}
 	funcs := htmltemplate.FuncMap{"button": func(link, label string) buttonData { return buttonData{link, label} }}
-	for _, k := range []string{KindVerify, KindReset, KindInvite, KindJoinCode, KindJoinRequest, KindJoinApproved, KindTeamRequest, KindTeamApproved, KindRestore, KindAccountDeleted, KindOperatorSetup, KindOperatorAlert, KindTaskDigest, KindTaskDue, KindPasswordSet} {
+	for _, k := range letterKinds {
 		h, err := htmltemplate.New("layout").Funcs(funcs).ParseFS(templateFS, "templates/layout.html.gohtml", "templates/"+k+".html.gohtml")
 		if err != nil {
 			return nil, fmt.Errorf("platformmail: parse %s html: %w", k, err)
@@ -565,6 +676,16 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 			return Message{}, errors.New("platformmail: password set letter without a team or a name")
 		}
 		d.Subject = p.TeamName + " · password changed"
+	case KindPasswordChanged:
+		if p.Link == "" {
+			return Message{}, errors.New("platformmail: password changed letter without a link")
+		}
+		d.Subject = "password changed"
+	case KindEmailAdd:
+		if p.Code == "" {
+			return Message{}, errors.New("platformmail: email add letter without a code")
+		}
+		d.Subject = d.Code + " · confirm email"
 	case KindAccountDeleted:
 		if d.Until == "" {
 			return Message{}, errors.New("platformmail: account deleted letter without a date")

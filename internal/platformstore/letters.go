@@ -116,3 +116,35 @@ WHERE m.team_id = ? AND m.status = 'active' AND u.status = 'active' AND u.email 
 	}
 	return out, nil
 }
+
+// QueuePasswordChangedLetter queues the «password changed» letter to the account's address in the
+// same outbox and under the same per-address hourly cap as the reset and sign-in letters
+// (lettersSinceTx: maxPerHour, the reset path's MaxLettersPerEmailHr). It never takes a reset
+// letter's place: resetRoomTx counts reset letters only. It reports whether one was queued; an
+// account without an address, or past the cap, gets none.
+func (s *Store) QueuePasswordChangedLetter(ctx context.Context, userID int64, link string, now time.Time, maxPerHour int) (bool, error) {
+	sent := false
+	err := s.inTxFresh(ctx, func(tx *sqlx.Tx) error {
+		sent = false
+		u, err := lockUserByID(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		if !u.Email.Valid || u.Email.String == "" {
+			return nil
+		}
+		n, err := lettersSinceTx(ctx, tx, u.Email.String, now.Add(-time.Hour))
+		if err != nil {
+			return err
+		}
+		if n >= maxPerHour {
+			return nil
+		}
+		if err := insertLetterTx(ctx, tx, Letter{To: u.Email.String, Template: "password_changed", Link: link}, now); err != nil {
+			return err
+		}
+		sent = true
+		return nil
+	})
+	return sent, err
+}
