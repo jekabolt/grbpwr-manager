@@ -285,7 +285,13 @@ func (s *Server) UpdateAccountPermissions(ctx context.Context, req *pb_admin.Upd
 	// Demoting the last remaining super-admin would leave nobody able to manage
 	// accounts; block it.
 	refusal, err := s.guardAccount(ctx, tp, username, true, func() error {
-		if current.IsSuper && !req.IsSuper {
+		// The target's super flag as it stands under the guard (Codex on #183, finding 6): a
+		// promotion that landed after the read above is seen here.
+		fresh, err := s.guardedTarget(ctx, username, az)
+		if err != nil {
+			return err
+		}
+		if fresh.IsSuper && !req.IsSuper {
 			if err := s.keepWorkingSuper(ctx, tp, username); err != nil {
 				return err
 			}
@@ -335,7 +341,11 @@ func (s *Server) SetAccountDisabled(ctx context.Context, req *pb_admin.SetAccoun
 		return nil, status.Error(codes.PermissionDenied, superAccountManageRefusal)
 	}
 	refusal, err := s.guardAccount(ctx, tp, username, !req.Disabled, func() error {
-		if req.Disabled && current.IsSuper {
+		fresh, err := s.guardedTarget(ctx, username, az)
+		if err != nil {
+			return err
+		}
+		if req.Disabled && fresh.IsSuper {
 			if err := s.keepWorkingSuper(ctx, tp, username); err != nil {
 				return err
 			}
@@ -406,10 +416,16 @@ func (s *Server) ResetAccountPassword(ctx context.Context, req *pb_admin.ResetAc
 		return &pb_admin.ResetAccountPasswordResponse{}, nil
 	}
 	refusal, err := s.guardAccount(ctx, tp, username, true, func() error {
+		if _, err := s.guardedTarget(ctx, username, az); err != nil {
+			return err
+		}
 		return s.repo.Admin().ChangePassword(ctx, username, pwHash)
 	})
 	if refusal != nil {
 		return nil, refusal
+	}
+	if isStatus(err) {
+		return nil, err
 	}
 	if err != nil {
 		slog.Default().ErrorContext(ctx, "failed to reset password",
@@ -455,7 +471,11 @@ func (s *Server) DeleteAccount(ctx context.Context, req *pb_admin.DeleteAccountR
 		}
 	}
 	refusal, err := s.guardAccount(ctx, tp, username, false, func() error {
-		if member == nil && current.IsSuper {
+		fresh, err := s.guardedTarget(ctx, username, az)
+		if err != nil {
+			return err
+		}
+		if member == nil && fresh.IsSuper {
 			if err := s.keepWorkingSuper(ctx, tp, username); err != nil {
 				return err
 			}
@@ -619,6 +639,20 @@ func (s *Server) keepWorkingSuper(ctx context.Context, p peopleCtx, username str
 		return errLastSuper
 	}
 	return nil
+}
+
+// guardedTarget re-reads the target account inside a guarded write (under the team lock in teams
+// mode) and refuses a super target to a caller without full access: the role and super flag that
+// decide the write are the ones standing now, not the ones read before the guard.
+func (s *Server) guardedTarget(ctx context.Context, username string, az authsrv.AdminAuthz) (*entity.AdminAccount, error) {
+	acc, err := s.repo.Admin().GetAccountWithPermissions(ctx, username)
+	if err != nil || acc == nil {
+		return nil, status.Errorf(codes.NotFound, "account %q not found", username)
+	}
+	if acc.IsSuper && !az.FullAccess() {
+		return nil, status.Error(codes.PermissionDenied, superAccountManageRefusal)
+	}
+	return acc, nil
 }
 
 // isStatus: err is already the caller's answer (a refusal from inside a guarded write).

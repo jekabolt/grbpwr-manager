@@ -137,7 +137,7 @@ func TestLegacyAccountsTeamsMode(t *testing.T) {
 	require.Equal(t, "FailedPrecondition last_owner", refusal(err))
 
 	// Delete of a member: removed from the team (membership and sessions), then the admins row.
-	w.adm.EXPECT().GetAccountWithPermissions(mock.Anything, "bob").Return(&entity.AdminAccount{Admin: entity.Admin{Username: "bob"}}, nil).Once()
+	w.adm.EXPECT().GetAccountWithPermissions(mock.Anything, "bob").Return(&entity.AdminAccount{Admin: entity.Admin{Username: "bob"}}, nil).Twice()
 	w.adm.EXPECT().GetAdminByUsername(mock.Anything, "bob").Return(&entity.Admin{Username: "bob"}, nil).Once()
 	w.adm.EXPECT().SetAccountDisabled(mock.Anything, "bob", true).Return(nil).Once()
 	w.adm.EXPECT().DeleteAdmin(mock.Anything, "bob").Return(nil).Once()
@@ -150,7 +150,7 @@ func TestLegacyAccountsTeamsMode(t *testing.T) {
 	// bob is removed: the old screen does not let him back in — no enable, no rights, no password
 	// (only a new invite brings him back). A disable is still written.
 	bobRow := &entity.AdminAccount{Admin: entity.Admin{Username: "bob", Disabled: true}}
-	w.adm.EXPECT().GetAccountWithPermissions(mock.Anything, "bob").Return(bobRow, nil).Times(4)
+	w.adm.EXPECT().GetAccountWithPermissions(mock.Anything, "bob").Return(bobRow, nil).Times(5)
 	_, err = w.s.SetAccountDisabled(ann, &pb_admin.SetAccountDisabledRequest{Username: "bob", Disabled: false})
 	require.Equal(t, "NotFound not_member", refusal(err))
 	_, err = w.s.UpdateAccountPermissions(ann, &pb_admin.UpdateAccountPermissionsRequest{Username: "bob", Permissions: tasksRead})

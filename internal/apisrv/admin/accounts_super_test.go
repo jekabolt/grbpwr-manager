@@ -60,7 +60,7 @@ func TestUpdateAccountPermissionsSuperOnlyFromSuper(t *testing.T) {
 	t.Run("super promotes someone: the flag reaches the store", func(t *testing.T) {
 		admin := mocks.NewMockAdmin(t)
 		admin.EXPECT().GetAccountWithPermissions(mock.Anything, "kirill").
-			Return(accountOf("kirill", false), nil).Once()
+			Return(accountOf("kirill", false), nil).Twice() // before the guard and under it
 		// Promotion, not demotion: CountSuperAdmins is NOT expected, so ensureNotLastSuper must not run.
 		admin.EXPECT().SetAccountPermissions(mock.Anything, "kirill", true, []entity.AdminPermission(nil)).
 			Return(nil).Once()
@@ -79,7 +79,7 @@ func TestUpdateAccountPermissionsSuperOnlyFromSuper(t *testing.T) {
 	t.Run("accounts:write editing scoped grants is untouched by the guard", func(t *testing.T) {
 		admin := mocks.NewMockAdmin(t)
 		admin.EXPECT().GetAccountWithPermissions(mock.Anything, "anna").
-			Return(accountOf("anna", false), nil).Once()
+			Return(accountOf("anna", false), nil).Twice() // before the guard and under it
 		admin.EXPECT().SetAccountPermissions(mock.Anything, "anna", false,
 			[]entity.AdminPermission{{Section: rbac.SectionOrders, Access: entity.AccessRead}}).
 			Return(nil).Once()
@@ -100,7 +100,7 @@ func TestUpdateAccountPermissionsSuperOnlyFromSuper(t *testing.T) {
 	t.Run("ensureNotLastSuper still refuses to demote the last super", func(t *testing.T) {
 		admin := mocks.NewMockAdmin(t)
 		admin.EXPECT().GetAccountWithPermissions(mock.Anything, "owner").
-			Return(accountOf("owner", true), nil).Once()
+			Return(accountOf("owner", true), nil).Twice() // before the guard and under it
 		admin.EXPECT().CountSuperAdmins(mock.Anything).Return(1, nil).Once()
 		repo := mocks.NewMockRepository(t)
 		repo.EXPECT().Admin().Return(admin)
@@ -268,7 +268,7 @@ func TestOnlyFullAccessMayManageSuperAccount(t *testing.T) {
 		t.Run("full access can "+op.name+" a super", func(t *testing.T) {
 			admin := mocks.NewMockAdmin(t)
 			admin.EXPECT().GetAccountWithPermissions(mock.Anything, "target-super").
-				Return(accountOf("target-super", true), nil).Once()
+				Return(accountOf("target-super", true), nil).Twice() // before the guard and under it (every op)
 			op.allow(admin)
 			repo := mocks.NewMockRepository(t)
 			repo.EXPECT().Admin().Return(admin)
@@ -304,7 +304,7 @@ func TestSetAccountDisabledInvalidatesAuthenticatedToken(t *testing.T) {
 	adminStore.EXPECT().GetAdminByUsername(mock.Anything, "worker").
 		Return(&entity.Admin{Id: 7, Username: "worker"}, nil).Once()
 	adminStore.EXPECT().GetAccountWithPermissions(mock.Anything, "worker").
-		Return(accountOf("worker", false), nil).Once()
+		Return(accountOf("worker", false), nil).Twice() // before the guard and under it
 	adminStore.EXPECT().SetAccountDisabled(mock.Anything, "worker", true).Return(nil).Once()
 	adminStore.EXPECT().GetAdminByUsername(mock.Anything, "worker").
 		Return(&entity.Admin{Id: 7, Username: "worker", Disabled: true}, nil).Once()
@@ -392,4 +392,46 @@ func TestCreateAccountRefusesReservedAIActors(t *testing.T) {
 			})
 		require.NoError(t, err)
 	})
+}
+
+// Codex on #183, finding 6: the target's super flag that decides a write is the one read under the
+// guard. A promotion that lands between the first read and the guard makes the disable or delete a
+// take-out of a super: the last one is kept, and a scoped caller is refused it.
+func TestAccountWriteReadsSuperUnderGuard(t *testing.T) {
+	for _, op := range []struct {
+		name string
+		call func(*Server, context.Context) error
+	}{
+		{"disable", func(s *Server, ctx context.Context) error {
+			_, err := s.SetAccountDisabled(ctx, &pb_admin.SetAccountDisabledRequest{Username: "kirill", Disabled: true})
+			return err
+		}},
+		{"delete", func(s *Server, ctx context.Context) error {
+			_, err := s.DeleteAccount(ctx, &pb_admin.DeleteAccountRequest{Username: "kirill"})
+			return err
+		}},
+	} {
+		t.Run(op.name+": last super kept", func(t *testing.T) {
+			admin := mocks.NewMockAdmin(t)
+			admin.EXPECT().GetAccountWithPermissions(mock.Anything, "kirill").Return(accountOf("kirill", false), nil).Once()
+			admin.EXPECT().GetAccountWithPermissions(mock.Anything, "kirill").Return(accountOf("kirill", true), nil).Once()
+			admin.EXPECT().CountSuperAdmins(mock.Anything).Return(1, nil).Once()
+			repo := mocks.NewMockRepository(t)
+			repo.EXPECT().Admin().Return(admin)
+			s := &Server{repo: repo}
+			err := op.call(s, ctxAs("owner", true, nil))
+			require.Equal(t, codes.FailedPrecondition, status.Code(err), "%v", err)
+		})
+		t.Run(op.name+": scoped caller refused", func(t *testing.T) {
+			admin := mocks.NewMockAdmin(t)
+			admin.EXPECT().GetAccountWithPermissions(mock.Anything, "kirill").Return(accountOf("kirill", false), nil).Once()
+			admin.EXPECT().GetAccountWithPermissions(mock.Anything, "kirill").Return(accountOf("kirill", true), nil).Once()
+			repo := mocks.NewMockRepository(t)
+			repo.EXPECT().Admin().Return(admin)
+			s := &Server{repo: repo}
+			err := op.call(s, ctxAs("writer", false, accountsWrite))
+			require.Equal(t, codes.PermissionDenied, status.Code(err), "%v", err)
+			require.Equal(t, superAccountManageRefusal, status.Convert(err).Message())
+		})
+	}
 }

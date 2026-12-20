@@ -99,7 +99,7 @@ func TestResetAccountPasswordTeamsMode(t *testing.T) {
 
 	t.Run("another team keeps its own admins row", func(t *testing.T) {
 		admin := mocks.NewMockAdmin(t)
-		admin.EXPECT().GetAccountWithPermissions(mock.Anything, "anna").Return(accountOf("anna", false), nil).Once()
+		admin.EXPECT().GetAccountWithPermissions(mock.Anything, "anna").Return(accountOf("anna", false), nil).Twice()
 		admin.EXPECT().ChangePassword(mock.Anything, "anna", mock.AnythingOfType("string")).Return(nil).Once()
 		creds := &fakeTeamOneCreds{}
 		s, _ := teamsServer(t, admin, creds)
@@ -112,7 +112,7 @@ func TestResetAccountPasswordTeamsMode(t *testing.T) {
 
 	t.Run("teams mode off: the admins row as before", func(t *testing.T) {
 		admin := mocks.NewMockAdmin(t)
-		admin.EXPECT().GetAccountWithPermissions(mock.Anything, "anna").Return(accountOf("anna", false), nil).Once()
+		admin.EXPECT().GetAccountWithPermissions(mock.Anything, "anna").Return(accountOf("anna", false), nil).Twice()
 		admin.EXPECT().ChangePassword(mock.Anything, "anna", mock.AnythingOfType("string")).Return(nil).Once()
 		s, inv := teamsServer(t, admin, nil)
 
