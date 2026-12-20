@@ -163,8 +163,9 @@ type TeamInvite struct {
 	// not used).
 	Permissions []byte `db:"permissions"`
 	// Bounced: this invite's own latest letter (written at its last send) never reached the inbox:
-	// it bounced permanently, drew a spam complaint, the provider reported it failed, or the worker
-	// gave up on it (suppressed address, provider refusal, retries used up, team unavailable; X6).
+	// it bounced permanently, drew a spam complaint, the provider reported it failed or — asked, when
+	// no event came — bounced, or the worker gave up on it (suppressed address, provider refusal,
+	// retries used up, team unavailable; X6).
 	// A soft bounce or a letter still retrying is not. Letters of other teams or other invites to
 	// the same address never count.
 	Bounced bool `db:"bounced"`
@@ -173,7 +174,7 @@ type TeamInvite struct {
 // openInviteSelect reads a team's open invites (team id the first argument).
 const openInviteSelect = `SELECT i.id, i.email, i.role, i.created_at, i.expires_at, i.name, i.permissions,
   EXISTS (SELECT 1 FROM platform_email e WHERE e.invite_id = i.id AND e.created_at >= i.created_at
-    AND (e.delivery IN ('bounced', 'complained', 'failed') OR e.status = 'failed')) AS bounced
+    AND (e.delivery IN ('bounced', 'complained', 'failed', 'undelivered') OR e.status = 'failed')) AS bounced
 FROM team_invite i
 WHERE i.team_id = ? AND i.accepted_at IS NULL AND i.revoked_at IS NULL`
 

@@ -64,6 +64,7 @@ func TestInviteFailedLetterShowsBounced(t *testing.T) {
 		{`status = 'sent', delivery = 'delayed', last_error = NULL`, false},
 		{`status = 'sent', delivery = 'soft_bounce', last_error = NULL`, false},
 		{`status = 'sent', delivery = 'failed', last_error = NULL`, true},
+		{`status = 'sent', delivery = 'undelivered', last_error = NULL`, true},
 		{`status = 'failed', delivery = NULL, last_error = 'resend: 422 invalid to'`, true},
 		{`status = 'failed', delivery = NULL, last_error = 'team unavailable'`, true},
 		{`status = 'pending', delivery = NULL, last_error = 'resend: 500'`, false},

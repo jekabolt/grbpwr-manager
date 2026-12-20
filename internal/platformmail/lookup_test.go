@@ -21,10 +21,14 @@ type lookupSender struct {
 	errs  map[string]error       // provider id → the lookup's error
 	fail  error                  // every lookup fails with this
 	asked []string               // provider ids asked about, in order
+	onAsk func()                 // runs while the provider is being asked
 }
 
 func (f *lookupSender) LastEvent(_ context.Context, id string) (LetterState, error) {
 	f.asked = append(f.asked, id)
+	if f.onAsk != nil {
+		f.onAsk()
+	}
 	if f.fail != nil {
 		return LetterState{}, f.fail
 	}
@@ -59,6 +63,26 @@ func newLookupRig(t *testing.T, st *platformstore.Store) *lookupRig {
 	w.SetClock(func() time.Time { return r.now })
 	r.w = w
 	return r
+}
+
+// worker is another instance of the service on the same outbox and clock, with its own memory.
+func (r *lookupRig) worker() *Worker {
+	r.t.Helper()
+	w, err := New(r.st.DB(), r.fs, Config{Enabled: true, From: "lekalo <no-reply@lekalo.studio>", BaseDomain: "beta.lekalo.studio"})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	w.SetClock(func() time.Time { return r.now })
+	return w
+}
+
+func (r *lookupRig) step(to string) int {
+	r.t.Helper()
+	var n int
+	if err := r.st.DB().Get(&n, `SELECT lookup_n FROM platform_email WHERE to_email = ? ORDER BY id DESC LIMIT 1`, to); err != nil {
+		r.t.Fatal(err)
+	}
+	return n
 }
 
 // send enqueues one letter, lets the worker send it now and returns the provider's id of it.
@@ -127,7 +151,7 @@ func TestDeliveryLookup(t *testing.T) {
 			t.Fatalf("bounce: asked %d, changed %d, err %v", len(r.fs.asked), c, err)
 		}
 		// A bounce of an unknown kind marks the letter and leaves the address off the list.
-		if d, s := r.delivery(to), suppressionOf(t, st, to); d != DeliveryBounced || s != "" {
+		if d, s := r.delivery(to), suppressionOf(t, st, to); d != DeliveryUndelivered || s != "" {
 			t.Fatalf("after the bounce: delivery %q, suppression %q", d, s)
 		}
 		if _, err := r.at(start, 7*time.Hour, 3); err != nil || len(r.fs.asked) != 3 {
@@ -161,7 +185,7 @@ func TestDeliveryLookup(t *testing.T) {
 			{"opened", DeliveryDelivered, ""},
 			{"clicked", DeliveryDelivered, ""},
 			{"delivery_delayed", DeliveryDelayed, ""},
-			{"bounced", DeliveryBounced, ""},
+			{"bounced", DeliveryUndelivered, ""},
 			{"suppressed", DeliveryBounced, ReasonBounce},
 			{"complained", DeliveryComplained, ReasonComplaint},
 			{"failed", DeliveryFailed, ""},
@@ -197,19 +221,23 @@ func TestDeliveryLookup(t *testing.T) {
 		r.send("old@x.test", "invite")
 		r.send("soft@x.test", "invite")
 		r.send("hard@x.test", "invite")
+		r.send("asked@x.test", "invite")
+		r.send("done@x.test", "invite")
 		r.send("failed@x.test", "invite")
 		for _, q := range []string{
 			`UPDATE platform_email SET provider_id = NULL WHERE to_email = 'noid@x.test'`,
 			`UPDATE platform_email SET sent_at = sent_at - INTERVAL 25 HOUR WHERE to_email = 'old@x.test'`,
 			`UPDATE platform_email SET delivery = 'soft_bounce' WHERE to_email = 'soft@x.test'`,
 			`UPDATE platform_email SET delivery = 'bounced' WHERE to_email = 'hard@x.test'`,
+			`UPDATE platform_email SET delivery = 'undelivered' WHERE to_email = 'asked@x.test'`,
+			`UPDATE platform_email SET lookup_n = 5 WHERE to_email = 'done@x.test'`,
 			`UPDATE platform_email SET status = 'failed' WHERE to_email = 'failed@x.test'`,
 		} {
 			if _, err := st.DB().Exec(q); err != nil {
 				t.Fatal(err)
 			}
 		}
-		for _, age := range []time.Duration{4 * time.Minute, 20 * time.Minute, 2 * time.Hour} {
+		for _, age := range []time.Duration{4 * time.Minute, 20 * time.Minute, 2 * time.Hour, 23*time.Hour + time.Minute} {
 			if c, err := r.at(start, age, 3); err != nil || c != 0 {
 				t.Fatalf("at %s: changed %d, err %v", age, c, err)
 			}
@@ -219,23 +247,150 @@ func TestDeliveryLookup(t *testing.T) {
 		}
 	})
 
-	t.Run("an event that came meanwhile stays", func(t *testing.T) {
+	t.Run("a letter that waited in the queue for days before it was sent is asked about all the same", func(t *testing.T) {
 		r := newLookupRig(t, st)
+		start := r.now
+		const to = "waited@x.test"
+		id := r.send(to, "invite")
+		if _, err := st.DB().Exec(`UPDATE platform_email SET created_at = created_at - INTERVAL 6 DAY WHERE to_email = ?`, to); err != nil {
+			t.Fatal(err)
+		}
+		r.fs.state[id] = LetterState{LastEvent: "bounced", To: []string{to}}
+		if c, err := r.at(start, 22*time.Hour, 1); err != nil || c != 1 || r.delivery(to) != DeliveryUndelivered {
+			t.Fatalf("changed %d, delivery %q, err %v", c, r.delivery(to), err)
+		}
+	})
+
+	t.Run("a letter first seen late skips the questions it is too old for", func(t *testing.T) {
+		r := newLookupRig(t, st)
+		start := r.now
+		const to = "seenlate@x.test"
+		id := r.send(to, "invite")
+		r.fs.state[id] = LetterState{LastEvent: "sent", To: []string{to}}
+		// Nobody looked for seven hours (the service was down, or the lookup is new).
+		if _, err := r.at(start, 7*time.Hour, 1); err != nil || len(r.fs.asked) != 1 || r.step(to) != 4 {
+			t.Fatalf("first: asked %d, step %d, err %v", len(r.fs.asked), r.step(to), err)
+		}
+		for age := 7*time.Hour + time.Minute; age < 23*time.Hour; age += 7 * time.Minute {
+			if _, err := r.at(start, age, 1); err != nil || len(r.fs.asked) != 1 {
+				t.Fatalf("at %s: asked %d, err %v", age, len(r.fs.asked), err)
+			}
+		}
+		if _, err := r.at(start, 23*time.Hour+time.Minute, 1); err != nil || len(r.fs.asked) != 2 || r.step(to) != len(lookupAges) {
+			t.Fatalf("last: asked %d, step %d, err %v", len(r.fs.asked), r.step(to), err)
+		}
+	})
+
+	t.Run("two instances and a restart ask once per step between them", func(t *testing.T) {
+		r := newLookupRig(t, st)
+		start := r.now
+		const to = "shared@x.test"
+		id := r.send(to, "invite")
+		r.fs.state[id] = LetterState{LastEvent: "sent", To: []string{to}}
+		other := r.worker()
+		for age := time.Minute; age <= 26*time.Hour; age += time.Minute {
+			r.now = start.Add(age)
+			if age == 2*time.Hour {
+				other = r.worker() // restarted: its memory is gone
+			}
+			// Both read the same due letter before either asks.
+			for _, w := range []*Worker{r.w, other} {
+				w.lookup.queue, w.lookup.readAt = nil, time.Time{}
+				if err := w.readLookups(context.Background(), r.now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, w := range []*Worker{r.w, other} {
+				if _, err := w.lookupOne(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if len(r.fs.asked) != len(lookupAges) {
+			t.Fatalf("two instances asked %d times, want %d", len(r.fs.asked), len(lookupAges))
+		}
+	})
+
+	t.Run("an event that came meanwhile stays", func(t *testing.T) {
+		// While the provider is being asked.
+		r := newLookupRig(t, st)
+		start := r.now
 		const to = "race@x.test"
 		id := r.send(to, "invite")
 		r.fs.state[id] = LetterState{LastEvent: "delivered", To: []string{to}}
+		r.fs.onAsk = func() {
+			if _, err := st.DB().Exec(`UPDATE platform_email SET delivery = 'soft_bounce' WHERE to_email = ?`, to); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if c, err := r.at(start, 4*time.Minute, 1); err != nil || c != 0 || len(r.fs.asked) != 1 {
+			t.Fatalf("changed %d, asked %d, err %v", c, len(r.fs.asked), err)
+		}
+		if d := r.delivery(to); d != DeliverySoftBounce {
+			t.Fatalf("delivery = %q, the event's outcome was overwritten", d)
+		}
+
+		// Between the reading and the asking: the provider is not asked at all.
+		r = newLookupRig(t, st)
+		id = r.send(to, "invite")
+		r.fs.state[id] = LetterState{LastEvent: "complained", To: []string{to}}
 		r.now = r.now.Add(4 * time.Minute)
 		if err := r.w.readLookups(context.Background(), r.w.clock()); err != nil || len(r.w.lookup.queue) != 1 {
 			t.Fatalf("queue = %d, %v", len(r.w.lookup.queue), err)
 		}
-		if _, err := st.DB().Exec(`UPDATE platform_email SET delivery = 'soft_bounce' WHERE to_email = ?`, to); err != nil {
+		if _, err := st.DB().Exec(`UPDATE platform_email SET delivery = 'delivered' WHERE to_email = ?`, to); err != nil {
 			t.Fatal(err)
 		}
-		if c, err := r.w.lookupOne(context.Background()); err != nil || c || len(r.fs.asked) != 1 {
+		if c, err := r.w.lookupOne(context.Background()); err != nil || c || len(r.fs.asked) != 0 {
 			t.Fatalf("changed %t, asked %d, err %v", c, len(r.fs.asked), err)
 		}
-		if d := r.delivery(to); d != DeliverySoftBounce {
-			t.Fatalf("delivery = %q, the event's outcome was overwritten", d)
+		if d, sup := r.delivery(to), suppressionOf(t, st, to); d != DeliveryDelivered || sup != "" {
+			t.Fatalf("delivery %q, suppression %q", d, sup)
+		}
+	})
+
+	t.Run("an event replaces a looked-up bounce; a looked-up refusal or complaint stays", func(t *testing.T) {
+		h, err := NewEventHandler(st.DB(), "whsec_"+strings.Repeat("A", 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range []struct {
+			name, last, typ, bounce string
+			delivery, suppressed    string
+		}{
+			{"delivered after all", "bounced", "email.delivered", "", DeliveryDelivered, ""},
+			{"a soft bounce", "bounced", "email.bounced", "Transient", DeliverySoftBounce, ""},
+			{"a permanent bounce", "bounced", "email.bounced", "Permanent", DeliveryBounced, ReasonBounce},
+			{"a complaint", "bounced", "email.complained", "", DeliveryComplained, ReasonComplaint},
+			{"delivered against a refusal", "suppressed", "email.delivered", "", DeliveryBounced, ReasonBounce},
+			{"delivered against a complaint", "complained", "email.delivered", "", DeliveryComplained, ReasonComplaint},
+		} {
+			r := newLookupRig(t, st)
+			start := r.now
+			const to = "later@x.test"
+			id := r.send(to, "invite")
+			r.fs.state[id] = LetterState{LastEvent: c.last, To: []string{to}}
+			if n, err := r.at(start, 4*time.Minute, 1); err != nil || n != 1 {
+				t.Fatalf("%s: lookup changed %d, err %v", c.name, n, err)
+			}
+			var before time.Time
+			if err := st.DB().Get(&before, `SELECT delivery_at FROM platform_email WHERE to_email = ?`, to); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.Apply(context.Background(), c.typ, id, []string{to}, c.bounce, start.Add(9*time.Minute)); err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			if d, sup := r.delivery(to), suppressionOf(t, st, to); d != c.delivery || sup != c.suppressed {
+				t.Errorf("%s: delivery %q (want %q), suppression %q (want %q)", c.name, d, c.delivery, sup, c.suppressed)
+			}
+			var after time.Time
+			if err := st.DB().Get(&after, `SELECT delivery_at FROM platform_email WHERE to_email = ?`, to); err != nil {
+				t.Fatal(err)
+			}
+			// The outcome that stays keeps its own time.
+			if kept := c.last != "bounced"; kept != after.Equal(before) {
+				t.Errorf("%s: delivery_at %s → %s", c.name, before, after)
+			}
 		}
 	})
 
@@ -304,15 +459,20 @@ func TestDeliveryLookup(t *testing.T) {
 		start := r.now
 		gone := r.send("gone@x.test", "invite")
 		other := r.send("mine@x.test", "invite")
+		nobody := r.send("nobody@x.test", "invite")
 		r.fs.errs[gone] = ErrLookupUnknown
 		r.fs.state[other] = LetterState{LastEvent: "bounced", To: []string{"somebody-else@x.test"}}
+		r.fs.state[nobody] = LetterState{LastEvent: "complained"} // an answer that names no recipient
 		for _, age := range []time.Duration{4 * time.Minute, 20 * time.Minute, 2 * time.Hour, 7 * time.Hour} {
 			if c, err := r.at(start, age, 3); err != nil || c != 0 {
 				t.Fatalf("at %s: changed %d, err %v", age, c, err)
 			}
 		}
-		if len(r.fs.asked) != 2 || r.delivery("gone@x.test") != "" || r.delivery("mine@x.test") != "" {
-			t.Fatalf("asked %v, deliveries %q %q", r.fs.asked, r.delivery("gone@x.test"), r.delivery("mine@x.test"))
+		if len(r.fs.asked) != 3 || r.delivery("gone@x.test") != "" || r.delivery("mine@x.test") != "" || r.delivery("nobody@x.test") != "" {
+			t.Fatalf("asked %v, deliveries %q %q %q", r.fs.asked, r.delivery("gone@x.test"), r.delivery("mine@x.test"), r.delivery("nobody@x.test"))
+		}
+		if sup := suppressionOf(t, st, "nobody@x.test"); sup != "" {
+			t.Fatalf("an answer without a recipient listed the address: %q", sup)
 		}
 	})
 
@@ -355,45 +515,50 @@ func TestDeliveryLookup(t *testing.T) {
 	})
 }
 
-// The people screen's «not delivered» reads the invite's own letter: a looked-up bounce shows there.
-func TestDeliveryLookupMarksTheInvite(t *testing.T) {
+// A looked-up bounce is recorded with its time; the people screen's «not delivered» reads it
+// (platformstore: TestInviteFailedLetterShowsBounced).
+func TestDeliveryLookupRecordsTheBounce(t *testing.T) {
 	st := openOutbox(t)
 	r := newLookupRig(t, st)
 	start := r.now
 	const to = "invitee@x.test"
 	id := r.send(to, "invite")
-	var bounced int
-	q := `SELECT COUNT(*) FROM platform_email e WHERE e.to_email = ? AND (e.delivery IN ('bounced', 'complained', 'failed') OR e.status = 'failed')`
-	if err := st.DB().Get(&bounced, q, to); err != nil || bounced != 0 {
-		t.Fatalf("before: %d, %v", bounced, err)
-	}
 	r.fs.state[id] = LetterState{LastEvent: "bounced", To: []string{to}}
 	if c, err := r.at(start, 4*time.Minute, 1); err != nil || c != 1 {
 		t.Fatalf("changed %d, err %v", c, err)
 	}
-	if err := st.DB().Get(&bounced, q, to); err != nil || bounced != 1 {
-		t.Fatalf("after: %d, %v", bounced, err)
+	var row struct {
+		Delivery string       `db:"delivery"`
+		At       sql.NullTime `db:"delivery_at"`
 	}
-	var at sql.NullTime
-	if err := st.DB().Get(&at, `SELECT delivery_at FROM platform_email WHERE to_email = ?`, to); err != nil || !at.Valid {
-		t.Fatalf("delivery_at = %v, %v", at, err)
+	if err := st.DB().Get(&row, `SELECT delivery, delivery_at FROM platform_email WHERE to_email = ?`, to); err != nil {
+		t.Fatal(err)
+	}
+	if row.Delivery != DeliveryUndelivered || !row.At.Valid {
+		t.Fatalf("row = %+v", row)
 	}
 }
 
 func TestLookupAgesAndStates(t *testing.T) {
-	for _, c := range []struct{ age, next time.Duration }{
-		{0, 3 * time.Minute}, {3 * time.Minute, 15 * time.Minute}, {4 * time.Minute, 15 * time.Minute},
-		{5 * time.Hour, 6 * time.Hour}, {6 * time.Hour, 23 * time.Hour}, {23 * time.Hour, lookupNever}, {30 * time.Hour, lookupNever},
+	for _, c := range []struct {
+		age  time.Duration
+		step int
+	}{
+		{0, 0}, {3*time.Minute - time.Second, 0}, {3 * time.Minute, 1}, {4 * time.Minute, 1}, {15 * time.Minute, 2},
+		{5 * time.Hour, 3}, {6 * time.Hour, 4}, {23 * time.Hour, 5}, {30 * time.Hour, 5},
 	} {
-		if got := nextLookupAge(c.age); got != c.next {
-			t.Errorf("nextLookupAge(%s) = %s, want %s", c.age, got, c.next)
+		if got := lookupStep(c.age); got != c.step {
+			t.Errorf("lookupStep(%s) = %d, want %d", c.age, got, c.step)
 		}
 	}
 	if lookupAges[len(lookupAges)-1] >= lookupWindow {
 		t.Fatal("the last asking falls outside the window")
 	}
-	// A bounce of an unknown kind never puts an address on the list by itself.
-	if d, reason, ok := classifyLastEvent(" Bounced "); !ok || d != DeliveryBounced || reason != "" {
+	if want := "CASE lookup_n WHEN 0 THEN 180000000 WHEN 1 THEN 900000000 WHEN 2 THEN 3600000000 WHEN 3 THEN 21600000000 WHEN 4 THEN 82800000000 END"; lookupDueSQL != want {
+		t.Fatalf("lookupDueSQL = %s", lookupDueSQL)
+	}
+	// A bounce of an unknown kind is never the hard outcome and never lists an address by itself.
+	if d, reason, ok := classifyLastEvent(" Bounced "); !ok || d != DeliveryUndelivered || reason != "" || hardDelivery(d) {
 		t.Fatalf("bounced = %q %q %t", d, reason, ok)
 	}
 	if _, _, ok := classifyLastEvent("sent"); ok {
