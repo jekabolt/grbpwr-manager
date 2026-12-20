@@ -592,7 +592,8 @@ func TestColourwayT45LegacyUpdateProductPinsTheToken(t *testing.T) {
 
 // Dictionaries rework: a colourway with a name and nothing else is filed under UNK, prints its own
 // name, mints its token from that name and publishes (the family is no publication gate). An
-// update that names no family keeps the stored one — a development-only hex moves nothing, nor does
+// update that names no family keeps the stored one — a development-only hex moves no hand-picked
+// family (UNK is not one: TestColourwayDictUnkTakesNearestOnDevelopmentOnlyHex), nor does
 // a merchandising save that re-sends the same hex, even when the stored family (picked by hand) is
 // not the nearest — and moves it to the nearest family only when the write changes the main hex
 // (UNK + its first main hex included); the own name and the token stay throughout.
@@ -663,6 +664,51 @@ func TestColourwayDictNameOnlyIsFiledUnderUnkAndPublishes(t *testing.T) {
 	var sku string
 	require.NoError(t, testDB.QueryRowContext(ctx, `SELECT sku FROM product WHERE id = ?`, id).Scan(&sku))
 	require.Regexp(t, `^SS26-[0-9]{5}-MDT$`, sku)
+}
+
+// Dictionaries rework: a colourway created with a name and no hex sits under UNK; its first main hex
+// usually arrives through the palette editor's development-only write, and that write files it under
+// the nearest family (UNK is a placeholder, never a hand-picked family). The token and the own name
+// stay. A hand-picked family is still never touched by a development-only palette write.
+// MUTATION: drop the prd == nil family write in UpdateColorway — the colourway stays UNK.
+func TestColourwayDictUnkTakesNearestOnDevelopmentOnlyHex(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	s := t45Store(ctx, t)
+	mediaID, langID, prices := commonWriteTestFixtures(ctx, t, s)
+	styleID := insertSeasonedTestStyle(ctx, t, "DUNH", "SS", "SS26", 2026)
+
+	name := "Coal"
+	id, err := s.Products().CreateColorway(ctx, styleID,
+		newColorwayInsert(entity.ColorCodeUnknown, name, "DUNH", mediaID, langID, prices),
+		[]int{mediaID}, []entity.ColorwayTagInsert{}, prices, &entity.ColorwayDevelopmentPatch{Name: &name})
+	require.NoError(t, err)
+	t45DeleteProduct(t, id)
+	before := t45ReadRow(ctx, t, id)
+	require.Equal(t, entity.ColorCodeUnknown, before.ColorCode)
+	require.False(t, before.DevHx.Valid && before.DevHx.String != "", "created without a hex")
+
+	// The palette editor: development only, the main colour's hex stated for the first time.
+	v, err := s.Products().UpdateColorway(ctx, id, t45LockVersion(ctx, t, styleID), nil, nil, nil, nil,
+		&entity.ColorwayDevelopmentPatch{Colours: []entity.ColorwayColour{{Label: "coal", Hex: "#050505"}}})
+	require.NoError(t, err)
+	row := t45ReadRow(ctx, t, id)
+	require.Equal(t, "BLK", row.ColorCode, "UNK moves to the family nearest to its first main hex")
+	require.Equal(t, before.Token, row.Token, "the token never moves with the family")
+	require.Equal(t, "Coal", row.Color, "the display name stays the colourway's own name")
+	require.Equal(t, "#050505", row.DevHx.String)
+
+	// Filed by hand under a family that is not the nearest: a development-only palette write that
+	// changes the main hex leaves it alone.
+	_, err = testDB.ExecContext(ctx, `UPDATE product SET color_code = 'NAV' WHERE id = ?`, id)
+	require.NoError(t, err)
+	_, err = s.Products().UpdateColorway(ctx, id, v, nil, nil, nil, nil,
+		&entity.ColorwayDevelopmentPatch{Colours: []entity.ColorwayColour{{Label: "chalk", Hex: "#FAFAFA"}}})
+	require.NoError(t, err)
+	row = t45ReadRow(ctx, t, id)
+	require.Equal(t, "NAV", row.ColorCode, "a development-only write never touches a hand-picked family")
+	require.Equal(t, before.Token, row.Token)
+	require.Equal(t, "Coal", row.Color)
 }
 
 // Dictionaries rework (review of 9b29a33): the cached dictionary is the one the family is computed

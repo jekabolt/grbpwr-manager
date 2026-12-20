@@ -26,6 +26,7 @@ func familyTestDictionary() []entity.Color {
 // under BLU (nearest NAV) must survive a save that re-sends their palette.
 // MUTATION: drop the same-hex comparison — the re-sent cases move to OFW / NAV.
 // MUTATION: treat a NULL stored hex as «same» — the UNK case stays UNK.
+// MUTATION: drop the UNK case — «UNK + same hex re-sent» stays UNK.
 func TestStoredFamilyOnUpdate(t *testing.T) {
 	dict := familyTestDictionary()
 	str := func(s string) *string { return &s }
@@ -49,6 +50,13 @@ func TestStoredFamilyOnUpdate(t *testing.T) {
 		{"UNK, blank stored hex, first dev_hex", entity.ColorCodeUnknown, "  ", &entity.ColorwayDevelopmentPatch{DevHex: str("#1A2238")}, "NAV"},
 		{"hex cleared: nothing to compare, stored stays", "WHT", "#F5F5F0", &entity.ColorwayDevelopmentPatch{DevHex: str("")}, "WHT"},
 		{"malformed new hex: stored stays", "WHT", "#F5F5F0", palette("nope"), "WHT"},
+		{"UNK + same hex re-sent: nearest (UNK is never hand-picked)", entity.ColorCodeUnknown, "#F5F5F0", palette("#F5F5F0"), "OFW"},
+		{"UNK + same dev_hex re-sent, other case: nearest", entity.ColorCodeUnknown, "#1A2238", &entity.ColorwayDevelopmentPatch{DevHex: str(" #1a2238 ")}, "NAV"},
+		{"UNK + a write that states no main hex: UNK", entity.ColorCodeUnknown, "#F5F5F0", &entity.ColorwayDevelopmentPatch{Name: str("x")}, entity.ColorCodeUnknown},
+		{"UNK + no patch: UNK", entity.ColorCodeUnknown, "", nil, entity.ColorCodeUnknown},
+		{"UNK + stated blank hex: UNK", entity.ColorCodeUnknown, "#F5F5F0", &entity.ColorwayDevelopmentPatch{DevHex: str("  ")}, entity.ColorCodeUnknown},
+		{"UNK + blank palette hex: UNK", entity.ColorCodeUnknown, "", palette(""), entity.ColorCodeUnknown},
+		{"UNK + malformed hex: UNK", entity.ColorCodeUnknown, "#F5F5F0", palette("nope"), entity.ColorCodeUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sh := stored(tc.storedHex)
@@ -60,4 +68,17 @@ func TestStoredFamilyOnUpdate(t *testing.T) {
 			}
 		})
 	}
+
+	// UNK with a hex but nothing to compare it with (every family archived or hex-less) stays UNK.
+	t.Run("UNK + no comparable family: UNK", func(t *testing.T) {
+		archived := sql.NullTime{Valid: true}
+		none := []entity.Color{
+			{ID: 1, Code: "BLK", Name: "black", Hex: sql.NullString{String: "#000000", Valid: true}, ArchivedAt: archived},
+			{ID: 2, Code: "WHT", Name: "white"},
+			{ID: 99, Code: entity.ColorCodeUnknown, Name: "unknown"},
+		}
+		if got := storedFamilyOnUpdate(entity.ColorCodeUnknown, sql.NullString{}, palette("#0B0B0B"), none); got != entity.ColorCodeUnknown {
+			t.Fatalf("family %s, want %s", got, entity.ColorCodeUnknown)
+		}
+	})
 }
