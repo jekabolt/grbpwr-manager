@@ -80,12 +80,7 @@ var (
 	grantEverything []string
 	// grantWorkshop is the people screen's "workshop" zone with the shared sections every member has
 	// and dictionaries: no shop, no money (analytics, accounting).
-	grantWorkshop = []string{
-		rbac.SectionTasks, rbac.SectionFiles, rbac.SectionContent,
-		rbac.SectionModels, rbac.SectionFittings, rbac.SectionTechCards, rbac.SectionInventory,
-		rbac.SectionProduction, rbac.SectionCosting,
-		rbac.SectionDictionaries,
-	}
+	grantWorkshop = rbac.WorkshopSections
 )
 
 // newMemberGrant is the one place that says what a new member gets: an invite that names no rights

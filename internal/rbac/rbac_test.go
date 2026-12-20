@@ -458,3 +458,23 @@ func TestAltNeedsTheSameAccess(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkshopOnly(t *testing.T) {
+	got := WorkshopOnly([]entity.AdminPermission{
+		{Section: SectionProducts, Access: entity.AccessWrite},
+		{Section: SectionTasks, Access: entity.AccessRead},
+		{Section: SectionAccounting, Access: entity.AccessWrite},
+		{Section: SectionCosting, Access: entity.AccessWrite},
+	})
+	if len(got) != 2 || got[0].Section != SectionTasks || got[0].Access != entity.AccessRead || got[1].Section != SectionCosting {
+		t.Fatalf("WorkshopOnly = %v", got)
+	}
+	for _, sec := range WorkshopSections {
+		if !ValidSection(sec) {
+			t.Fatalf("workshop section %q unknown", sec)
+		}
+	}
+	if len(WorkshopOnly(nil)) != 0 {
+		t.Fatal("nil grants")
+	}
+}
