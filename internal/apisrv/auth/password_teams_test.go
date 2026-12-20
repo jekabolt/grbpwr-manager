@@ -479,6 +479,18 @@ func TestCreateTeamsModeLinks(t *testing.T) {
 	require.True(t, creds.users["v"].teamOne)
 }
 
+// The master-password delete is closed in teams mode: no admins row goes without its membership
+// (Codex on #183, finding 4). The mock is strict: DeleteAdmin is never called.
+func TestDeleteClosedInTeamsMode(t *testing.T) {
+	srv, as, _, _ := passwordServer(t)
+	for _, pw := range []string{masterPassword, "wrong"} {
+		_, err := srv.Delete(context.Background(), &pb_auth.DeleteRequest{MasterPassword: pw, Username: "u"})
+		require.Equal(t, codes.FailedPrecondition, status.Code(err))
+		require.Equal(t, "teams_mode", status.Convert(err).Message())
+	}
+	as.AssertNotCalled(t, "DeleteAdmin", mock.Anything, mock.Anything)
+}
+
 // The old door that sets someone else's team #1 password (the accounts screen's reset) goes
 // through the guarded set with the account guard, says who and which door, and answers its
 // refusals as the people screen does. An account created over an existing person's handle (the

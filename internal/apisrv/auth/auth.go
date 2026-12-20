@@ -453,8 +453,13 @@ func (s *Server) Create(ctx context.Context, req *auth.CreateRequest) (*auth.Cre
 
 }
 
-// Delete deletes a user.
+// Delete deletes a user. Outside teams mode only: there an account is a team member and leaves by
+// the team screen (the account guard, the last-owner rule, the membership with it), never by a
+// master-password call on its admins row (Codex on #183, finding 4).
 func (s *Server) Delete(ctx context.Context, req *auth.DeleteRequest) (*auth.DeleteResponse, error) {
+	if s.creds != nil || s.teamsMode() {
+		return nil, status.Error(codes.FailedPrecondition, "teams_mode")
+	}
 	// Gated by the master password (no per-account secret to guess) — throttle
 	// per IP to stop online guessing of the master password.
 	ip := middleware.GetClientIP(ctx)
