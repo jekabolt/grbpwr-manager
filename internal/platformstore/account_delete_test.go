@@ -270,3 +270,36 @@ func TestDeleteAccountKeepsWorkingOwner(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+// Codex on #183, finding 7: an owner disabled on the platform is no owner left behind, even with an
+// enabled super admins row (the mirror says yes): demoting or removing the other owner is refused,
+// and the team list marks them not live.
+func TestLastOwnerIgnoresDisabledAccount(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	seedConsole(t, st)
+	execAll(t, st, `UPDATE team_member SET role = 'owner' WHERE team_id = 2 AND user_id = 102`,
+		`UPDATE platform_user SET status = 'disabled' WHERE id = 102`)
+	now := time.Now().UTC()
+	p := platformstore.MemberChangeParams{TeamID: 2, UserID: 101, Actor: platformstore.Actor{UserID: 101},
+		MirrorOwners: platformstore.Mirror(101, 102), Now: now}
+	if _, err := st.SetMemberRole(ctx, p, "member"); !errors.Is(err, platformstore.ErrLastOwner) {
+		t.Fatalf("demote: got %v, want last owner", err)
+	}
+	if _, err := st.RemoveMember(ctx, p); !errors.Is(err, platformstore.ErrLastOwner) {
+		t.Fatalf("leave: got %v, want last owner", err)
+	}
+	ms, err := st.TeamMembers(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range ms {
+		if m.Live != (m.UserID == 101) {
+			t.Fatalf("%s live=%v", m.Handle, m.Live)
+		}
+	}
+	execAll(t, st, `UPDATE platform_user SET status = 'active' WHERE id = 102`)
+	if _, err := st.SetMemberRole(ctx, p, "member"); err != nil {
+		t.Fatalf("with bob live: %v", err)
+	}
+}

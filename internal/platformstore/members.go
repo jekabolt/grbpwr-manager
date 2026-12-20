@@ -459,10 +459,22 @@ func (s *Store) changeMember(ctx context.Context, p MemberChangeParams, role str
 		}
 		// Then every owner row of the team: two owners demoting each other at once are serialised,
 		// so the last-owner rule cannot be raced.
-		var owners []int64
-		if err := tx.SelectContext(ctx, &owners, `SELECT user_id FROM team_member
-WHERE team_id = ? AND role = 'owner' AND status = 'active' FOR UPDATE`, teamID); err != nil {
+		// Only an owner with an active platform account counts as one left behind (Codex on #183,
+		// finding 7); every owner row is locked all the same.
+		var ownerRows []struct {
+			UserID int64 `db:"user_id"`
+			Live   bool  `db:"live"`
+		}
+		if err := tx.SelectContext(ctx, &ownerRows, `SELECT m.user_id, u.status = 'active' AS live
+FROM team_member m JOIN platform_user u ON u.id = m.user_id
+WHERE m.team_id = ? AND m.role = 'owner' AND m.status = 'active' FOR UPDATE OF m`, teamID); err != nil {
 			return fmt.Errorf("platformstore: lock owners: %w", err)
+		}
+		var owners []int64
+		for _, o := range ownerRows {
+			if o.Live || o.UserID == userID {
+				owners = append(owners, o.UserID)
+			}
 		}
 		if err := checkActorTx(ctx, tx, teamID, p.Actor); err != nil {
 			return err

@@ -235,6 +235,9 @@ type ConsoleMember struct {
 	// NoCreator: the team's recorded creator is no longer live (no longer an active member with an
 	// active account). An empty record is not NoCreator: it guards nobody.
 	NoCreator bool `db:"no_creator"`
+	// Live: the member's platform account is active. A person disabled on the platform is never
+	// counted as an owner who can work (Codex on #183, finding 7), whatever their admins row says.
+	Live bool `db:"live"`
 }
 
 // Username is the member's effective @username: the public one, else the handle.
@@ -251,7 +254,8 @@ func (s *Store) TeamMembers(ctx context.Context, teamID int64) ([]ConsoleMember,
 	if err := s.db.SelectContext(ctx, &out, `SELECT m.user_id, u.handle, u.email, m.role,
  (SELECT MAX(us.last_seen_at) FROM user_session us WHERE us.user_id = m.user_id AND us.team_id = m.team_id) AS last_seen_at,
  u.first_name, u.last_name, u.public_username, a.sha256 AS avatar_sha,
- COALESCE(t.created_by = m.user_id, FALSE) AS creator, (t.created_by IS NOT NULL AND `+liveCreatorSQL+` IS NULL) AS no_creator
+ COALESCE(t.created_by = m.user_id, FALSE) AS creator, (t.created_by IS NOT NULL AND `+liveCreatorSQL+` IS NULL) AS no_creator,
+ u.status = 'active' AS live
 FROM team_member m JOIN platform_user u ON u.id = m.user_id
 JOIN team t ON t.id = m.team_id
 LEFT JOIN account_avatar a ON a.user_id = u.id

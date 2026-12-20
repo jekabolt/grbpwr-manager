@@ -848,7 +848,7 @@ func (s *Server) mirrorOwners(ctx context.Context, p peopleCtx, target string) (
 	}
 	var out []int64
 	for _, m := range members {
-		if m.Role != roleOwner || strings.EqualFold(m.Handle, target) {
+		if m.Role != roleOwner || !m.Live || strings.EqualFold(m.Handle, target) {
 			continue
 		}
 		acc, err := s.repo.Admin().GetAdminByUsername(ctx, m.Handle)
