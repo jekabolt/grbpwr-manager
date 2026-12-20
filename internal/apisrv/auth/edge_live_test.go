@@ -98,7 +98,8 @@ func TestEdgeRequestedTeamMustBeTheTokenTeam(t *testing.T) {
 		}
 	}
 	bad := []struct{ name, tok, origin, host, xteam string }{
-		{"base origin without X-Team", acme, baseOrigin, "lekalo.studio", ""},
+		{"base origin without X-Team", acme, baseOrigin, "acme.lekalo.studio", ""},
+		{"base origin with blank X-Team", acme, baseOrigin, "acme.lekalo.studio", "   "},
 		{"base origin, X-Team of B", acme, baseOrigin, "lekalo.studio", "grbpwr"},
 		{"team-A token, X-Team of B", acme, "", "", "grbpwr"},
 		{"team-A token on B's host", acme, "", "grbpwr.lekalo.studio", ""},

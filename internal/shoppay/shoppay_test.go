@@ -39,6 +39,74 @@ func TestAdminURLStyles(t *testing.T) {
 	}
 }
 
+func TestSubdomainStyleStripeReturnPreservesLegacyReference(t *testing.T) {
+	original := platformurl.WorkspaceStyle
+	t.Cleanup(func() { platformurl.WorkspaceStyle = original })
+	platformurl.WorkspaceStyle = platformurl.SubdomainStyle
+
+	for _, tt := range []struct {
+		name, path, want string
+	}{
+		{"ordinary path", "/shop", "https://alpha.example.com/shop?stripe=cancelled"},
+		{"dot segment", "/shop/../settings", "https://alpha.example.com/shop/../settings?stripe=cancelled"},
+		{"double slash", "/shop//settings", "https://alpha.example.com/shop//settings?stripe=cancelled"},
+		{"trailing question mark", "/shop?", "https://alpha.example.com/shop?&stripe=cancelled"},
+		{"existing query", "/shop?tab=pay", "https://alpha.example.com/shop?tab=pay&stripe=cancelled"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newRig(t)
+			raw, err := r.svc.StartConnect(context.Background(), r.team(teamA), ownerA, false, tt.path)
+			if err != nil {
+				t.Fatalf("StartConnect(%q): %v", tt.path, err)
+			}
+			_, q := stateOf(t, raw)
+			rec := callback(r, url.Values{"state": {q.Get("state")}, "error": {"access_denied"}})
+			if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != tt.want {
+				t.Fatalf("callback: %d %q, want %q", rec.Code, rec.Header().Get("Location"), tt.want)
+			}
+		})
+	}
+}
+
+func TestPathStyleRejectsUnbuildableReturnBeforeState(t *testing.T) {
+	original := platformurl.WorkspaceStyle
+	t.Cleanup(func() { platformurl.WorkspaceStyle = original })
+	platformurl.WorkspaceStyle = platformurl.PathStyle
+	r := newRig(t)
+	a := r.team(teamA)
+
+	for _, path := range []string{"/shop/../settings", "/shop?tab=%zz"} {
+		raw, err := r.svc.StartConnect(context.Background(), a, ownerA, false, path)
+		if raw != "" || status.Code(err) != codes.InvalidArgument || status.Convert(err).Message() != "bad_return_path" {
+			t.Errorf("return path %q: %q, %v; want empty InvalidArgument bad_return_path", path, raw, err)
+		}
+	}
+}
+
+func TestCallbackDoesNotSpendStateWhenReturnCannotBuild(t *testing.T) {
+	original := platformurl.WorkspaceStyle
+	t.Cleanup(func() { platformurl.WorkspaceStyle = original })
+	r := newRig(t)
+	state := r.svc.keys.signState(connectState{
+		Team: teamA, User: ownerA, Exp: r.now.Add(stateTTL).Unix(), Nonce: "invalid-return", Return: "/shop/../settings",
+	})
+
+	platformurl.WorkspaceStyle = platformurl.PathStyle
+	first := callback(r, url.Values{"state": {state}, "error": {"access_denied"}})
+	if first.Code != http.StatusBadRequest || first.Header().Get("Location") != "" || first.Body.String() != "bad state\n" {
+		t.Fatalf("unbuildable return: %d %q %q", first.Code, first.Header().Get("Location"), first.Body.String())
+	}
+
+	// The failed path-style callback did not spend the nonce: the same state can still complete
+	// under the subdomain-style rules it was accepted with.
+	platformurl.WorkspaceStyle = platformurl.SubdomainStyle
+	second := callback(r, url.Values{"state": {state}, "error": {"access_denied"}})
+	want := "https://alpha.example.com/shop/../settings?stripe=cancelled"
+	if second.Code != http.StatusSeeOther || second.Header().Get("Location") != want {
+		t.Fatalf("retry after unbuildable return: %d %q, want %q", second.Code, second.Header().Get("Location"), want)
+	}
+}
+
 func post(h http.Handler, path string, payload []byte, sig string) int {
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(payload))
 	req.Header.Set("Stripe-Signature", sig)

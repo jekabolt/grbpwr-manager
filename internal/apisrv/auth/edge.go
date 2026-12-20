@@ -199,7 +199,7 @@ func (s *Server) adminChain(ctx context.Context, call adminCall) (context.Contex
 			return ctx, err
 		}
 		root, baseOrigin := s.edge.(interface{ RootOriginAllowed(string) bool })
-		if baseOrigin && root.RootOriginAllowed(call.origin) && !isNamed {
+		if baseOrigin && root.RootOriginAllowed(call.origin) && strings.TrimSpace(call.xteam) == "" {
 			slog.Default().WarnContext(ctx, "admin call from base origin without X-Team",
 				slog.Int64("tid", team.ID))
 			return ctx, status.Error(codes.PermissionDenied, msgTeamMismatch)

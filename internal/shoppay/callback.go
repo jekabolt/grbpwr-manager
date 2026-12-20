@@ -49,6 +49,12 @@ func (s *Service) Callback() http.Handler {
 			http.Error(w, "bad state", http.StatusBadRequest)
 			return
 		}
+		// Check the exact builder before spending the state. This also covers a state accepted under
+		// subdomain style but returned after the path-style cutover.
+		if !s.canBuildAdminReturn(t, st.Return) {
+			http.Error(w, "bad state", http.StatusBadRequest)
+			return
+		}
 		back := func(res, fragment string) {
 			http.Redirect(w, r, s.adminURL(t, st.Return, url.Values{"stripe": {res}}, strings.TrimPrefix(fragment, "#")), http.StatusSeeOther)
 		}

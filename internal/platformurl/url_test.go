@@ -47,6 +47,35 @@ func TestWorkspaceURLs(t *testing.T) {
 	}
 }
 
+func TestWorkspaceSubdomainStylePreservesLegacyReference(t *testing.T) {
+	original := WorkspaceStyle
+	t.Cleanup(func() { WorkspaceStyle = original })
+	WorkspaceStyle = SubdomainStyle
+
+	tests := []struct {
+		name      string
+		reference string
+		query     url.Values
+		fragment  string
+		want      string
+	}{
+		{"ordinary path", "/shop", url.Values{"stripe": {"finish"}}, "", "https://acme.lekalo.studio/shop?stripe=finish"},
+		{"dot segment", "/shop/../settings", url.Values{"stripe": {"finish"}}, "", "https://acme.lekalo.studio/shop/../settings?stripe=finish"},
+		{"double slash", "/shop//settings", url.Values{"stripe": {"finish"}}, "", "https://acme.lekalo.studio/shop//settings?stripe=finish"},
+		{"trailing question mark", "/shop?", url.Values{"stripe": {"finish"}}, "", "https://acme.lekalo.studio/shop?&stripe=finish"},
+		{"existing query", "/shop?tab=pay", url.Values{"stripe": {"finish"}}, "", "https://acme.lekalo.studio/shop?tab=pay&stripe=finish"},
+		{"bad query escape", "/shop?tab=%zz", url.Values{"stripe": {"finish"}}, "", "https://acme.lekalo.studio/shop?tab=%zz&stripe=finish"},
+		{"fragment", "/shop", url.Values{"stripe": {"finish"}}, "token=x", "https://acme.lekalo.studio/shop?stripe=finish#token=x"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Workspace("lekalo.studio", "acme", tt.reference, tt.query, tt.fragment); got != tt.want {
+				t.Fatalf("Workspace() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestRootAndStorefrontURLs(t *testing.T) {
 	original := WorkspaceStyle
 	t.Cleanup(func() { WorkspaceStyle = original })
@@ -68,6 +97,7 @@ func TestRootAndStorefrontURLs(t *testing.T) {
 func TestInvalidInputEmitsNoURL(t *testing.T) {
 	original := WorkspaceStyle
 	t.Cleanup(func() { WorkspaceStyle = original })
+	WorkspaceStyle = PathStyle
 	for _, tc := range []struct {
 		name, base, slug, reference string
 	}{

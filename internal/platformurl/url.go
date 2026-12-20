@@ -61,7 +61,7 @@ func Workspace(base, slug, reference string, query url.Values, fragment string) 
 	}
 	switch WorkspaceStyle {
 	case SubdomainStyle:
-		return build(slug+"."+host, "", reference, query, fragment)
+		return buildSubdomain(slug+"."+host, reference, query, fragment)
 	case PathStyle:
 		return build(host, slug, reference, query, fragment)
 	default:
@@ -77,6 +77,48 @@ func Storefront(base, slug, reference string, query url.Values, fragment string)
 		return ""
 	}
 	return build(slug+".shop."+host, "", reference, query, fragment)
+}
+
+// buildSubdomain preserves the reference bytes used by the legacy workspace-host URLs. In
+// particular, accepted Stripe return paths may contain dot segments, repeated slashes or a bare
+// trailing question mark. The path-style builder below cleans the reference before prefixing it.
+func buildSubdomain(host, reference string, query url.Values, fragment string) string {
+	reference, ok := preservedReference(reference)
+	if !ok {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("https://")
+	b.WriteString(host)
+	b.WriteString(reference)
+	if encoded := query.Encode(); encoded != "" {
+		if strings.Contains(reference, "?") {
+			b.WriteByte('&')
+		} else {
+			b.WriteByte('?')
+		}
+		b.WriteString(encoded)
+	}
+	if fragment != "" {
+		var u url.URL
+		setFragment(&u, fragment)
+		b.WriteString(u.String())
+	}
+	return b.String()
+}
+
+func preservedReference(reference string) (string, bool) {
+	if reference == "" {
+		reference = "/"
+	}
+	if strings.HasPrefix(reference, "//") || strings.ContainsAny(reference, "\\\r\n\t #") ||
+		strings.Contains(reference, "://") {
+		return "", false
+	}
+	if !strings.HasPrefix(reference, "/") {
+		reference = "/" + reference
+	}
+	return reference, true
 }
 
 func build(host, prefix, reference string, query url.Values, fragment string) string {
@@ -108,6 +150,11 @@ func build(host, prefix, reference string, query url.Values, fragment string) st
 		RawPath:  escapedPath,
 		RawQuery: rawQuery,
 	}
+	setFragment(&u, fragment)
+	return u.String()
+}
+
+func setFragment(u *url.URL, fragment string) {
 	// Callers that build key/value fragments use url.Values.Encode, matching the old emitted
 	// addresses. RawFragment preserves that valid escaping; for an unescaped fragment (for example
 	// "row 1"), URL.String ignores an invalid RawFragment and safely escapes Fragment itself.
@@ -116,7 +163,6 @@ func build(host, prefix, reference string, query url.Values, fragment string) st
 	} else {
 		u.Fragment = fragment
 	}
-	return u.String()
 }
 
 func cleanReference(reference string) (path, rawQuery string, ok bool) {
