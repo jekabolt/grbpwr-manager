@@ -450,6 +450,27 @@ WHERE r.team_id = ? AND u.email = ?`, j.teamID, email)
 	}
 	j.setStatus("active")
 
+	// The link switched off while the person was at the provider: expired, no account made, no
+	// request; after that it is refused at the start, and turning it on again gives a new link
+	// (the old one stays dead).
+	if _, _, key := e.runTeam(form(fresh2), teamOrigin, func() { j.setLink(false) }); key != oauthflow.KeyExpired {
+		t.Fatalf("switched off mid-flow: %q", key)
+	}
+	if users(late) != 0 || requests(late) != 0 {
+		t.Fatalf("a switched-off link: %d accounts, %d requests", users(late), requests(late))
+	}
+	if rec, cookie := e.start("google", form(fresh2), teamOrigin); cookie != nil {
+		t.Fatal("a switched-off link started a flow")
+	} else if _, _, key := teamOutcome(t, rec); key != oauthflow.KeyExpired {
+		t.Fatalf("switched-off link at the start: %q", key)
+	}
+	j.setLink(true)
+	if rec, cookie := e.start("google", form(fresh2), teamOrigin); cookie != nil {
+		t.Fatal("the link before the switch-off started a flow after it came back")
+	} else if _, _, key := teamOutcome(t, rec); key != oauthflow.KeyExpired {
+		t.Fatalf("old link after on again: %q", key)
+	}
+
 	// Another team's link (the same generation and nonce, signed for another team) on this team's
 	// address: refused at the start.
 	var cur platformstore.TeamJoinLink
