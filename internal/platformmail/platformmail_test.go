@@ -110,6 +110,8 @@ func TestLetterLines(t *testing.T) {
 		{KindJoinApproved, Payload{TeamName: "Atelier Anna", Link: "l"}, false},
 		{KindTeamApproved, Payload{TeamName: "Atelier Anna", Link: "l"}, false},
 		{KindAccountDeleted, Payload{Link: "l", Until: &until}, false},
+		// A password changed by someone else is not a letter to ignore.
+		{KindPasswordSet, Payload{TeamName: "Atelier Anna", From: "Anna K", Link: "l"}, false},
 	} {
 		m := render(c.kind, c.p)
 		if c.want && !both(m, ignore) {
@@ -132,6 +134,16 @@ func TestLetterLines(t *testing.T) {
 	bare := render(KindInvite, Payload{TeamName: "Atelier Anna", Link: "l"})
 	if !none(bare, "invited by") || !none(bare, "from ") {
 		t.Fatalf("invite without a name has a sender line:\n%s", bare.Text)
+	}
+
+	// Password set: «by <name> · <team>», only the team when the owner has no name.
+	setNamed := render(KindPasswordSet, Payload{TeamName: "Atelier Anna", From: "Anna K", Link: "l"})
+	if !both(setNamed, "by Anna K · Atelier Anna") {
+		t.Fatalf("named password set:\n%s", setNamed.Text)
+	}
+	setBare := render(KindPasswordSet, Payload{TeamName: "Atelier Anna", From: "Atelier Anna", Link: "l"})
+	if !both(setBare, "by Atelier Anna") || !none(setBare, "Atelier Anna · Atelier Anna") {
+		t.Fatalf("password set without a name:\n%s", setBare.Text)
 	}
 
 	// Reset: the team under the heading only when a team asked for it.

@@ -138,30 +138,15 @@ func (s *Server) people(ctx context.Context) (peopleCtx, error) {
 	return p, nil
 }
 
-// inviteSigner is the «invited by» of an invite letter: the inviter's first + last name only. No name,
-// or a failed profile read, leaves the line out ("") — the letter never shows a login or handle.
+// inviteSigner is the «invited by» of an invite letter (and the «by» of a password-set letter): the
+// caller's first + last name only. No name, or a failed profile read, gives "" (an invite leaves the
+// line out, a password-set letter names the team) — a letter never shows a login or handle.
 func (s *Server) inviteSigner(ctx context.Context, p peopleCtx) string {
 	prof, err := s.platform.store.Profile(ctx, p.userID)
 	if err != nil {
 		return ""
 	}
 	return platformstore.DisplayName(prof.FirstName, prof.LastName)
-}
-
-// inviterName is the «from» of a password-set letter: the inviter's first + last name, else their
-// @username, else the handle. A failed profile read falls back to the handle, never fails the invite.
-func (s *Server) inviterName(ctx context.Context, p peopleCtx) string {
-	prof, err := s.platform.store.Profile(ctx, p.userID)
-	if err != nil {
-		return p.handle
-	}
-	if name := platformstore.DisplayName(prof.FirstName, prof.LastName); name != "" {
-		return name
-	}
-	if prof.PublicUsername != "" {
-		return prof.PublicUsername
-	}
-	return p.handle
 }
 
 func peopleErr(ctx context.Context, op string, err error) error {

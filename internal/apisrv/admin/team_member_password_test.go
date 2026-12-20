@@ -167,7 +167,8 @@ func TestTeamMemberPasswordFlow(t *testing.T) {
 	require.False(t, hooks.calls[0].teamOne)
 	var payload string
 	require.NoError(t, st.DB().Get(&payload, `SELECT payload FROM platform_email WHERE to_email = 'carl@x.io' AND template = 'password_set'`))
-	require.Contains(t, payload, `"from": "ann"`)
+	require.Contains(t, payload, `"from": "Acme"`, "no name on the profile: the letter says the team, never a login")
+	require.NotContains(t, payload, `"from": "ann"`)
 	require.Contains(t, payload, `"team_name": "Acme"`)
 	require.Contains(t, payload, `"link": "https://acme.beta.lekalo.studio/"`)
 	require.NotContains(t, payload, "carl-new-password")

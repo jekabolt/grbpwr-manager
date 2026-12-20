@@ -147,7 +147,7 @@ func (s *Server) SetTeamMemberPassword(ctx context.Context, req *pb_admin.SetTea
 	}
 	ch, err := s.platform.store.SetMemberPassword(ctx, platformstore.MemberPasswordParams{
 		TeamID: p.w.Team.ID, UserID: m.UserID, Actor: p.actor(), Now: time.Now().UTC(),
-		Hash: hash, From: s.inviterName(ctx, p), Link: s.teamHomeLink(p.w.Team.Slug),
+		Hash: hash, From: s.inviteSigner(ctx, p), Link: s.teamHomeLink(p.w.Team.Slug),
 		IP: middleware.GetClientIP(ctx), Operator: p.w.Operator,
 	})
 	if err != nil {
