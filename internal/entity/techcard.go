@@ -1377,6 +1377,9 @@ type TechCardColorway struct {
 	// per-language name (product_colour_name_i18n) keyed by language id.
 	Colours  []ColorwayColour `db:"-"`
 	NameI18n map[int]string   `db:"-"`
+	// Face is the read-only display name (product.color) and main hex (ColorwayMainHex), filled by
+	// the live style read (enrichMaterials) for AdminColorwayRef; zero on a snapshot-built card.
+	Face ColorwayFace `db:"-" json:"-"`
 	// BaseSku and Status are populated on the style read path (enrichMaterials) so GetStyle can emit
 	// the derived AdminColorwayRef (R1/§3.3). BaseSku is NULL for an unminted draft colourway.
 	BaseSku sql.NullString `db:"sku"`

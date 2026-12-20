@@ -4026,6 +4026,8 @@ func techCardColorwayRefsToPb(tc *entity.TechCard, orderQtyBySize map[int]int, f
 			SkuColorToken: c.SkuColorToken,
 			Colours:       ColorwayColoursToPb(c.Colours),
 			NameI18N:      ColorwayNameI18nToPb(c.NameI18n),
+			DisplayName:   c.Face.DisplayName,
+			MainHex:       c.Face.MainHex,
 		}
 		if c.LabDipSubmittedAt.Valid {
 			ref.LabDipSubmittedAt = timestamppb.New(c.LabDipSubmittedAt.Time)

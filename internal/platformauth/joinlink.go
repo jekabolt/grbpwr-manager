@@ -57,6 +57,8 @@ func (s *Service) signUpForJoin(ctx context.Context, req *auth.SignUpRequest, em
 		return nil, status.Error(codes.NotFound, "link_invalid")
 	case errors.Is(err, platformstore.ErrTeamReadOnly):
 		return nil, status.Error(codes.FailedPrecondition, "team_read_only")
+	case errors.Is(err, platformstore.ErrTryAgain):
+		return nil, errTryAgain()
 	case err != nil:
 		s.log(ctx, "join sign-up", err)
 		return nil, errInternal()
@@ -160,6 +162,8 @@ func errJoinRateLimited() error {
 
 func (s *Service) joinError(ctx context.Context, op string, err error) error {
 	switch {
+	case errors.Is(err, platformstore.ErrTryAgain):
+		return errTryAgain()
 	case errors.Is(err, platformstore.ErrJoinLinkInvalid):
 		return status.Error(codes.NotFound, "link_invalid")
 	case errors.Is(err, platformstore.ErrTeamReadOnly):

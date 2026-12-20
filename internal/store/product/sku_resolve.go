@@ -5,9 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
-	"strings"
 
-	"github.com/jekabolt/grbpwr-manager/internal/cache"
 	"github.com/jekabolt/grbpwr-manager/internal/dependency"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/store/storeutil"
@@ -91,18 +89,6 @@ func validateSKUSeason(code entity.SeasonEnum, year int) error {
 	}
 	if year < 2000 || year > 2099 {
 		return fmt.Errorf("season year %d must be between 2000 and 2099", year)
-	}
-	return nil
-}
-
-// validateColorCode checks a dictionary FAMILY code: canonical shape and present in the dictionary.
-// Since T45 it guards the family (the publish gate), never the SKU segment.
-func validateColorCode(ctx context.Context, code string) error {
-	if len(code) != 3 || code != strings.ToUpper(code) || strings.TrimSpace(code) != code {
-		return fmt.Errorf("color_code %q is not canonical", code)
-	}
-	if _, ok := cache.GetColorByCode(ctx, code); !ok {
-		return fmt.Errorf("color_code %q is not in the dictionary", code)
 	}
 	return nil
 }

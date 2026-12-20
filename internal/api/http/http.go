@@ -1476,6 +1476,9 @@ func (s *Server) Start(ctx context.Context,
 				// After auth (the caller is resolved): GetTechCard and tech-card writes stamp the
 				// caller's «recent techcards» row, best-effort, once the handler has succeeded.
 				adminServer.RecentTechCardsUnary(),
+				// After auth (the team's DB is bound): the read-only colourway display name + main hex
+				// on production / packing / storefront messages that carry only the id or SKU.
+				adminServer.ColorwayFacesUnary(),
 				// Private team files (X13): signed urls out, the signature cut off what comes back in.
 				s.fileURLUnary(),
 				// Innermost: an upload over the team's storage cap is one code, not a 500.

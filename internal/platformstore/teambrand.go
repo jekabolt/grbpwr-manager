@@ -240,7 +240,7 @@ func deleteTeamBrandTx(ctx context.Context, tx *sqlx.Tx, teamID int64) error {
 // Idempotent: a retry revokes what is live by then.
 func (s *Store) RevokeMemberSessions(ctx context.Context, p MemberChangeParams, stage func() error) (MemberChange, error) {
 	var out MemberChange
-	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxRetry(ctx, func(tx *sqlx.Tx) error {
 		out = MemberChange{}
 		st, err := lockTeamTx(ctx, tx, p.TeamID)
 		if err != nil {

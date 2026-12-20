@@ -234,7 +234,6 @@ func TestIsValidSkuColorToken(t *testing.T) {
 }
 
 func TestMintColorwaySkuTokenReadsTheName(t *testing.T) {
-	dict := []string{"BLK", "WHT", "BON", "OLV", "GRN"}
 	cases := []struct {
 		name, family string
 		taken        []string
@@ -248,9 +247,9 @@ func TestMintColorwaySkuTokenReadsTheName(t *testing.T) {
 		{"Чёрный", "BLK", nil, "CHY", "Cyrillic is transliterated before anything else"},
 		{"Écru", "OFW", nil, "ECR", "diacritics are stripped"},
 		{"Black", "BLK", []string{"BLK"}, "BLC", "a taken token moves to the next pair of letters"},
-		{"Olive", "OLV", nil, "OLV", "the colourway's OWN family code is allowed"},
-		{"Olive", "GRN", nil, "OLO", "another family's dictionary code is never minted"},
-		{"Bone", "WHT", nil, "BNO", "BON is the bone family's code — not this colourway's"},
+		{"Olive", "OLV", nil, "OLV", "the colourway's own family code"},
+		{"Olive", "GRN", nil, "OLV", "another family's dictionary code is an ordinary token now"},
+		{"Bone", "WHT", nil, "BON", "BON is the bone family's code — no longer reserved"},
 		{"", "BLK", nil, "C01", "no name reads nothing: the C-sequence"},
 		{"", "BLK", []string{"C01", "C02"}, "C03", ""},
 	}
@@ -260,7 +259,7 @@ func TestMintColorwaySkuTokenReadsTheName(t *testing.T) {
 			for _, x := range tc.taken {
 				taken[x] = true
 			}
-			got := MintColorwaySkuToken(tc.name, tc.family, dict, taken)
+			got := MintColorwaySkuToken(tc.name, taken)
 			if got != tc.want {
 				t.Fatalf("MintColorwaySkuToken(%q, %s) = %s, want %s (%s)", tc.name, tc.family, got, tc.want, tc.why)
 			}
@@ -268,28 +267,24 @@ func TestMintColorwaySkuTokenReadsTheName(t *testing.T) {
 				t.Fatalf("minted %q is not a token", got)
 			}
 			// Deterministic: the same inputs give the same token.
-			if again := MintColorwaySkuToken(tc.name, tc.family, dict, taken); again != got {
+			if again := MintColorwaySkuToken(tc.name, taken); again != got {
 				t.Fatalf("not deterministic: %s then %s", got, again)
 			}
 		})
 	}
 }
 
-// Whatever the style already holds, the answer is free, well-formed and never a foreign family's
-// code. MUTATION: drop the `taken` check in usable() — the second mint of a name collides.
+// Whatever the style already holds, the answer is free and well-formed. MUTATION: drop the
+// `taken` check in usable() — the second mint of a name collides.
 func TestMintColorwaySkuTokenNeverCollides(t *testing.T) {
-	dict := []string{"BLK", "WHT", "NAV"}
 	taken := map[string]bool{}
 	for i := 0; i < 300; i++ {
-		tok := MintColorwaySkuToken("Black", "BLK", dict, taken)
+		tok := MintColorwaySkuToken("Black", taken)
 		if !IsValidSkuColorToken(tok) {
 			t.Fatalf("round %d: %q is not a token", i, tok)
 		}
 		if taken[tok] {
 			t.Fatalf("round %d: %s minted twice", i, tok)
-		}
-		if tok == "WHT" || tok == "NAV" {
-			t.Fatalf("round %d: minted another family's code %s", i, tok)
 		}
 		taken[tok] = true
 	}
@@ -298,7 +293,7 @@ func TestMintColorwaySkuTokenNeverCollides(t *testing.T) {
 	for n := 1; n <= 99; n++ {
 		all[fmt.Sprintf("C%02d", n)] = true
 	}
-	if got := MintColorwaySkuToken("", "BLK", dict, all); got != "AAA" {
+	if got := MintColorwaySkuToken("", all); got != "AAA" {
 		t.Fatalf("exhaustive fallback = %s, want AAA", got)
 	}
 }
@@ -373,5 +368,33 @@ func TestColorwayDevelopmentPatchPaletteHelpers(t *testing.T) {
 	name := "Nuit"
 	if !(&ColorwayDevelopmentPatch{Name: &name}).HasScalars() {
 		t.Fatal("the name is a scalar")
+	}
+}
+
+// The colourway's own name is development.name, else the main colour's label; nothing else counts
+// (a request that carries only a family has none, and borrows the dictionary's).
+func TestColorwayDevelopmentPatchOwnName(t *testing.T) {
+	s := func(v string) *string { return &v }
+	cases := []struct {
+		patch *ColorwayDevelopmentPatch
+		want  string
+	}{
+		{nil, ""},
+		{&ColorwayDevelopmentPatch{}, ""},
+		{&ColorwayDevelopmentPatch{Name: s("  Midnight ")}, "Midnight"},
+		{&ColorwayDevelopmentPatch{Name: s(" "), Colours: []ColorwayColour{{Label: " ink "}}}, "ink"},
+		{&ColorwayDevelopmentPatch{Name: s("Night"), Colours: []ColorwayColour{{Label: "ink"}}}, "Night"},
+		{&ColorwayDevelopmentPatch{DevHex: s("#000000")}, ""},
+	}
+	for i, tc := range cases {
+		if got := tc.patch.OwnName(); got != tc.want {
+			t.Errorf("case %d: OwnName() = %q, want %q", i, got, tc.want)
+		}
+	}
+	if (&ColorwayDevelopmentPatch{Name: s("x")}).WritesMainHex() {
+		t.Error("a rename does not state the main hex")
+	}
+	if !(&ColorwayDevelopmentPatch{DevHex: s("")}).WritesMainHex() || !(&ColorwayDevelopmentPatch{Colours: []ColorwayColour{}}).WritesMainHex() {
+		t.Error("a dev_hex or a palette states the main hex")
 	}
 }

@@ -1022,6 +1022,7 @@ var methodRequirements = map[string]Requirement{
 	"ResendTeamInvite":            wr(SectionAccounts),
 	"GetTeamJoinLink":             wr(SectionAccounts),
 	"RotateTeamJoinLink":          wr(SectionAccounts),
+	"SetTeamJoinLinkEnabled":      wr(SectionAccounts),
 	"ApproveTeamJoinRequest":      wr(SectionAccounts),
 	"DeclineTeamJoinRequest":      wr(SectionAccounts),
 	"RemoveTeamMember":            wr(SectionAccounts),
@@ -1113,7 +1114,13 @@ var methodRequirements = map[string]Requirement{
 // Each entry carries its access class: a suspended (read-only) team may call the
 // read ones only (Access).
 var allowlist = map[string]entity.AccessLevel{
-	"GetDictionary":       entity.AccessRead,
+	"GetDictionary": entity.AccessRead,
+	// Already-used values: the right follows the RECORDS that hold them, per group, so no single
+	// section can gate the method — the handler (apisrv/admin used_values.go) decides: colourway
+	// colours need products, material colours tech_cards (read to list, write to rename), and it fails
+	// closed. The write class keeps a suspended (read-only) team out of the rename.
+	"ListUsedValues":      entity.AccessRead,
+	"RenameUsedValue":     entity.AccessWrite,
 	"GetCurrentAccount":   entity.AccessRead,
 	"ListAccountSections": entity.AccessRead,
 	// Настройки цеха are shop-wide reference data — how long the cutting table is, and later the

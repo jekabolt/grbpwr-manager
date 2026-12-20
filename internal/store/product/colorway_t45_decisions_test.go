@@ -65,32 +65,50 @@ func TestDecideNewColorwaySkuTokenRestoresOrRefuses(t *testing.T) {
 	t45RequireField(t, err, "merchandising.sku_color_token", "invalid_token")
 }
 
-// Without a restore: no palette keeps the family while it is free and mints from the name when it
-// is not; a palette always mints from the name. MUTATION: return the family even when it is taken —
-// the second case answers BLK twice in one style.
+// Without a restore: a colourway with no name of its own (the legacy request that carries nothing
+// but a code) keeps the family while it is free and mints from the lent name when it is not; a
+// colourway with its own name — palette or not — always mints from that name, and the dictionary
+// is never read. MUTATION: return the family even when it is taken — the second case answers BLK
+// twice in one style; or keep the family for a named colourway — the fourth answers BLK.
 func TestDecideNewColorwaySkuTokenMintsWhenItMust(t *testing.T) {
 	ctx := context.Background()
 
 	db, script := t45DB(t, t45Tokens("WHT"))
 	token, err := decideNewColorwaySkuToken(ctx, db, 12, t45Insert("BLK", "black"), nil)
 	if err != nil || token != "BLK" {
-		t.Fatalf("a free family is the token: %q, %v", token, err)
+		t.Fatalf("a free family is the token of a nameless colourway: %q, %v", token, err)
 	}
 	script.done()
 
-	db, script = t45DB(t, t45Tokens("BLK"), t45Dictionary())
+	db, script = t45DB(t, t45Tokens("BLK"))
 	token, err = decideNewColorwaySkuToken(ctx, db, 12, t45Insert("BLK", "black"), nil)
 	if err != nil || token != "BLC" {
-		t.Fatalf("a taken family mints from the name: %q, %v", token, err)
+		t.Fatalf("a taken family mints from the lent name: %q, %v", token, err)
 	}
 	script.done()
 
 	name := "Black and White"
-	db, script = t45DB(t, t45Tokens(), t45Dictionary())
+	db, script = t45DB(t, t45Tokens())
 	token, err = decideNewColorwaySkuToken(ctx, db, 12, t45Insert("BLK", "black"),
 		&entity.ColorwayDevelopmentPatch{Name: &name, Colours: []entity.ColorwayColour{{Label: "black"}, {Label: "white"}}})
 	if err != nil || token != "BKW" {
 		t.Fatalf("a palette mints from its name even when the family is free: %q, %v", token, err)
+	}
+	script.done()
+
+	midnight := "Midnight"
+	db, script = t45DB(t, t45Tokens())
+	token, err = decideNewColorwaySkuToken(ctx, db, 12, t45Insert("BLK", "Midnight"), &entity.ColorwayDevelopmentPatch{Name: &midnight})
+	if err != nil || token != "MDT" {
+		t.Fatalf("a named colourway without a palette mints from its name: %q, %v", token, err)
+	}
+	script.done()
+
+	grey := "Grey"
+	db, script = t45DB(t, t45Tokens())
+	token, err = decideNewColorwaySkuToken(ctx, db, 12, t45Insert(entity.ColorCodeUnknown, "Grey"), &entity.ColorwayDevelopmentPatch{Name: &grey})
+	if err != nil || token != "GRY" {
+		t.Fatalf("another family's code is an ordinary token, and UNK is never the token of a named colourway: %q, %v", token, err)
 	}
 	script.done()
 }

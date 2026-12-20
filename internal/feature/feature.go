@@ -230,6 +230,7 @@ var methodOverrides = map[string][]Key{
 	"ResendTeamInvite":            {Core},
 	"GetTeamJoinLink":             {Core},
 	"RotateTeamJoinLink":          {Core},
+	"SetTeamJoinLinkEnabled":      {Core},
 	"ApproveTeamJoinRequest":      {Core},
 	"DeclineTeamJoinRequest":      {Core},
 	"RemoveTeamMember":            {Core},

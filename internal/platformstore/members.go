@@ -444,15 +444,21 @@ func (s *Store) SetMemberRole(ctx context.Context, p MemberChangeParams, role st
 func (s *Store) changeMember(ctx context.Context, p MemberChangeParams, role string) (MemberChange, error) {
 	var out MemberChange
 	teamID, userID := p.TeamID, p.UserID
-	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxRetry(ctx, func(tx *sqlx.Tx) error {
 		out = MemberChange{}
 		// The team row first (the order of SetTeamCreator and RevokeMemberSessions): the creator the
-		// guard judges cannot be recorded meanwhile.
+		// guard judges cannot be recorded meanwhile. Then the target's account (team → account →
+		// membership, the joins' order: a join holds the account and asks for the membership row).
+		// A missing account locks nothing and is found below as not a member.
 		if _, err := lockTeamTx(ctx, tx, teamID); err != nil {
 			return err
 		}
-		// Every owner row of the team is locked next: two owners demoting each other at once are
-		// serialised, so the last-owner rule cannot be raced.
+		var acc []int64
+		if err := tx.SelectContext(ctx, &acc, `SELECT id FROM platform_user WHERE id = ? FOR UPDATE`, userID); err != nil {
+			return fmt.Errorf("platformstore: lock member account: %w", err)
+		}
+		// Then every owner row of the team: two owners demoting each other at once are serialised,
+		// so the last-owner rule cannot be raced.
 		var owners []int64
 		if err := tx.SelectContext(ctx, &owners, `SELECT user_id FROM team_member
 WHERE team_id = ? AND role = 'owner' AND status = 'active' FOR UPDATE`, teamID); err != nil {

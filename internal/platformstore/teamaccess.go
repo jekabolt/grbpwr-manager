@@ -245,7 +245,7 @@ func (s *Store) SetPasswordAndRevokeSessions(ctx context.Context, p TeamOneChang
 		return TeamOneChanged{}, errors.New("platformstore: a password change without the current password")
 	}
 	var out TeamOneChanged
-	err := s.inTxFresh(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxFreshRetry(ctx, func(tx *sqlx.Tx) error {
 		out = TeamOneChanged{}
 		team, err := shareTeamOneTx(ctx, tx)
 		if err != nil {
@@ -297,9 +297,9 @@ const (
 )
 
 // lockTeamOneMemberTx locks the team #1 account under handle as the guarded writes do, after team
-// #1 FOR SHARE: the id read plainly through team #1 membership, then the membership row and the
-// account FOR UPDATE, and the handle re-checked. ErrUserNotFound when there is none, ErrNotMember
-// when the membership is not active. The plain
+// #1 FOR SHARE: the id read plainly through team #1 membership, then the account and the membership
+// row FOR UPDATE (team → account → membership, the joins' order), and the handle re-checked.
+// ErrUserNotFound when there is none, ErrNotMember when the membership is not active. The plain
 // first read comes before the lock, so its callers run in inTxFresh: the pair cap counts after it.
 func lockTeamOneMemberTx(ctx context.Context, tx *sqlx.Tx, handle string) (User, error) {
 	var ids []int64
@@ -309,6 +309,10 @@ WHERE m.team_id = 1 AND u.handle = ?`, handle); err != nil {
 	}
 	if len(ids) == 0 {
 		return User{}, ErrUserNotFound
+	}
+	u, err := lockUserByID(ctx, tx, ids[0])
+	if err != nil {
+		return User{}, err
 	}
 	var st []string
 	if err := tx.SelectContext(ctx, &st, `SELECT status FROM team_member WHERE team_id = 1 AND user_id = ? FOR UPDATE`, ids[0]); err != nil {
@@ -321,10 +325,6 @@ WHERE m.team_id = 1 AND u.handle = ?`, handle); err != nil {
 	// password is theirs, in every other team, and only a new invite returns them here.
 	if st[0] != "active" {
 		return User{}, ErrNotMember
-	}
-	u, err := lockUserByID(ctx, tx, ids[0])
-	if err != nil {
-		return User{}, err
 	}
 	if u.Handle != handle {
 		return User{}, ErrUserNotFound
@@ -409,7 +409,7 @@ func (s *Store) ResetTeamOneByAdmin(ctx context.Context, g AccountGuard, hash st
 	g.TeamID, g.LetsIn = tenant.TeamOneID, true
 	g.Handle = strings.TrimSpace(g.Handle)
 	var c CredentialChange
-	err := s.inTxFresh(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxFreshRetry(ctx, func(tx *sqlx.Tx) error {
 		c = CredentialChange{}
 		if _, err := guardAccountTx(ctx, tx, g); err != nil {
 			return err
@@ -418,6 +418,7 @@ func (s *Store) ResetTeamOneByAdmin(ctx context.Context, g AccountGuard, hash st
 		if err != nil {
 			return err
 		}
+		// Lock order team, account, member row (the joins' and SetMemberPassword's).
 		u, err := lockTeamOneMemberTx(ctx, tx, g.Handle)
 		if err != nil {
 			return err

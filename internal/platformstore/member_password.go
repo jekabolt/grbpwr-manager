@@ -137,13 +137,17 @@ type MemberPasswordChange struct {
 // memberPasswordTargetTx runs the checks both actions share, in this order and under these locks:
 // the team FOR UPDATE (lockTeamTx: the lock every people change and SetTeamCreator take, so the
 // creator judged here is the one the action commits under) and active (a deleted or missing one is
-// not found, a suspended one read-only), the actor an active owner (or operator) of it, the target
-// not the actor, the target's membership active FOR UPDATE, the creator guard (checkCreatorTx: the
-// team's creator, and every owner while a recorded creator is not live, is refused to other owners;
-// an operator still may), the target's account FOR UPDATE and active. Lock order team, member rows,
-// account: the same as the joins (team, account) never wait in a cycle with it. The actor check
-// reads plainly before the account lock, so both actions run in inTxFresh: their caps count after it.
-func memberPasswordTargetTx(ctx context.Context, tx *sqlx.Tx, p MemberPasswordParams) (User, TeamBrief, error) {
+// not found, a suspended one read-only), the target's account FOR UPDATE, then the actor's and the
+// target's membership rows FOR UPDATE in one statement, the actor an active owner (or operator) of
+// the team, the target not the actor, the target's membership active and account active, the
+// creator guard (checkCreatorTx: the team's creator, and every owner while a recorded creator is
+// not live, is refused to other owners; an operator still may). Lock order team → account →
+// membership, as the joins take it: a join holds the account and asks for the membership row, so a
+// membership row held while waiting for the account was a deadlock. Both rows in one statement are
+// taken in index order, so two owners acting on each other at once wait in line. The checks keep
+// their old precedence (not an owner before not a member). The team status reads plainly before the
+// account lock, so both actions run in inTxFresh: their caps count after it.
+func memberPasswordTargetTx(ctx context.Context, tx *sqlx.Tx, p MemberPasswordParams, rowsLocked func(teamID int64)) (User, TeamBrief, error) {
 	var team TeamBrief
 	st, err := lockTeamTx(ctx, tx, p.TeamID)
 	if errors.Is(err, ErrTeamNotFound) {
@@ -161,28 +165,36 @@ func memberPasswordTargetTx(ctx context.Context, tx *sqlx.Tx, p MemberPasswordPa
 	default:
 		return User{}, team, ErrWrongTeamStatus
 	}
+	if p.Actor.UserID == p.UserID {
+		if err := checkActorTx(ctx, tx, p.TeamID, p.Actor); err != nil {
+			return User{}, team, err
+		}
+		return User{}, team, ErrSelfTarget
+	}
+	u, uerr := lockUserByID(ctx, tx, p.UserID)
+	if uerr != nil && !errors.Is(uerr, ErrUserNotFound) {
+		return User{}, team, uerr
+	}
+	var rows int
+	if err := tx.GetContext(ctx, &rows, `SELECT COUNT(*) FROM team_member WHERE team_id = ? AND user_id IN (?, ?) FOR UPDATE`,
+		p.TeamID, p.Actor.UserID, p.UserID); err != nil {
+		return User{}, team, fmt.Errorf("platformstore: lock members: %w", err)
+	}
+	if rowsLocked != nil {
+		rowsLocked(p.TeamID)
+	}
 	if err := checkActorTx(ctx, tx, p.TeamID, p.Actor); err != nil {
 		return User{}, team, err
 	}
-	if p.Actor.UserID == p.UserID {
-		return User{}, team, ErrSelfTarget
-	}
 	var roles []string
-	if err := tx.SelectContext(ctx, &roles, `SELECT role FROM team_member WHERE team_id = ? AND user_id = ? AND status = 'active' FOR UPDATE`,
+	if err := tx.SelectContext(ctx, &roles, `SELECT role FROM team_member WHERE team_id = ? AND user_id = ? AND status = 'active'`,
 		p.TeamID, p.UserID); err != nil {
-		return User{}, team, fmt.Errorf("platformstore: lock member: %w", err)
+		return User{}, team, fmt.Errorf("platformstore: member: %w", err)
 	}
-	if len(roles) == 0 {
+	if len(roles) == 0 || uerr != nil {
 		return User{}, team, ErrNotMember
 	}
 	if err := checkCreatorTx(ctx, tx, p.TeamID, p.UserID, roles[0] == "owner", p.Actor); err != nil {
-		return User{}, team, err
-	}
-	u, err := lockUserByID(ctx, tx, p.UserID)
-	if errors.Is(err, ErrUserNotFound) {
-		return User{}, team, ErrNotMember
-	}
-	if err != nil {
 		return User{}, team, err
 	}
 	if u.Status != UserActive {
@@ -269,7 +281,7 @@ VALUES (?, ?, ?, ?, ?, ?)`, nullID(a.ActorID), a.TeamID, action, string(b), ip, 
 // hash, credential_gen + 1, every live session revoked, hand-offs, sign-in codes, verify and reset
 // letters expired); the mark (teamSetElsewhere); the «password changed» letter naming the person and
 // the team when the account has an email; the audit row. The caller locked the team FOR SHARE, then
-// the account FOR UPDATE (lock order team, member rows, account: the joins' order), and decided who
+// the account FOR UPDATE (lock order team, account, member rows: the joins' order), and decided who
 // may act through its door. A new rule about whose password may be set (the team creator's
 // protection included) goes here, and every door follows. Answers the change and whether the
 // letter was queued.
@@ -329,8 +341,9 @@ func (s *Store) SendMemberReset(ctx context.Context, p MemberPasswordParams) (st
 		return "", errors.New("platformstore: member reset without a letter")
 	}
 	var handle string
-	err := s.inTxFresh(ctx, func(tx *sqlx.Tx) error {
-		u, _, err := memberPasswordTargetTx(ctx, tx, p)
+	err := s.inTxFreshRetry(ctx, func(tx *sqlx.Tx) error {
+		handle = ""
+		u, _, err := memberPasswordTargetTx(ctx, tx, p, s.hooks.memberRowsLocked)
 		if err != nil {
 			return err
 		}
@@ -364,9 +377,9 @@ func (s *Store) SetMemberPassword(ctx context.Context, p MemberPasswordParams) (
 		return MemberPasswordChange{}, errors.New("platformstore: member password without a usable hash")
 	}
 	var out MemberPasswordChange
-	err := s.inTxFresh(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxFreshRetry(ctx, func(tx *sqlx.Tx) error {
 		out = MemberPasswordChange{}
-		u, team, err := memberPasswordTargetTx(ctx, tx, p)
+		u, team, err := memberPasswordTargetTx(ctx, tx, p, s.hooks.memberRowsLocked)
 		if err != nil {
 			return err
 		}

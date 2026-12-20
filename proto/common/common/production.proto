@@ -59,6 +59,11 @@ message ProductionRunLine {
   // save. A product-less line with no variant is the single output line of a legacy single-output
   // aux card, and stays exactly as legal as it was. Like the aux line, a colour line needs no size.
   int32 output_variant_id = 7;
+  // OUTPUT-ONLY, ignored on write. The colourway's display name (product.color) and main hex (palette
+  // main colour, else its color_hex override, else the dictionary family's hex; empty when none),
+  // read live — a label beside product_id, never part of what was planned or signed.
+  string colorway_display_name = 8;
+  string colorway_main_hex = 9;
 }
 
 // ProductionRunCostKind is the article category of an actual production-run cost.
@@ -505,6 +510,11 @@ message ProductionRunLay {
   // дрейф — честная оценка того, что коэффициент обязан покрыть. Применяйся коэффициент к настилу,
   // калибровка стала бы круговой: коэффициент правил бы план, а план — коэффициент.
   google.type.Decimal actual_drift_percent = 37;
+  // OUTPUT-ONLY, ignored on write. The colourway's display name (product.color) and main hex (palette
+  // main colour, else its color_hex override, else the dictionary family's hex; empty when none),
+  // read live — a label beside colorway_id, never part of what was planned or signed.
+  string colorway_display_name = 38;
+  string colorway_main_hex = 39;
 }
 
 // Клетка покрытия (Ф4.5). Считается ПО РАЗМЕЩЕНИЯМ, минимум по всем деталям всех тканей колорвея.

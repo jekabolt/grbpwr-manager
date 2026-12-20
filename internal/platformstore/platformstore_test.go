@@ -109,8 +109,8 @@ func openFresh(t *testing.T) *platformstore.Store {
 	// + 0021 team ai cap (teams-guard L3, one table) + 0022 task letters (ENUM members)
 	// + 0023 password set letter (accounts-flow S2, one ENUM member) + 0024 link session (two columns)
 	// + 0025 password set mark (three platform_user columns) + 0026 oauth join link (S4: an ENUM member
-	// and a column).
-	if err := st.DB().Get(&n, `SELECT COUNT(*) FROM platform_migrations`); err != nil || n != 25 {
+	// and a column) + 0027 join link enabled (one column).
+	if err := st.DB().Get(&n, `SELECT COUNT(*) FROM platform_migrations`); err != nil || n != 26 {
 		t.Fatalf("platform_migrations rows = %d, %v", n, err)
 	}
 	if err := st.DB().Get(&n, `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()`); err != nil || n != 37 {
