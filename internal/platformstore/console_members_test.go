@@ -468,7 +468,7 @@ func TestOperatorHandoff(t *testing.T) {
 	issue := func(uid, team int64, hash string) {
 		t.Helper()
 		root := fmt.Sprintf("sroot%027d", uid)
-		if _, err := st.DB().Exec(`INSERT IGNORE INTO user_session (sid, user_id, team_id, aud) VALUES (?, ?, NULL, 'console')`, root, uid); err != nil {
+		if _, err := st.DB().Exec(`INSERT IGNORE INTO user_session (sid, user_id, team_id, aud, cred_gen) VALUES (?, ?, NULL, 'console', 0)`, root, uid); err != nil {
 			t.Fatal(err)
 		}
 		if err := st.IssueHandoff(ctx, uid, root, platformstore.NewToken{CodeHash: hsChallenge, TeamID: team, TokenHash: hash, ExpiresAt: now.Add(10 * time.Minute)}, now); err != nil {
@@ -533,7 +533,8 @@ func TestLeaveTeam(t *testing.T) {
 }
 
 // The prefix is checked at the RPC. Independently require the stored purpose
-// and an unrevoked console parent of the same active operator.
+// and an unrevoked console parent of the same active operator. A live hand-off
+// that reaches these checks is spent on refusal; another purpose is untouched.
 func TestOperatorEntryConsoleBinding(t *testing.T) {
 	st := openFresh(t)
 	_, _, op := seedConsole(t, st)
@@ -552,26 +553,31 @@ func TestOperatorEntryConsoleBinding(t *testing.T) {
 		name    string
 		parent  any
 		purpose string
+		spent   bool
 	}{
-		{"operator's own root", "op-root", "handoff"},
-		{"another user's console", "sbob1000000000000000000000000000", "handoff"},
-		{"wrong credential generation", "stale-console", "handoff"},
-		{"expired console", "expired-console", "handoff"},
-		{"provider purpose", console, "signin"},
-		{"missing parent", nil, "handoff"},
+		{"operator's own root", "op-root", "handoff", true},
+		{"another user's console", "sbob1000000000000000000000000000", "handoff", true},
+		{"wrong credential generation", "stale-console", "handoff", true},
+		{"expired console", "expired-console", "handoff", true},
+		{"provider purpose", console, "signin", false},
+		{"missing parent", nil, "handoff", true},
 	} {
 		hash := fmt.Sprintf("%064d", i+1)
 		s23Exec(t, st, `INSERT INTO email_token (user_id, team_id, purpose, token_hash, code_hash, expires_at, parent_sid)
 VALUES (?, 2, ?, ?, ?, ?, ?)`, op, tc.purpose, hash, hsChallenge, now.Add(time.Minute), tc.parent)
 		_, err := st.ExchangeOperatorEntry(ctx, platformstore.OperatorEntry{
-			TokenHash: hash, Verifier: hsVerifier, TeamID: 2, SID: "op-child", Now: now,
+			TokenHash: hash, Verifier: hsVerifier, TeamSlug: "acme", SID: "op-child", Now: now,
 			Live: platformstore.SessionLiveness{ConsoleNotBefore: now.Add(-time.Hour)},
 		})
 		if !errors.Is(err, platformstore.ErrTokenInvalid) {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
-		if countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND used_at IS NULL`, hash) != 1 {
-			t.Fatalf("%s: spent the code", tc.name)
+		wantUnused := 1
+		if tc.spent {
+			wantUnused = 0
+		}
+		if got := countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND used_at IS NULL`, hash); got != wantUnused {
+			t.Fatalf("%s: unused code count %d, want %d", tc.name, got, wantUnused)
 		}
 	}
 }

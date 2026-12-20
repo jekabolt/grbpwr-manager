@@ -33,6 +33,9 @@ func TestExchangeOperatorEntryInput(t *testing.T) {
 	}{
 		{"missing X-Team", nil, code, hsVerifier},
 		{"ambiguous X-Team", metadata.Pairs("x-team", "grbpwr", "x-team", "other"), code, hsVerifier},
+		{"short X-Team", metadata.Pairs("x-team", "ab"), code, hsVerifier},
+		{"double hyphen X-Team", metadata.Pairs("x-team", "bad--team"), code, hsVerifier},
+		{"malformed X-Team", metadata.Pairs("x-team", "bad/team"), code, hsVerifier},
 		{"ordinary code", team, plain, hsVerifier},
 		{"empty code", team, "", hsVerifier},
 		{"missing verifier", team, code, ""},

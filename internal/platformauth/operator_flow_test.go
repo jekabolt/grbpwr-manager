@@ -35,7 +35,7 @@ func TestOperatorEntryExchange(t *testing.T) {
 			t.Fatalf("code %q %v", code, err)
 		}
 		root := fmt.Sprintf("sroot%027d", uid)
-		if _, err := f.st.DB().Exec(`INSERT IGNORE INTO user_session (sid, user_id, team_id, aud) VALUES (?, ?, NULL, 'console')`, root, uid); err != nil {
+		if _, err := f.st.DB().Exec(`INSERT IGNORE INTO user_session (sid, user_id, team_id, aud, cred_gen) VALUES (?, ?, NULL, 'console', 0)`, root, uid); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.st.IssueHandoff(ctx, uid, root, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 50, TokenHash: hash, ExpiresAt: f.clock.Add(10 * time.Minute)}, f.clock); err != nil {
@@ -43,14 +43,20 @@ func TestOperatorEntryExchange(t *testing.T) {
 		}
 		return code
 	}
-	code := issue(501)
-	// The operator's code is bound to the console browser too: without its verifier (or with a
-	// malformed or another one) it is refused and stays spendable.
+	// The operator's code is bound to the console browser too. A malformed verifier is rejected at
+	// the edge without touching the code; a well-formed wrong verifier reaches the store and spends it.
 	other := strings.Repeat("o", 43)
-	for _, wrong := range []string{"", hsVerifier[:42], hsVerifier + "!", other} {
+	code := issue(501)
+	for _, wrong := range []string{"", hsVerifier[:42], hsVerifier + "!"} {
 		_, err := f.svc.ExchangeHandoff(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeHandoffRequest{Code: code, Verifier: wrong})
 		wantCode(t, err, codes.InvalidArgument, "operator code with verifier "+wrong)
 	}
+	wrong := issue(501)
+	_, err := f.svc.ExchangeHandoff(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeHandoffRequest{Code: wrong, Verifier: other})
+	wantCode(t, err, codes.InvalidArgument, "operator code with another browser's verifier")
+	_, err = f.svc.ExchangeHandoff(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeHandoffRequest{Code: wrong, Verifier: hsVerifier})
+	wantCode(t, err, codes.InvalidArgument, "operator code spent by another browser")
+
 	ex, err := f.svc.ExchangeHandoff(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeHandoffRequest{Code: code, Verifier: hsVerifier})
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +113,7 @@ func TestOperatorTokenNeverOutlivesItsConsole(t *testing.T) {
 	}
 	console := fmt.Sprintf("sroot%027d", 511)
 	opened := f.clock.Add(-55 * time.Minute) // TeamTTL is an hour: five minutes left
-	if _, err := f.st.DB().Exec(`INSERT INTO user_session (sid, user_id, team_id, aud, created_at, last_seen_at) VALUES (?, 511, NULL, 'console', ?, ?)`,
+	if _, err := f.st.DB().Exec(`INSERT INTO user_session (sid, user_id, team_id, aud, cred_gen, created_at, last_seen_at) VALUES (?, 511, NULL, 'console', 0, ?, ?)`,
 		console, opened, opened); err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +180,7 @@ func TestBridgedTTLRoundsDownAndRefusesAtZero(t *testing.T) {
 	}
 	console := fmt.Sprintf("sroot%027d", 512)
 	opened = f.clock.Add(-55 * time.Minute)
-	if _, err := f.st.DB().Exec(`INSERT INTO user_session (sid, user_id, team_id, aud, created_at, last_seen_at) VALUES (?, 512, NULL, 'console', ?, ?)`,
+	if _, err := f.st.DB().Exec(`INSERT INTO user_session (sid, user_id, team_id, aud, cred_gen, created_at, last_seen_at) VALUES (?, 512, NULL, 'console', 0, ?, ?)`,
 		console, opened, opened); err != nil {
 		t.Fatal(err)
 	}

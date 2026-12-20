@@ -38,7 +38,7 @@ func NewOperatorCode() (code, hash string, err error) {
 // exchangeOperator adapts the operator token to the old ExchangeHandoff response until cutover.
 func (s *Service) exchangeOperator(ctx context.Context, team tenant.Team, code, verifier string) (*auth.ExchangeHandoffResponse, error) {
 	tok, err := s.exchangeOperatorToken(ctx, platformstore.OperatorEntry{
-		TeamID: team.ID, TokenHash: HashToken(code), Verifier: verifier,
+		TeamID: team.ID, TeamSlug: team.Slug, TokenHash: HashToken(code), Verifier: verifier,
 	})
 	if err != nil {
 		return nil, err

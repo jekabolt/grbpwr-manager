@@ -21,24 +21,19 @@ func (s *Service) ExchangeOperatorEntry(ctx context.Context, req *auth.ExchangeO
 	if err := s.usable(); err != nil {
 		return nil, err
 	}
-	if !s.codeIP.Allow(middleware.GetClientIP(ctx)) {
-		return nil, errCode()
-	}
 	slug := tenant.HeaderSlug(ctx)
-	if slug == "" || len(slug) > maxSlugLen || len(metadata.ValueFromIncomingContext(ctx, "x-team")) != 1 {
-		return nil, errCode()
-	}
 	code := strings.TrimSpace(req.GetCode())
-	if !isOperatorCode(code) || len(code) != len(OperatorCodePrefix)+base64.RawURLEncoding.EncodedLen(tokenBytes) ||
+	if slug == "" || len(metadata.ValueFromIncomingContext(ctx, "x-team")) != 1 ||
+		(tenant.ValidSlug(slug) != nil && !tenant.IsReservedSlug(slug)) ||
+		!isOperatorCode(code) || len(code) != len(OperatorCodePrefix)+base64.RawURLEncoding.EncodedLen(tokenBytes) ||
 		!platformstore.ValidVerifier(req.GetVerifier()) {
 		return nil, errCode()
 	}
-	team, err := s.d.Store.Directory().BySlug(ctx, slug)
-	if err != nil {
+	if !s.operatorEntryIP.Allow(middleware.GetClientIP(ctx)) {
 		return nil, errCode()
 	}
 	tok, err := s.exchangeOperatorToken(ctx, platformstore.OperatorEntry{
-		TeamID: team.ID, TokenHash: HashToken(code), Verifier: req.GetVerifier(), SchemaBehind: s.schemaBehind,
+		TeamSlug: slug, TokenHash: HashToken(code), Verifier: req.GetVerifier(), SchemaBehind: s.schemaBehind,
 	})
 	if err != nil {
 		return nil, err
@@ -59,7 +54,13 @@ func (s *Service) exchangeOperatorToken(ctx context.Context, p platformstore.Ope
 	res, err := s.d.Store.ExchangeOperatorEntry(ctx, p)
 	switch {
 	case errors.Is(err, platformstore.ErrTeamNotReady):
-		s.d.Store.Directory().Invalidate(p.TeamID)
+		teamID := res.Team.ID
+		if teamID == 0 {
+			teamID = p.TeamID
+		}
+		if teamID != 0 {
+			s.d.Store.Directory().Invalidate(teamID)
+		}
 		return "", errNotReady()
 	case errors.Is(err, platformstore.ErrTeamUpdating):
 		return "", errUpdating()

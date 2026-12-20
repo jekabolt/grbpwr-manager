@@ -13,8 +13,12 @@ import (
 )
 
 func TestOperatorEntryCodeLimit(t *testing.T) {
-	s := &Service{codeIP: ratelimit.NewLimiter(time.Hour, 1)}
+	s := &Service{
+		codeIP:          ratelimit.NewLimiter(time.Hour, 1),
+		operatorEntryIP: ratelimit.NewLimiter(time.Hour, 1),
+	}
 	t.Cleanup(s.codeIP.Stop)
+	t.Cleanup(s.operatorEntryIP.Stop)
 	code, hash, err := NewOperatorCode()
 	if err != nil || hash != HashToken(code) || hash == HashToken(strings.TrimPrefix(code, OperatorCodePrefix)) {
 		t.Fatalf("operator code must include its prefix in the hash: %v", err)
@@ -22,12 +26,18 @@ func TestOperatorEntryCodeLimit(t *testing.T) {
 	ctx := ctxFrom("10.0.9.4", "opteam")
 	_, err = s.ExchangeOperatorEntry(ctx, &auth.ExchangeOperatorEntryRequest{})
 	wantStatus(t, err, codes.InvalidArgument, "invalid or expired code", "missing code")
-	if s.codeIP.GetRemaining("10.0.9.4") != 0 || s.codeIP.GetRemaining("10.0.9.5") != 1 {
-		t.Fatal("attempt was not charged to the calling IP")
+	if s.operatorEntryIP.GetRemaining("10.0.9.4") != 1 || s.codeIP.GetRemaining("10.0.9.4") != 1 {
+		t.Fatal("malformed input touched a limiter")
+	}
+	if !s.operatorEntryIP.Allow("10.0.9.4") {
+		t.Fatal("could not fill the operator-entry bucket")
 	}
 	// A well-formed request over budget must stop before touching the store.
 	_, err = s.ExchangeOperatorEntry(ctx, &auth.ExchangeOperatorEntryRequest{Code: code, Verifier: hsVerifier})
 	wantStatus(t, err, codes.InvalidArgument, "invalid or expired code", "over budget")
+	if s.codeIP.GetRemaining("10.0.9.4") != 1 {
+		t.Fatal("operator entry spent from the shared code bucket")
+	}
 }
 
 func TestOperatorEntryTTL(t *testing.T) {
@@ -62,9 +72,7 @@ func operatorEntryFlow(t *testing.T) (*flow, string) {
 func TestExchangeOperatorEntry(t *testing.T) {
 	f, console := operatorEntryFlow(t)
 	seedProfiles(t, f)
-	code := f.issueEntry()
 	ctx := ctxFrom("10.0.9.1", "opteam")
-	req := &auth.ExchangeOperatorEntryRequest{Code: code, Verifier: hsVerifier}
 	refuse := func(ctx context.Context, code, verifier, what string) {
 		t.Helper()
 		ex, err := f.svc.ExchangeOperatorEntry(ctx, &auth.ExchangeOperatorEntryRequest{Code: code, Verifier: verifier})
@@ -73,18 +81,21 @@ func TestExchangeOperatorEntry(t *testing.T) {
 			t.Fatalf("%s returned a response", what)
 		}
 	}
-	for _, slug := range []string{"", "unknown", "prof-alpha"} {
-		refuse(ctxFrom("10.0.9.1", slug), code, hsVerifier, "wrong X-Team "+slug)
-	}
-	f.behind[50] = true
-	refuse(ctx, code, strings.Repeat("x", 43), "another browser")
-	_, err := f.svc.ExchangeOperatorEntry(ctx, req)
-	wantCode(t, err, codes.Unavailable, "updating workspace")
-	delete(f.behind, 50)
+
+	wrongTeam := f.issueEntry()
+	refuse(ctxFrom("10.0.9.1", "other-team"), wrongTeam, hsVerifier, "wrong X-Team")
+	refuse(ctx, wrongTeam, hsVerifier, "wrong X-Team spent the code")
+
+	wrongVerifier := f.issueEntry()
+	refuse(ctx, wrongVerifier, strings.Repeat("x", 43), "another browser")
+	refuse(ctx, wrongVerifier, hsVerifier, "wrong verifier spent the code")
+
 	if f.count(`SELECT COUNT(*) FROM user_session WHERE user_id = 701 AND aud = 'team'`) != 0 {
 		t.Fatal("a refused exchange created a team session")
 	}
 
+	code := f.issueEntry()
+	req := &auth.ExchangeOperatorEntryRequest{Code: code, Verifier: hsVerifier}
 	f.clock = f.clock.Add(time.Minute)
 	ex, err := f.svc.ExchangeOperatorEntry(ctx, req)
 	if err != nil {
@@ -116,6 +127,99 @@ func TestExchangeOperatorEntry(t *testing.T) {
 	refuse(ctx, unused, hsVerifier, "console signed out before exchange")
 }
 
+func TestOperatorEntryRetryableWorkspaceState(t *testing.T) {
+	t.Run("updating", func(t *testing.T) {
+		f, _ := operatorEntryFlow(t)
+		code := f.issueEntry()
+		ctx := ctxFrom("10.0.9.5", "opteam")
+		req := &auth.ExchangeOperatorEntryRequest{Code: code, Verifier: hsVerifier}
+		f.behind[50] = true
+		_, err := f.svc.ExchangeOperatorEntry(ctx, req)
+		wantStatus(t, err, codes.Unavailable, "team is being updated", "updating workspace")
+		if f.count(`SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND used_at IS NULL`, HashToken(code)) != 1 {
+			t.Fatal("updating workspace spent the code")
+		}
+		delete(f.behind, 50)
+		if ex, err := f.svc.ExchangeOperatorEntry(ctx, req); err != nil || ex.GetToken() == "" {
+			t.Fatalf("retry after updating = %v, %v", ex, err)
+		}
+	})
+
+	t.Run("not ready", func(t *testing.T) {
+		f, _ := operatorEntryFlow(t)
+		code := f.issueEntry()
+		ctx := ctxFrom("10.0.9.6", "opteam")
+		req := &auth.ExchangeOperatorEntryRequest{Code: code, Verifier: hsVerifier}
+		if _, err := f.st.DB().Exec(`UPDATE team SET status = 'provisioning' WHERE id = 50`); err != nil {
+			t.Fatal(err)
+		}
+		_, err := f.svc.ExchangeOperatorEntry(ctx, req)
+		wantStatus(t, err, codes.Unavailable, "workspace is being prepared", "workspace not ready")
+		if f.count(`SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND used_at IS NULL`, HashToken(code)) != 1 {
+			t.Fatal("not-ready workspace spent the code")
+		}
+		if _, err := f.st.DB().Exec(`UPDATE team SET status = 'active' WHERE id = 50`); err != nil {
+			t.Fatal(err)
+		}
+		if ex, err := f.svc.ExchangeOperatorEntry(ctx, req); err != nil || ex.GetToken() == "" {
+			t.Fatalf("retry after ready = %v, %v", ex, err)
+		}
+	})
+}
+
+func TestOperatorEntryLimiterIsolation(t *testing.T) {
+	t.Run("malformed requests spend nothing", func(t *testing.T) {
+		f, _ := operatorEntryFlow(t)
+		seedProfiles(t, f)
+		const ip = "10.0.9.7"
+		ctx := ctxFrom(ip, "opteam")
+		for i := 0; i < MaxCodeTriesPerIPHr; i++ {
+			_, err := f.svc.ExchangeOperatorEntry(ctx, &auth.ExchangeOperatorEntryRequest{})
+			wantStatus(t, err, codes.InvalidArgument, "invalid or expired code", "malformed operator entry")
+		}
+		code := f.issueEntry()
+		if ex, err := f.svc.ExchangeOperatorEntry(ctx, &auth.ExchangeOperatorEntryRequest{Code: code, Verifier: hsVerifier}); err != nil || ex.GetToken() == "" {
+			t.Fatalf("operator entry after malformed requests = %v, %v", ex, err)
+		}
+		provider, err := f.svc.IssueSignInCode(context.Background(), 301, 0, hsChallenge)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ex, err := f.svc.ExchangeSignInCode(ctxFrom(ip, ""), &auth.ExchangeSignInCodeRequest{Code: provider, Verifier: hsVerifier}); err != nil || ex.GetToken() == "" {
+			t.Fatalf("provider exchange after malformed requests = %v, %v", ex, err)
+		}
+	})
+
+	t.Run("wrong codes exhaust only operator entry", func(t *testing.T) {
+		f, _ := operatorEntryFlow(t)
+		seedProfiles(t, f)
+		const ip = "10.0.9.8"
+		ctx := ctxFrom(ip, "opteam")
+		for i := 0; i < MaxCodeTriesPerIPHr; i++ {
+			wrong, _, err := NewOperatorCode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = f.svc.ExchangeOperatorEntry(ctx, &auth.ExchangeOperatorEntryRequest{Code: wrong, Verifier: hsVerifier})
+			wantStatus(t, err, codes.InvalidArgument, "invalid or expired code", "unknown operator code")
+		}
+		code := f.issueEntry()
+		_, err := f.svc.ExchangeOperatorEntry(ctx, &auth.ExchangeOperatorEntryRequest{Code: code, Verifier: hsVerifier})
+		wantStatus(t, err, codes.InvalidArgument, "invalid or expired code", "operator-entry bucket exhausted")
+
+		provider, err := f.svc.IssueSignInCode(context.Background(), 301, 0, hsChallenge)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ex, err := f.svc.ExchangeSignInCode(ctxFrom(ip, ""), &auth.ExchangeSignInCodeRequest{Code: provider, Verifier: hsVerifier}); err != nil || ex.GetToken() == "" {
+			t.Fatalf("provider exchange after operator limit = %v, %v", ex, err)
+		}
+		if ex, err := f.svc.ExchangeOperatorEntry(ctxFrom("10.0.9.9", "opteam"), &auth.ExchangeOperatorEntryRequest{Code: code, Verifier: hsVerifier}); err != nil || ex.GetToken() == "" {
+			t.Fatalf("operator entry from another IP = %v, %v", ex, err)
+		}
+	})
+}
+
 func TestExchangeOperatorEntryExpired(t *testing.T) {
 	f, _ := operatorEntryFlow(t)
 	code := f.issueEntry()
@@ -137,6 +241,9 @@ func TestOperatorEntryAfterRemoval(t *testing.T) {
 	}
 	_, err := f.svc.ExchangeOperatorEntry(ctx, req)
 	wantStatus(t, err, codes.InvalidArgument, "invalid or expired code", "operator removed")
+	if f.count(`SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND used_at IS NULL`, HashToken(req.GetCode())) != 0 {
+		t.Fatal("removed operator's code survived the refusal")
+	}
 	f.wantSessionDead(console, "operator removed")
 
 	f.svc.d.Config.OperatorEmails = totpOp
