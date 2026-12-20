@@ -2,7 +2,9 @@ package platformstore
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -53,7 +55,9 @@ func (s *Store) RequestEmailAdd(ctx context.Context, r EmailAddRequest) (bool, e
 		return false, fmt.Errorf("platformstore: email add: bad request")
 	}
 	sent := false
-	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+	// READ COMMITTED with the address's lock row: the count after the lock sees every letter the
+	// requests ahead committed, so accounts racing for one address never pass the cap together.
+	err := s.inTxFresh(ctx, func(tx *sqlx.Tx) error {
 		u, err := lockUserByID(ctx, tx, r.UserID)
 		if err != nil {
 			return err
@@ -70,6 +74,9 @@ func (s *Store) RequestEmailAdd(ctx context.Context, r EmailAddRequest) (bool, e
 		}
 		if held {
 			return nil
+		}
+		if _, err := lockAuthAttemptBlockedTx(ctx, tx, emailAddCapKey(r.Email), now); err != nil {
+			return err
 		}
 		var n int
 		if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) FROM platform_email
@@ -99,6 +106,15 @@ WHERE to_email = ? AND template = 'email_add' AND created_at > ?`, r.Email, now.
 		return nil
 	})
 	return sent, err
+}
+
+// emailAddCapKey is the auth_attempt row RequestEmailAdd locks per address before it counts the
+// address's add-email letters: every request for one address queues on it, whichever account sends
+// it (each request locks its own account first). The row is only a lock: nothing records on it, so
+// it never blocks, and the attempt cleanup may drop it (the next request seeds it again).
+func emailAddCapKey(email string) string {
+	h := sha256.Sum256([]byte("email_add_cap\x00" + email))
+	return hex.EncodeToString(h[:])
 }
 
 // EmailAddConfirm is ConfirmMyEmail's check: the typed code against the account's newest live
