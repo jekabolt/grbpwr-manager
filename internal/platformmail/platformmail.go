@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/mail"
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 	"github.com/jekabolt/grbpwr-manager/openapi/gen/resend"
 	"github.com/jmoiron/sqlx"
 )
@@ -623,7 +624,7 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 	d := letterData{Code: spaced(p.Code), Link: p.Link, Team: p.TeamName, From: p.From, Base: base, Email: p.Email,
 		Until: day(p.Until), Deleted: day(p.Deleted)}
 	if p.Slug != "" && base != "" {
-		d.Address = p.Slug + "." + base
+		d.Address = strings.TrimSuffix(strings.TrimPrefix(platformurl.Workspace(base, p.Slug, "/", nil, ""), "https://"), "/")
 	}
 	switch kind {
 	case KindVerify:

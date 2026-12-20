@@ -165,7 +165,8 @@ func (fakeOrigins) RootOriginAllowed(o string) bool {
 	return tenantbind.CanonicalOrigin(o) == rootOrigin
 }
 func (fakeOrigins) OriginAllowed(o string, t tenant.Team, legacy bool) bool {
-	return !legacy && t.Slug != "" && tenantbind.CanonicalOrigin(o) == "https://"+t.Slug+".beta.lekalo.studio"
+	n := tenantbind.CanonicalOrigin(o)
+	return !legacy && t.Slug != "" && (n == rootOrigin || n == "https://"+t.Slug+".beta.lekalo.studio")
 }
 func (fakeOrigins) CanonicalOrigin(o string) string { return tenantbind.CanonicalOrigin(o) }
 
@@ -462,7 +463,7 @@ func TestStartOriginPerTarget(t *testing.T) {
 		{"signin without origin", "target=signin", "", http.StatusForbidden},
 		{"signin from elsewhere", "target=signin", "https://evil.example", http.StatusForbidden},
 		{"invite from its team host", invite, acmeOrigin, http.StatusSeeOther},
-		{"invite from root", invite, rootOrigin, http.StatusForbidden},
+		{"invite from base", invite, rootOrigin, http.StatusSeeOther},
 		{"invite from another team", invite, "https://other.beta.lekalo.studio", http.StatusForbidden},
 		{"invite without origin", invite, "", http.StatusForbidden},
 		{"no target", "", rootOrigin, http.StatusBadRequest},

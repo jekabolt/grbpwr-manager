@@ -37,17 +37,18 @@ func TestHandoffRefusedPastItsHead(t *testing.T) {
 	// The console opened 55 minutes ago: five minutes left.
 	console := "sheadconsole00000000000000000000"
 	consoleAt := now.Add(-55 * time.Minute)
-	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud, created_at, last_seen_at) VALUES (?, ?, NULL, 'console', ?, ?)`,
+	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud, cred_gen, created_at, last_seen_at) VALUES (?, ?, NULL, 'console', 0, ?, ?)`,
 		console, op, consoleAt, consoleAt)
 	issue(op, console, "a")
 	if _, err := st.ExchangeOperatorHandoff(ctx, code("a"), hsVerifier, 2, "sheadop0000000000000000000000000", at(6*time.Minute),
 		now.Add(6*time.Minute)); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("operator code after its console's hour = %v, want ErrTokenInvalid", err)
 	}
-	if n := countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND used_at IS NULL`, code("a")); n != 1 {
-		t.Fatalf("the refused code was spent")
+	if n := countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND used_at IS NULL`, code("a")); n != 0 {
+		t.Fatalf("the refused operator code survived")
 	}
-	res, err := st.ExchangeOperatorHandoff(ctx, code("a"), hsVerifier, 2, "sheadop1000000000000000000000000", at(time.Minute), now.Add(time.Minute))
+	issue(op, console, "c")
+	res, err := st.ExchangeOperatorHandoff(ctx, code("c"), hsVerifier, 2, "sheadop1000000000000000000000000", at(time.Minute), now.Add(time.Minute))
 	if err != nil {
 		t.Fatalf("operator code within its console's hour: %v", err)
 	}

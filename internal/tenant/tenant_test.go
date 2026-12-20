@@ -3,6 +3,8 @@ package tenant_test
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
@@ -35,6 +37,34 @@ func TestValidSlug(t *testing.T) {
 		if err := tenant.ValidSlug(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
+	}
+}
+
+func TestReservedSlugs(t *testing.T) {
+	want := strings.Fields(`about account accounts admin api app assets auth backend beta billing blog bounce careers cdn
+changelog confirm console contact dev docs download enterprise features files grbpwr help home imap
+integrations invite join legal lekalo login logout mail media-proxy new oauth our-story overview
+partners press pricing privacy profile public register resend reset restore robots rsend security
+send settings shop signin signout signup sitemap smtp src sso staging static status support team
+teams terms ui-kit unsubscribe verify vpn welcome well-known workspace workspaces www zoho`)
+	got := tenant.ReservedSlugs()
+	if !slices.Equal(got, want) {
+		t.Fatalf("ReservedSlugs() = %q, want %q", got, want)
+	}
+	for _, slug := range got {
+		if err := tenant.ValidSlug(slug); err == nil {
+			t.Errorf("reserved slug %q accepted", slug)
+		}
+		if !tenant.IsReservedSlug(slug) {
+			t.Errorf("reserved slug %q not found by IsReservedSlug", slug)
+		}
+	}
+	got[0] = "changed"
+	if tenant.ReservedSlugs()[0] != "about" {
+		t.Fatal("ReservedSlugs returned its internal slice")
+	}
+	if err := tenant.ValidSlug("grbpwr"); err == nil {
+		t.Fatal("grbpwr became registrable")
 	}
 }
 

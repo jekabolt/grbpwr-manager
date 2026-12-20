@@ -132,3 +132,19 @@ FROM platform_user WHERE id = 702`); err != nil {
 		t.Fatal("the sync after the reset dropped the operator")
 	}
 }
+
+// A code already issued when a team owner sets the password must fail even
+// while the operator flag and the console session are still present.
+func TestOperatorEntryRefusesMarkedOperator(t *testing.T) {
+	f, _ := operatorEntryFlow(t)
+	code := f.issueEntry()
+	if _, err := f.st.DB().Exec(`UPDATE platform_user SET password_set_team = 50, password_set_by = 9,
+password_set_at = ? WHERE id = 701`, f.clock); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.svc.ExchangeOperatorEntry(ctxFrom("10.0.9.3", "opteam"), &auth.ExchangeOperatorEntryRequest{Code: code, Verifier: hsVerifier})
+	wantStatus(t, err, codes.InvalidArgument, "invalid or expired code", "marked operator")
+	if f.count(`SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND used_at IS NULL`, HashToken(code)) != 0 {
+		t.Fatal("marked operator's code survived the refusal")
+	}
+}

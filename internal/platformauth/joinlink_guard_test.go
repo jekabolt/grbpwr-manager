@@ -11,9 +11,43 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	"github.com/jekabolt/grbpwr-manager/proto/gen/auth"
 )
+
+func TestPlatformAuthAddressStyles(t *testing.T) {
+	original := platformurl.WorkspaceStyle
+	t.Cleanup(func() { platformurl.WorkspaceStyle = original })
+	s := &Service{base: "beta.lekalo.studio"}
+
+	platformurl.WorkspaceStyle = platformurl.SubdomainStyle
+	if got := s.rootURL("/confirm", "token", "x"); got != "https://beta.lekalo.studio/confirm#token=x" {
+		t.Fatalf("root link = %q", got)
+	}
+	if got := s.teamURL("grbpwr", "/auth", "code", "x"); got != "https://grbpwr.beta.lekalo.studio/auth#code=x" {
+		t.Fatalf("subdomain handoff = %q", got)
+	}
+	if got := s.joinRequestLink("grbpwr"); got != "https://grbpwr.beta.lekalo.studio/workspace#people" {
+		t.Fatalf("subdomain join request = %q", got)
+	}
+
+	platformurl.WorkspaceStyle = platformurl.PathStyle
+	if got := s.rootURL("/confirm", "token", "x"); got != "https://beta.lekalo.studio/confirm#token=x" {
+		t.Fatalf("path-style root link = %q", got)
+	}
+	if got := s.teamURL("grbpwr", "/auth", "code", "x"); got != "https://beta.lekalo.studio/grbpwr/auth#code=x" {
+		t.Fatalf("path handoff = %q", got)
+	}
+	if got := s.joinRequestLink("grbpwr"); got != "https://beta.lekalo.studio/grbpwr/workspace#people" {
+		t.Fatalf("path join request = %q", got)
+	}
+	_, letter, err := s.letter(PurposeVerifyJoin, "person@example.test", time.Hour, time.Now())(7,
+		&platformstore.TeamBrief{ID: 1, Slug: "grbpwr", Name: "GRBPWR"})
+	if err != nil || letter.Link != "https://beta.lekalo.studio/grbpwr/join" {
+		t.Fatalf("path join letter = %q, %v", letter.Link, err)
+	}
+}
 
 // A sign-up through a team join link passes the same proof-of-work gate as a plain sign-up: with
 // the check enforced and no proof sent, it is refused and writes no account.

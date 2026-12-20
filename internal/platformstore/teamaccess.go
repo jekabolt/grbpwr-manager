@@ -10,6 +10,7 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 )
 
@@ -364,8 +365,7 @@ WHERE m.team_id = 1 AND u.handle = ?`, handle); err != nil {
 
 // TeamOneSet is who sets a team #1 account's password through an old door of the admin panel, and
 // from where: the acting admin's handle ("" = the master-password bootstrap, no person), the
-// request's IP, the door (the audit's «via»), and the base domain the letter's sign-in link is
-// built on (https://<team #1 slug>.<Base>/).
+// request's IP, the door (the audit's «via»), and the base domain the letter's sign-in link uses.
 type TeamOneSet struct {
 	ActorHandle string
 	IP, Via     string
@@ -404,7 +404,7 @@ FROM platform_user u JOIN team_member m ON m.user_id = u.id AND m.team_id = 1 WH
 		return changeCredentialsTx(ctx, tx, u.ID, hash, now)
 	}
 	if base := strings.ToLower(strings.TrimSpace(by.Base)); base != "" && team.Slug != "" {
-		a.Link = "https://" + team.Slug + "." + base + "/"
+		a.Link = platformurl.Workspace(base, team.Slug, "/", nil, "")
 	}
 	c, _, err := setOthersPasswordTx(ctx, tx, u, team, a)
 	return c, err

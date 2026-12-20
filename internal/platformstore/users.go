@@ -953,7 +953,7 @@ type OperatorSync struct {
 // whose password a team owner set (password_set_team) is not made an operator — that owner knows the
 // password, and an operator's password opens the console — until a reset by letter or code clears
 // the mark (PromoteListedOperator); everyone else is 0, and an account no longer listed (or held)
-// loses its authenticator app, so re-listing it later sets one up anew.
+// loses its console sessions and authenticator app.
 func (s *Store) SyncOperators(ctx context.Context, emails []string, now time.Time, unusable func() (string, error),
 	handleBase func(email string) string) (OperatorSync, error) {
 	var out OperatorSync
@@ -980,7 +980,7 @@ func (s *Store) SyncOperators(ctx context.Context, emails []string, now time.Tim
 			if _, err := tx.ExecContext(ctx, `UPDATE platform_user SET is_operator = 0 WHERE is_operator <> 0`); err != nil {
 				return fmt.Errorf("platformstore: sync operators: %w", err)
 			}
-			return dropRemovedOperatorAppsTx(ctx, tx, now)
+			return dropRemovedOperatorAccessTx(ctx, tx, now)
 		}
 		q, args, err := sqlx.In(`SELECT handle FROM platform_user
 WHERE email IS NOT NULL AND email IN (?) AND password_set_team IS NOT NULL ORDER BY id`, emails)
@@ -998,7 +998,7 @@ SET is_operator = CASE WHEN email IS NOT NULL AND email IN (?) AND password_set_
 		if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 			return fmt.Errorf("platformstore: sync operators: %w", err)
 		}
-		return dropRemovedOperatorAppsTx(ctx, tx, now)
+		return dropRemovedOperatorAccessTx(ctx, tx, now)
 	})
 	return out, err
 }
@@ -1048,9 +1048,13 @@ VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP(3))`, actor, team, action, det, ipv); err !
 	return nil
 }
 
-// dropRemovedOperatorAppsTx removes the authenticator app, recovery codes and live tickets of every
-// account that is no longer an operator.
-func dropRemovedOperatorAppsTx(ctx context.Context, tx *sqlx.Tx, now time.Time) error {
+// Revoking the console parent also invalidates its outstanding entry codes and
+// team sessions, even if the account is later listed again without a new login.
+func dropRemovedOperatorAccessTx(ctx context.Context, tx *sqlx.Tx, now time.Time) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE platform_user u JOIN user_session s ON s.user_id = u.id
+SET s.revoked_at = ? WHERE u.is_operator = 0 AND s.aud = 'console' AND s.revoked_at IS NULL`, now); err != nil {
+		return fmt.Errorf("platformstore: revoke removed operators' consoles: %w", err)
+	}
 	var ids []int64
 	if err := tx.SelectContext(ctx, &ids, `SELECT user_id FROM operator_totp
 UNION SELECT user_id FROM operator_recovery_code

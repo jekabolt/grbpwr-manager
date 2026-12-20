@@ -200,3 +200,27 @@ func TestPasswordSameAndLetter(t *testing.T) {
 		t.Fatalf("password changed letter link %q, %v", link, ok)
 	}
 }
+
+func TestEnterWorkspaceAfterAddingFirstEmail(t *testing.T) {
+	f, root := newEntryFlow(t)
+	ctx := ctxFrom(entryIP, "")
+	entryExec(t, f, "UPDATE platform_user SET email=NULL,email_verified_at=NULL WHERE id=301")
+	entryExec(t, f, "INSERT INTO user_session (sid,user_id,aud,created_at,cred_gen) VALUES (?,301,'root',?,0)", secLaptopSID, f.clock)
+	other := profToken(t, f, 301, "prof-anna", secLaptopSID, 0, false)
+	const addr = "first-address@x.test"
+	if _, err := f.svc.AddMyEmail(ctx, root, &auth.AddMyEmailRequest{Email: addr, CurrentPassword: profPassword}); err != nil {
+		t.Fatal(err)
+	}
+	code, _, ok := f.letterPayload(addr, "email_add")
+	if !ok {
+		t.Fatal("missing confirmation")
+	}
+	if _, err := f.svc.ConfirmMyEmail(ctx, root, &auth.ConfirmMyEmailRequest{Code: code}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := enterAt(f, root, entryIP, "prof-alpha"); err != nil {
+		t.Fatalf("confirming device: %v", err)
+	}
+	_, err := enterAt(f, other, entryIP, "prof-alpha")
+	wantCode(t, err, codes.Unauthenticated, "other device")
+}

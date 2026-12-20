@@ -121,8 +121,8 @@ func seedS3Console(t *testing.T, st *platformstore.Store, now time.Time) {
 	s23Exec(t, st, `INSERT INTO platform_user (id, email, handle, password_hash, status, is_operator) VALUES
  (?, 's3-op@x.io', 's3-op', 'hash', 'active', 1)`, s3Operator)
 	s23Exec(t, st, `INSERT INTO team (id, slug, name, db_name, status) VALUES (?, 's3-gamma', 'Gamma', 'lkb_t_s3gamma', 'active')`, s3TeamG)
-	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud, created_at, last_seen_at) VALUES
- (?, ?, NULL, 'console', ?, ?)`, s3SID("console"), s3Operator, now, now)
+	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud, cred_gen, created_at, last_seen_at) VALUES
+	 (?, ?, NULL, 'console', 0, ?, ?)`, s3SID("console"), s3Operator, now, now)
 }
 
 func s3ConsoleCode(t *testing.T, st *platformstore.Store, c byte, now time.Time) string {

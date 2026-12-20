@@ -144,10 +144,6 @@ func (s *Server) ExchangeHandoff(ctx context.Context, req *auth.ExchangeHandoffR
 	return svc.ExchangeHandoff(ctx, req)
 }
 
-func (s *Server) ExchangeOperatorEntry(context.Context, *auth.ExchangeOperatorEntryRequest) (*auth.ExchangeOperatorEntryResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "operator entry is not implemented")
-}
-
 func (s *Server) SignOut(ctx context.Context, req *auth.SignOutRequest) (*auth.SignOutResponse, error) {
 	svc, err := s.identity()
 	if err != nil {
@@ -223,10 +219,6 @@ func (s *Server) ListMyTeams(ctx context.Context, req *auth.ListMyTeamsRequest) 
 		return nil, err
 	}
 	return svc.ListMyTeams(ctx, bearer(ctx), req)
-}
-
-func (s *Server) EnterWorkspace(context.Context, *auth.EnterWorkspaceRequest) (*auth.EnterWorkspaceResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "workspace entry is not implemented")
 }
 
 func (s *Server) CreateTeam(ctx context.Context, req *auth.CreateTeamRequest) (*auth.CreateTeamResponse, error) {
