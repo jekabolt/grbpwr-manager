@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/jekabolt/grbpwr-manager/internal/aiprov"
+	authsrv "github.com/jekabolt/grbpwr-manager/internal/apisrv/auth"
 	"github.com/jekabolt/grbpwr-manager/internal/dto"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/rbac"
@@ -78,15 +79,22 @@ func (s *Server) touchRecentTechCard(ctx context.Context, techCardID int) {
 
 // RecentTechCardsUnary stamps the caller's «recent» row after GetTechCard and after every
 // successful tech-card write. It sits after the auth interceptor (the caller is resolved) and runs
-// the touch only once the handler has answered without error.
+// the touch only once the handler has answered without error — and never for a read-only team.
 func (s *Server) RecentTechCardsUnary() grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		resp, err := handler(ctx, req)
-		if err == nil {
+		if err == nil && !readOnlyTeam(ctx) {
 			s.touchRecentTechCard(ctx, touchedTechCardID(info.FullMethod, req, resp))
 		}
 		return resp, err
 	}
+}
+
+// readOnlyTeam reports a suspended team. Such a team writes NOTHING, this best-effort stamp
+// included: the reads that pass its gate (GetTechCard, a card's pattern projects) must leave no row.
+func readOnlyTeam(ctx context.Context) bool {
+	w, ok := authsrv.GetWorkspace(ctx)
+	return ok && w.ReadOnly
 }
 
 // touchedTechCardID is the card a successful call touched, 0 for none:

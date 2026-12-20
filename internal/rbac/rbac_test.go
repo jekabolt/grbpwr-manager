@@ -65,6 +65,17 @@ func TestDeleteTechCardPatternRevisionUsesTechCardWriteAccess(t *testing.T) {
 // A read-only (suspended) team keeps the reads a write grant opens: the grant is who may look, not
 // whether the call changes anything. The grant itself does not move.
 func TestReadsOnWriteGrantPassReadOnlyAndKeepTheGrant(t *testing.T) {
+	// The list is pinned whole: a new entry is a decision that a handler and everything under it
+	// write nothing, and it is made here, next to the reason, not by a quiet map edit.
+	want := []string{"GetPatternProject", "ListPatternProjectRevisions", "ListPatternProjects"}
+	got := make([]string, 0, len(readsOnWriteGrant))
+	for name := range readsOnWriteGrant {
+		got = append(got, name)
+	}
+	sort.Strings(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("readsOnWriteGrant = %v, want exactly %v", got, want)
+	}
 	for name := range readsOnWriteGrant {
 		req, known := methodRequirements[name]
 		if !known || req.Access != entity.AccessWrite || req.SuperOnly {

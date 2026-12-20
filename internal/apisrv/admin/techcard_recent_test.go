@@ -85,6 +85,27 @@ func TestRecentTechCardsUnaryTouchesAfterSuccessOnly(t *testing.T) {
 		require.NotNil(t, resp)
 	})
 
+	t.Run("a read-only team leaves no stamp, an active one still does", func(t *testing.T) {
+		list := &grpc.UnaryServerInfo{FullMethod: rbac.MethodPrefix + "ListPatternProjects"}
+		listReq := &pb_admin.ListPatternProjectsRequest{TechCardId: 42}
+		listed := func(context.Context, any) (any, error) { return &pb_admin.ListPatternProjectsResponse{}, nil }
+		suspended := authsrv.PutWorkspace(recentCtx(3), authsrv.Workspace{ReadOnly: true})
+
+		repo := mocks.NewMockRepository(t) // no expectations: any repo call fails the test
+		_, err := (&Server{repo: repo}).RecentTechCardsUnary()(suspended, req, info, ok)
+		require.NoError(t, err)
+		_, err = (&Server{repo: repo}).RecentTechCardsUnary()(suspended, listReq, list, listed)
+		require.NoError(t, err)
+
+		repo = mocks.NewMockRepository(t)
+		tc := mocks.NewMockTechCards(t)
+		repo.EXPECT().TechCards().Return(tc)
+		tc.EXPECT().TouchTechCardRecent(mock.Anything, 3, 42).Return(nil).Once()
+		active := authsrv.PutWorkspace(recentCtx(3), authsrv.Workspace{})
+		_, err = (&Server{repo: repo}).RecentTechCardsUnary()(active, listReq, list, listed)
+		require.NoError(t, err)
+	})
+
 	t.Run("a caller without an account row touches nothing", func(t *testing.T) {
 		repo := mocks.NewMockRepository(t)
 		_, err := (&Server{repo: repo}).RecentTechCardsUnary()(context.Background(), req, info, ok)
