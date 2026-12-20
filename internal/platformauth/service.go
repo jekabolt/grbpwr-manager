@@ -112,6 +112,8 @@ type Service struct {
 	createTeam, logoSet *ratelimit.Limiter
 	// myInvite: AcceptMyInvite per account (each accept stages a row in a team's database).
 	myInvite *ratelimit.Limiter
+	// Counts attempts (including refusals) per signed root session.
+	workspaceAttempts *ratelimit.Limiter
 	// rootCode: team → root sign-in codes per account (MaxRootCodesPerHr).
 	rootCode *ratelimit.Limiter
 	// profileRead, profileWrite, avatarSet: the account RPCs per account (P0 §1.4).
@@ -165,24 +167,25 @@ func New(d Deps) (*Service, error) {
 		d.TermsVersion = DefaultTermsVersion
 	}
 	s := &Service{
-		d:               d,
-		base:            strings.ToLower(strings.Trim(strings.TrimSpace(d.Config.BaseDomain), "./")),
-		pepper:          d.Config.TokenPepper,
-		codeIP:          ratelimit.NewLimiter(time.Hour, MaxCodeTriesPerIPHr),
-		operatorEntryIP: ratelimit.NewLimiter(time.Hour, MaxCodeTriesPerIPHr),
-		signUpIP:        ratelimit.NewLimiter(time.Hour, MaxSignUpsPerIPHr),
-		joinIP:          ratelimit.NewLimiter(time.Hour, MaxJoinsPerIPHr),
-		signInIP:        ratelimit.NewLimiter(time.Minute, 10),
-		signInLogin:     ratelimit.NewLimiter(time.Minute, 5),
-		slugIP:          ratelimit.NewLimiter(time.Minute, 60),
-		resetIP:         ratelimit.NewLimiter(time.Minute, 10),
-		resetRequestIP:  ratelimit.NewLimiter(time.Minute, MaxResetRequestsPerIPMin),
-		restoreIP:       ratelimit.NewLimiter(time.Minute, 10),
-		createTeam:      ratelimit.NewLimiter(time.Hour, MaxCreateTeamsPerHr),
-		myInvite:        ratelimit.NewLimiter(time.Hour, MaxMyInviteAcceptsPerHr),
-		logoSet:         ratelimit.NewLimiter(time.Hour, MaxLogoSetsPerHr),
-		rootCode:        ratelimit.NewLimiter(time.Hour, MaxRootCodesPerHr),
-		logoSlots:       make(chan struct{}, MaxLogoDecodes),
+		d:                 d,
+		base:              strings.ToLower(strings.Trim(strings.TrimSpace(d.Config.BaseDomain), "./")),
+		pepper:            d.Config.TokenPepper,
+		codeIP:            ratelimit.NewLimiter(time.Hour, MaxCodeTriesPerIPHr),
+		workspaceAttempts: ratelimit.NewLimiter(time.Minute, MaxWorkspaceAttemptsPerMin),
+		operatorEntryIP:   ratelimit.NewLimiter(time.Hour, MaxCodeTriesPerIPHr),
+		signUpIP:          ratelimit.NewLimiter(time.Hour, MaxSignUpsPerIPHr),
+		joinIP:            ratelimit.NewLimiter(time.Hour, MaxJoinsPerIPHr),
+		signInIP:          ratelimit.NewLimiter(time.Minute, 10),
+		signInLogin:       ratelimit.NewLimiter(time.Minute, 5),
+		slugIP:            ratelimit.NewLimiter(time.Minute, 60),
+		resetIP:           ratelimit.NewLimiter(time.Minute, 10),
+		resetRequestIP:    ratelimit.NewLimiter(time.Minute, MaxResetRequestsPerIPMin),
+		restoreIP:         ratelimit.NewLimiter(time.Minute, 10),
+		createTeam:        ratelimit.NewLimiter(time.Hour, MaxCreateTeamsPerHr),
+		myInvite:          ratelimit.NewLimiter(time.Hour, MaxMyInviteAcceptsPerHr),
+		logoSet:           ratelimit.NewLimiter(time.Hour, MaxLogoSetsPerHr),
+		rootCode:          ratelimit.NewLimiter(time.Hour, MaxRootCodesPerHr),
+		logoSlots:         make(chan struct{}, MaxLogoDecodes),
 
 		accountDelete: ratelimit.NewLimiter(time.Hour, MaxAccountDeletesPerHr),
 
@@ -223,7 +226,7 @@ func (s *Service) Ready() error { return s.ready }
 
 // Close stops the limiters' cleanup goroutines.
 func (s *Service) Close() {
-	for _, l := range []*ratelimit.Limiter{s.codeIP, s.operatorEntryIP, s.signUpIP, s.joinIP, s.signInIP, s.signInLogin, s.slugIP, s.resetIP, s.resetRequestIP, s.createTeam, s.logoSet, s.myInvite,
+	for _, l := range []*ratelimit.Limiter{s.codeIP, s.operatorEntryIP, s.signUpIP, s.joinIP, s.signInIP, s.signInLogin, s.slugIP, s.resetIP, s.resetRequestIP, s.createTeam, s.logoSet, s.myInvite, s.workspaceAttempts,
 		s.profileRead, s.profileWrite, s.avatarSet, s.sessionRead, s.sessionWrite, s.passwordChange, s.googleLink,
 		s.restoreIP, s.accountDelete, s.rootCode} {
 		l.Stop()
@@ -832,20 +835,33 @@ func (s *Service) schemaBehind(t tenant.Team) bool {
 // team-side compare-and-set enables the row. Nothing finished (0 rows: the row was disabled or
 // re-decided meanwhile) is a refusal; a disabled row without the marker stays disabled.
 func (s *Service) teamAccount(ctx context.Context, team tenant.Team, u platformstore.User) (TeamAccount, bool, error) {
-	acc, found, err := s.d.Hooks.TeamAccount(ctx, team, u.Handle)
+	acc, found, enabled, err := s.signInAccount(ctx, team, u.Handle, func(TeamAccount) (bool, error) {
+		_, ok, err := s.d.Store.Membership(ctx, u.ID, team.ID)
+		return ok, err
+	})
+	if enabled {
+		s.audit(ctx, u.ID, team.ID, "member_enabled", map[string]string{"by": "signin"})
+	}
+	return acc, found, err
+}
+
+// signInAccount finishes only a staged join, after confirming the active
+// membership. EnterWorkspace already holds that row and must not go back to
+// the control-plane pool for a second connection while holding its locks.
+func (s *Service) signInAccount(ctx context.Context, team tenant.Team, handle string, confirm func(TeamAccount) (bool, error)) (TeamAccount, bool, bool, error) {
+	acc, found, err := s.d.Hooks.TeamAccount(ctx, team, handle)
 	if err != nil || !found || !acc.Disabled || !acc.JoinPending || s.d.Hooks.EnableMember == nil {
-		return acc, found, err
+		return acc, found, false, err
 	}
-	if _, ok, err := s.d.Store.Membership(ctx, u.ID, team.ID); err != nil || !ok {
-		return acc, found, err
+	if ok, err := confirm(acc); err != nil || !ok {
+		return acc, found, false, err
 	}
-	enabled, err := s.d.Hooks.EnableMember(ctx, team, u.Handle)
+	enabled, err := s.d.Hooks.EnableMember(ctx, team, handle)
 	if err != nil || !enabled {
-		return acc, found, err
+		return acc, found, false, err
 	}
 	acc.Disabled, acc.JoinPending = false, false
-	s.audit(ctx, u.ID, team.ID, "member_enabled", map[string]string{"by": "signin"})
-	return acc, found, nil
+	return acc, found, true, nil
 }
 
 // session opens a user_session row and mints its token.
