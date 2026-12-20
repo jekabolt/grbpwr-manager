@@ -234,8 +234,8 @@ func TestOriginAllowed(t *testing.T) {
 		want   bool
 	}{
 		{"no browser", "", acme, false, true},
-		{"own host", "https://acme.beta.lekalo.studio", acme, false, true},
-		{"own host upper case and slash", "HTTPS://ACME.beta.lekalo.studio/", acme, false, true},
+		{"own host", "https://acme.beta.lekalo.studio", acme, false, false},
+		{"own host upper case and slash", "HTTPS://ACME.beta.lekalo.studio/", acme, false, false},
 		{"base origin", "https://beta.lekalo.studio", acme, false, true},
 		{"base origin team one", "https://beta.lekalo.studio", teamOne, false, true},
 		{"legacy token on base origin", "https://beta.lekalo.studio", teamOne, true, false},
@@ -247,7 +247,7 @@ func TestOriginAllowed(t *testing.T) {
 		{"legacy token on legacy origin", "https://admin.beta.grbpwr.com", teamOne, true, true},
 		{"dev legacy origin", "http://localhost:3000", teamOne, true, true},
 		{"legacy token on team host", "https://grbpwr.beta.lekalo.studio", teamOne, true, false},
-		{"new token team #1 on its team host", "https://grbpwr.beta.lekalo.studio", teamOne, false, true},
+		{"new token team #1 on its team host", "https://grbpwr.beta.lekalo.studio", teamOne, false, false},
 		{"not an origin", "https://acme.beta.lekalo.studio/path", acme, false, false},
 		{"garbage", "::", acme, false, false},
 	}
@@ -398,6 +398,20 @@ func TestInterceptorsAndMiddleware(t *testing.T) {
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != want {
 			t.Errorf("%s: %d, want %d", path, rec.Code, want)
+		}
+	}
+}
+
+func TestRedirectOnlyOrigin(t *testing.T) {
+	b, _ := teamsBinder(t)
+	for _, origin := range []string{"https://acme.beta.lekalo.studio", "HTTPS://GRBPWR.beta.lekalo.studio/", "https://acc-switch-a.beta.lekalo.studio:443", "https://acme.beta.lekalo.studio."} {
+		if !b.RedirectOnlyOrigin(origin) || newBinder(t).RedirectOnlyOrigin(origin) {
+			t.Errorf("expected redirect only in platform mode for %q", origin)
+		}
+	}
+	for _, origin := range []string{"", "https://beta.lekalo.studio", "https://console.beta.lekalo.studio", "https://api.beta.lekalo.studio", "https://acme.shop.beta.lekalo.studio", "https://shop.beta.lekalo.studio", "https://admin.beta.grbpwr.com", "https://example.com", "http://localhost:3000"} {
+		if b.RedirectOnlyOrigin(origin) {
+			t.Errorf("keep existing origin rules for %q", origin)
 		}
 	}
 }

@@ -476,9 +476,31 @@ func (b *Binder) InvalidateMember(uid, tid int64) {
 	b.cacheMu.Unlock()
 }
 
+// RedirectOnlyOrigin mirrors the client's legacy redirect bootstrap. Only a
+// single workspace label below the platform base is retired. Infrastructure,
+// storefronts and installations without a platform keep their existing rules.
+func (b *Binder) RedirectOnlyOrigin(origin string) bool {
+	if origin == "" {
+		return false
+	}
+	b.mu.RLock()
+	base := b.baseDomain
+	b.mu.RUnlock()
+	if base == "" {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	label, ok := strings.CutSuffix(host, "."+base)
+	return ok && (label == b.teamOne.Slug || tenant.ValidSlug(label) == nil)
+}
+
 // OriginAllowed is the second lock of the admin chain (teams §6). An empty origin passes (no
-// browser). Otherwise a current team token may come from the base origin (the workspace is still
-// named by X-Team), or from https://<team.slug>.<base>. For team #1, the existing
+// browser). A current team token comes from the base origin and X-Team names the workspace.
+// For team #1, the existing
 // PLATFORM_LEGACY_ADMIN_ORIGINS remain accepted. legacy marks a pre-teams token: it is team #1 but
 // only the legacy origins admit it.
 func (b *Binder) OriginAllowed(origin string, t tenant.Team, legacy bool) bool {
@@ -486,7 +508,7 @@ func (b *Binder) OriginAllowed(origin string, t tenant.Team, legacy bool) bool {
 		return true
 	}
 	n := normOrigin(origin)
-	if n == "" {
+	if n == "" || b.RedirectOnlyOrigin(n) {
 		return false
 	}
 	b.mu.RLock()
@@ -498,10 +520,7 @@ func (b *Binder) OriginAllowed(origin string, t tenant.Team, legacy bool) bool {
 	if legacy || base == "" || t.Slug == "" {
 		return false
 	}
-	if n == "https://"+base {
-		return true
-	}
-	return n == "https://"+strings.ToLower(t.Slug)+"."+base
+	return n == "https://"+base
 }
 
 // RootOriginAllowed is OriginAllowed's rule for the root host (a provider sign-in starts there,
