@@ -497,7 +497,7 @@ func (s *Store) ExchangeSignInCode(ctx context.Context, tokenHash, sid, verifier
 	}
 	var res SignInExchange
 	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
-		u, err := shareUserByID(ctx, tx, uids[0])
+		u, err := lockUserByID(ctx, tx, uids[0]) // FOR UPDATE: the session is opened below (lockSessionOwnerTx)
 		if errors.Is(err, ErrUserNotFound) {
 			return ErrTokenInvalid
 		}

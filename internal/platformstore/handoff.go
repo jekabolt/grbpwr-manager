@@ -61,6 +61,9 @@ func createSessionTx(ctx context.Context, e sqlx.ExtContext, sid string, userID,
 	if parentSID != "" {
 		parent = parentSID
 	}
+	if err := lockSessionOwnerTx(ctx, e, userID); err != nil {
+		return err
+	}
 	ua, ip := sessionClientArgs(ctx)
 	// A console session needs an operator whose password no team owner set (the mark: an owner who
 	// knows the password must never reach the console), whatever path opens it.
@@ -79,7 +82,20 @@ SELECT ?, id, ?, ?, ?, ?, ?, ?, ? FROM platform_user WHERE id = ? AND credential
 	} else if n == 0 {
 		return ErrCredentialsChanged
 	}
-	return capSessionsTx(ctx, e, userID, sid)
+	return capSessionsTx(ctx, e, userID, sid, now)
+}
+
+// lockSessionOwnerTx takes the account row FOR UPDATE. Every transaction that opens a session holds
+// it before the insert, and the insert is where the cap evicts (capSessionsTx), so opening and
+// evicting sessions of one person run one at a time: a child opened under a head and the eviction
+// of that head never interleave. Callers that read the account first take it FOR UPDATE already
+// (lockUserByID), never FOR SHARE, so two openers never both hold a shared lock and upgrade.
+func lockSessionOwnerTx(ctx context.Context, e sqlx.ExtContext, userID int64) error {
+	var ids []int64
+	if err := sqlx.SelectContext(ctx, e, &ids, `SELECT id FROM platform_user WHERE id = ? FOR UPDATE`, userID); err != nil {
+		return fmt.Errorf("platformstore: lock session owner: %w", err)
+	}
+	return nil
 }
 
 type cappedSession struct {
@@ -93,11 +109,13 @@ type cappedSession struct {
 // device chain, or the bridge's branch of one), so no session outlives the row it hangs on — a
 // session whose parent row is gone is refused (bridgeHeadLive, RootSessionChain). Branches that are
 // revoked through go first, then the oldest live ones; sid and the rows it was opened under are
-// never evicted.
-func capSessionsTx(ctx context.Context, e sqlx.ExtContext, userID int64, sid string) error {
+// never evicted. The unused hand-off and sign-in codes issued from an evicted row are spent with it,
+// in the same transaction, so no code opens a session under a row that is gone. The rows are read
+// FOR UPDATE (the latest committed state, under the account lock of lockSessionOwnerTx).
+func capSessionsTx(ctx context.Context, e sqlx.ExtContext, userID int64, sid string, now time.Time) error {
 	var rows []cappedSession
 	if err := sqlx.SelectContext(ctx, e, &rows, `SELECT sid, parent_sid, revoked_at IS NOT NULL AS revoked
-FROM user_session WHERE user_id = ? ORDER BY created_at, sid`, userID); err != nil {
+FROM user_session WHERE user_id = ? ORDER BY created_at, sid FOR UPDATE`, userID); err != nil {
 		return fmt.Errorf("platformstore: cap user sessions: %w", err)
 	}
 	drop := sessionsPastCap(rows, sid, MaxSessionsPerUser)
@@ -109,6 +127,14 @@ FROM user_session WHERE user_id = ? ORDER BY created_at, sid`, userID); err != n
 		}
 		if _, err := e.ExecContext(ctx, e.Rebind(q), args...); err != nil {
 			return fmt.Errorf("platformstore: cap user sessions: %w", err)
+		}
+		q, args, err = sqlx.In(`UPDATE email_token SET used_at = ?
+WHERE user_id = ? AND purpose IN ('handoff', 'signin') AND used_at IS NULL AND parent_sid IN (?)`, now, userID, drop[:n])
+		if err != nil {
+			return fmt.Errorf("platformstore: cap user sessions: codes: %w", err)
+		}
+		if _, err := e.ExecContext(ctx, e.Rebind(q), args...); err != nil {
+			return fmt.Errorf("platformstore: cap user sessions: codes: %w", err)
 		}
 		drop = drop[n:]
 	}
@@ -294,7 +320,7 @@ func (s *Store) ExchangeHandoff(ctx context.Context, tokenHash, verifier string,
 		if err != nil {
 			return err
 		}
-		u, err := shareUserByID(ctx, tx, uid)
+		u, err := lockUserByID(ctx, tx, uid) // FOR UPDATE: the session is opened below (lockSessionOwnerTx)
 		if errors.Is(err, ErrUserNotFound) {
 			return ErrTokenInvalid
 		}
@@ -319,11 +345,14 @@ WHERE token_hash = ? AND purpose = 'handoff' FOR UPDATE`, tokenHash); err != nil
 		var bridge *BridgeHead
 		if parent != "" {
 			var pp []sql.NullString
-			if err := tx.SelectContext(ctx, &pp, `SELECT parent_sid FROM user_session WHERE sid = ? AND user_id = ? AND aud = 'root'`,
-				parent, u.ID); err != nil {
+			if err := tx.SelectContext(ctx, &pp, `SELECT parent_sid FROM user_session
+WHERE sid = ? AND user_id = ? AND aud IN ('root', 'console') AND revoked_at IS NULL FOR SHARE`, parent, u.ID); err != nil {
 				return fmt.Errorf("platformstore: hand-off parent: %w", err)
 			}
-			if len(pp) > 0 && pp[0].Valid { // a bridged root
+			if len(pp) == 0 {
+				return ErrTokenInvalid // the session it was issued from is gone or signed out (evicted: capSessionsTx)
+			}
+			if pp[0].Valid { // a bridged root
 				o, head, ok, err := bridgeChainTx(ctx, tx, parent, u.ID, l)
 				if err != nil {
 					return err

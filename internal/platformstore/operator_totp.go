@@ -233,7 +233,7 @@ func (s *Store) JudgeSecondStep(ctx context.Context, ticketHash, wantKind string
 		if t.UsedAt.Valid || !t.ExpiresAt.After(now) || t.Kind != wantKind || t.Attempts >= pol.MaxTicketAttempts {
 			return ErrTokenInvalid
 		}
-		u, err := shareUserByID(ctx, tx, t.UserID)
+		u, err := lockUserByID(ctx, tx, t.UserID) // FOR UPDATE: a console session may be opened (lockSessionOwnerTx)
 		if errors.Is(err, ErrUserNotFound) {
 			return ErrTokenInvalid
 		}
