@@ -87,6 +87,15 @@ func TestUnitNewMemberGrant(t *testing.T) {
 		"a team without a shop: the workshop grant is its whole set")
 	require.Len(t, keys(DefaultInvitePermissions(feature.DefaultOn())), 10)
 
+	// Migration 0030 narrows old open invites to this same list: they must not drift apart.
+	raw, err := os.ReadFile("../../platformstore/sql/0030_open_invites_workshop.sql")
+	require.NoError(t, err)
+	in := strings.SplitN(strings.SplitN(string(raw), "jt.section IN (", 2)[1], ")", 2)[0]
+	var listed []string
+	for _, q := range strings.Split(in, ",") {
+		listed = append(listed, strings.Trim(strings.TrimSpace(q), "'"))
+	}
+	require.ElementsMatch(t, grantWorkshop, listed, "0030's workshop list = grantWorkshop")
 }
 
 func TestUnitInviteRef(t *testing.T) {

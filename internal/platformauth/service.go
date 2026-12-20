@@ -1361,10 +1361,7 @@ func (s *Service) AcceptInvite(ctx context.Context, req *auth.AcceptInviteReques
 }
 
 // stageInvite is the staging inside an invite's accept commit (AcceptParams.Stage): the member's
-// admins row, disabled, with the invite's rights as locked there, cut to the workshop zone. An
-// invite saved before the workshop default holds every section (Codex on #183, finding 2b); no
-// row tells it apart from a newer one, so every member joins with workshop only and an owner
-// grants more on the people screen.
+// admins row, disabled, with the invite's rights as locked there.
 func (s *Service) stageInvite(ctx context.Context, team tenant.Team, inv platformstore.Invite, handle string) error {
 	if inv.TeamID != team.ID {
 		return errors.New("platformauth: invite staged for another team")
@@ -1372,9 +1369,6 @@ func (s *Service) stageInvite(ctx context.Context, team tenant.Team, inv platfor
 	super, perms, err := InvitePermissions(inv.Permissions, inv.Role)
 	if err != nil {
 		return err
-	}
-	if !super {
-		perms = rbac.WorkshopOnly(perms)
 	}
 	return s.d.Hooks.StageMember(ctx, team, handle, super, perms)
 }

@@ -153,7 +153,7 @@ func TestInviteCrashAfterActivationHealsOnSignIn(t *testing.T) {
 func TestInviteForActiveMemberRefused(t *testing.T) {
 	j := newJoinTeam(t, "active-team")
 	const gus = "delivered+b3active-gus@resend.dev"
-	tok, _ := j.invite(gus, `[{"section":"tasks","access":"read"}]`)
+	tok, _ := j.invite(gus, `[{"section":"products","access":"read"}]`)
 	if _, err := j.svc.AcceptInvite(ctxFrom("10.7.0.1", ""), &auth.AcceptInviteRequest{Token: tok, Password: "gus-password-1", Handle: "gus", TermsAccepted: true}); err != nil {
 		t.Fatal(err)
 	}

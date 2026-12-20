@@ -553,7 +553,7 @@ WHERE u.email = ? AND s.revoked_at IS NULL`, anna); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := f.st.DB().Exec(`INSERT INTO team_invite (team_id, email, role, permissions, token_hash, invited_by, expires_at)
-VALUES (?, ?, 'member', '[{"section":"products","access":"write"},{"section":"tasks","access":"write"}]', ?, ?, ?)`, teamID, email, hash, annaID, f.clock.Add(InviteLetterTTL)); err != nil {
+VALUES (?, ?, 'member', '[{"section":"products","access":"write"}]', ?, ?, ?)`, teamID, email, hash, annaID, f.clock.Add(InviteLetterTTL)); err != nil {
 			t.Fatal(err)
 		}
 		return tok
@@ -581,9 +581,7 @@ VALUES (?, ?, 'member', '[{"section":"products","access":"write"},{"section":"ta
 	if err != nil || ai.GetTeamSlug() != "atelier-anna" || ai.GetHandoffCode() == "" {
 		t.Fatalf("accept = %v, %v", ai, err)
 	}
-	// An invite saved before the workshop default (shop sections in it) joins with workshop only
-	// (Codex on #183, finding 2b): products is cut, tasks stays.
-	if p := f.teams.ensured["bob.k"]; len(p) != 1 || p[0].Section != "tasks" || p[0].Access != entity.AccessWrite || f.teams.disabled["bob.k"] {
+	if p := f.teams.ensured["bob.k"]; len(p) != 1 || p[0].Section != "products" || p[0].Access != entity.AccessWrite || f.teams.disabled["bob.k"] {
 		t.Fatalf("team admins row of bob = %v, disabled %v", p, f.teams.disabled["bob.k"])
 	}
 	if err := f.st.DB().Get(&terms, `SELECT terms_version, terms_accepted_at FROM platform_user WHERE email = ?`, bob); err != nil ||

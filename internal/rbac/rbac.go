@@ -9,7 +9,6 @@
 package rbac
 
 import (
-	"slices"
 	"strings"
 
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
@@ -139,27 +138,6 @@ func Sections() []SectionInfo {
 }
 
 // ValidSection reports whether key is a known section.
-// WorkshopSections is a new member's zone (the people screen's "workshop" with the shared sections
-// every member has, and dictionaries): no shop, no money (analytics, accounting). An invited member
-// joins with no section outside it (WorkshopOnly).
-var WorkshopSections = []string{
-	SectionTasks, SectionFiles, SectionContent,
-	SectionModels, SectionFittings, SectionTechCards, SectionInventory,
-	SectionProduction, SectionCosting,
-	SectionDictionaries,
-}
-
-// WorkshopOnly keeps the grants on WorkshopSections, in order.
-func WorkshopOnly(perms []entity.AdminPermission) []entity.AdminPermission {
-	out := make([]entity.AdminPermission, 0, len(perms))
-	for _, p := range perms {
-		if slices.Contains(WorkshopSections, p.Section) {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
 func ValidSection(key string) bool {
 	_, ok := sectionSet[key]
 	return ok
