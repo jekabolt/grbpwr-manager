@@ -185,6 +185,12 @@ func callAdmin(srv *Server, method, token, origin string) (context.Context, erro
 	md := metadata.New(map[string]string{AuthMetadataKey: "Bearer " + token})
 	if origin != "" {
 		md.Set("grpcgateway-origin", origin)
+		switch origin {
+		case acmeOrigin:
+			md.Set("x-team", "acme")
+		case "https://grbpwr.lekalo.studio":
+			md.Set("x-team", "grbpwr")
+		}
 	}
 	ctx := metadata.NewIncomingContext(context.Background(), md)
 	var got context.Context
@@ -352,7 +358,8 @@ func TestEdgeUploadRoutes(t *testing.T) {
 		reached = false
 		req := httptest.NewRequest(http.MethodPost, path, nil)
 		req.Header.Set(AuthMetadataKey, "Bearer "+tok)
-		req.Header.Set("Origin", acmeOrigin)
+		req.Header.Set("Origin", baseOrigin)
+		req.Header.Set("Grpc-Metadata-X-Team", "acme")
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, req)
 		return rec.Code, rec.Body.String()
@@ -415,7 +422,7 @@ func TestEdgeFileProxyRoute(t *testing.T) {
 	if code, body := get("", ""); code != http.StatusUnauthorized || reached {
 		t.Fatalf("no token: %d %s", code, body)
 	}
-	if code, body := get(tok, ""); code != http.StatusOK || !reached {
+	if code, body := get(tok, "acme"); code != http.StatusOK || !reached {
 		t.Fatalf("own team: %d %s", code, body)
 	}
 	if code, body := get(tok, "grbpwr"); code != http.StatusForbidden || reached {
@@ -425,7 +432,7 @@ func TestEdgeFileProxyRoute(t *testing.T) {
 	a := edgeAcme
 	a.Status = tenant.StatusSuspended
 	e.teams[7] = a
-	if code, body := get(tok, ""); code != http.StatusOK || !reached {
+	if code, body := get(tok, "acme"); code != http.StatusOK || !reached {
 		t.Fatalf("suspended team read: %d %s", code, body)
 	}
 
@@ -433,7 +440,7 @@ func TestEdgeFileProxyRoute(t *testing.T) {
 	eff := feature.Effective(7, tenant.ProfileAll, nil)
 	eff[feature.Files] = false
 	e.features[7] = eff
-	if code, body := get(tok, ""); code != http.StatusOK || !reached {
+	if code, body := get(tok, "acme"); code != http.StatusOK || !reached {
 		t.Fatalf("files off still reads a url it holds: %d %s", code, body)
 	}
 }

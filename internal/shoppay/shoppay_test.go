@@ -337,7 +337,7 @@ func TestConnectFlow(t *testing.T) {
 	// The callback writes nothing and never exchanges the code: whoever's browser approved the
 	// account only gets a token for the starter's admin.
 	r.stripe.codes["code-a"] = codeGrant{acct: "acct_A"}
-	tok := finishTokenOf(t, callback(r, url.Values{"state": {state}, "code": {"code-a"}}), "https://alpha.example.com/shop?stripe=finish#", "code-a")
+	tok := finishTokenOf(t, callback(r, url.Values{"state": {state}, "code": {"code-a"}}), "https://example.com/alpha/shop?stripe=finish#", "code-a")
 	if _, ok, _ := r.st.TeamStripe(ctx, teamA); ok {
 		t.Fatal("the callback connected an account")
 	}
@@ -414,7 +414,7 @@ func TestConnectFlow(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, q := stateOf(t, raw)
-		return finishTokenOf(t, callback(r, url.Values{"state": {q.Get("state")}, "code": {code}}), "https://bravo.example.com/shop?stripe=finish#", code)
+		return finishTokenOf(t, callback(r, url.Values{"state": {q.Get("state")}, "code": {code}}), "https://example.com/bravo/shop?stripe=finish#", code)
 	}
 	// An expired finish token.
 	r.stripe.codes["code-b"] = codeGrant{acct: "acct_B"}
@@ -456,7 +456,7 @@ func TestConnectFlow(t *testing.T) {
 	r.st.roles[[2]int64{ownerB, teamB}] = "owner"
 	rawB, _ = r.svc.StartConnect(ctx, b, ownerB, false, "/shop?tab=pay")
 	_, qb = stateOf(t, rawB)
-	if rec := callback(r, url.Values{"state": {qb.Get("state")}, "error": {"access_denied"}}); rec.Header().Get("Location") != "https://bravo.example.com/shop?tab=pay&stripe=cancelled" {
+	if rec := callback(r, url.Values{"state": {qb.Get("state")}, "error": {"access_denied"}}); rec.Header().Get("Location") != "https://example.com/bravo/shop?tab=pay&stripe=cancelled" {
 		t.Fatalf("cancelled: %q", rec.Header().Get("Location"))
 	}
 	// An operator who entered the team may connect while still an operator.
@@ -509,7 +509,7 @@ func TestConnectSwitchWaitsForOrders(t *testing.T) {
 	}
 	finish := func(state, code, acct string) error {
 		r.stripe.codes[code] = codeGrant{acct: acct}
-		tok := finishTokenOf(t, callback(r, url.Values{"state": {state}, "code": {code}}), "https://alpha.example.com/shop?stripe=finish#", code)
+		tok := finishTokenOf(t, callback(r, url.Values{"state": {state}, "code": {code}}), "https://example.com/alpha/shop?stripe=finish#", code)
 		return r.svc.FinishConnect(ctx, a, ownerA, false, tok)
 	}
 	s1, s2, s3, s4 := start(), start(), start(), start() // started before the first connect landed

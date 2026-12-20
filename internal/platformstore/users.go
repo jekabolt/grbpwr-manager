@@ -434,7 +434,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 // codes (two tabs may sign in at once).
 func insertTokenTx(ctx context.Context, tx *sqlx.Tx, userID int64, t NewToken, now time.Time) error {
 	if t.Purpose == "handoff" && !ValidChallenge(t.CodeHash) {
-		// every hand-off is bound to the browser that asked for it (ExchangeHandoff)
+		// operator entry is bound to the requesting browser (ExchangeOperatorEntry)
 		return errors.New("platformstore: a hand-off needs the browser's challenge (64 hex)")
 	}
 	if t.Purpose != "handoff" && t.Purpose != "signin" {

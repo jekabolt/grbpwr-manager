@@ -491,7 +491,7 @@ func TestTeamOneOldDoorsGuarded(t *testing.T) {
 		t.Fatalf("second set: %v", err)
 	}
 	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_email WHERE to_email = 'helper@x.io' AND template = 'password_set'
- AND team_id IS NULL AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.link')) = 'https://grbpwr.beta.example/'`); n != 1 {
+ AND team_id IS NULL AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.link')) = 'https://beta.example/grbpwr/'`); n != 1 {
 		t.Fatalf("password_set letters of the second set = %d", n)
 	}
 	// One cap across the doors: two sets so far, the people screen's door counts too.
