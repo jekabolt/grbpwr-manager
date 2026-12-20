@@ -976,7 +976,7 @@ func (s *Store) DeclineJoinRequest(ctx context.Context, p JoinRequestDecisionPar
 		var email string
 		if err := tx.GetContext(ctx, &email, `SELECT u.email FROM team_join_request r
 JOIN platform_user u ON u.id = r.user_id
-WHERE r.id = ? AND r.team_id = ? AND r.status = 'pending' FOR UPDATE`, p.RequestID, p.TeamID); err != nil {
+WHERE r.id = ? AND r.team_id = ? AND r.status = 'pending' FOR UPDATE OF r`, p.RequestID, p.TeamID); err != nil {
 			if isNoRows(err) {
 				return ErrJoinRequestNotFound
 			}
