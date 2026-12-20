@@ -86,8 +86,9 @@ var (
 
 // newMemberGrant is the one place that says what a new member gets: an invite that names no rights
 // and a join request approved by the link take it (DefaultInvitePermissions), and nothing else does.
-// A role change never grants: an owner made a member has no zones until an owner grants some.
-// Change the default here, in this one line.
+// A role change grants it only to an owner made a member who had no sections before the promotion
+// (invited straight as an owner): anyone else gets back the sections they had. Change the default
+// here, in this one line.
 var newMemberGrant = grantWorkshop
 
 // DefaultInvitePermissions is a new member's grant (teams §3): write on every section of the team's
@@ -1031,11 +1032,11 @@ func (s *Server) setRole(ctx context.Context, p peopleCtx, m platformstore.Conso
 		return peopleErr(ctx, "set role", err)
 	}
 	s.dropChange(ch)
-	// The admins row takes the role only (teamsync.MirrorRole): a promotion drops the rights, a step
-	// down grants none (the member has no zones until an owner grants some), and the row is never
-	// turned on here, so a row an access write staged, a removal or a manual disable turned off stays
-	// off.
-	err = teamsync.MirrorRole(ctx, s.repo.Admin(), ch.Handle, role == roleOwner)
+	// The admins row takes the role (teamsync.MirrorRole): a promotion keeps the member's sections
+	// behind the super flag, a step down gives them back (or the new member's grant when there were
+	// none), and the row is never turned on here, so a row an access write staged, a removal or a
+	// manual disable turned off stays off.
+	err = teamsync.MirrorRole(ctx, s.repo.Admin(), ch.Handle, role == roleOwner, DefaultInvitePermissions(p.w.Features))
 	s.invalidateAccountAuth(ch.Handle)
 	if err != nil {
 		slog.Default().ErrorContext(ctx, "team members: mirror role", slog.String("err", err.Error()))

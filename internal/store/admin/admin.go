@@ -97,19 +97,25 @@ func (s *Store) SetAccountDisabled(ctx context.Context, username string, disable
 	})
 }
 
-// SetAccountRole writes a team member's role onto the account under the row's lock, and nothing else:
-// the super flag, plus, on a promotion, the removal of the per-section rows (an owner holds none, so
-// no dormant rights come back on a step down). disabled and join_pending are left as they are: a role
-// change never turns on a row that an access write staged, a removal or a manual disable turned off,
-// or an unfinished join holds. A step down writes no rights: the member has no zones until an owner
-// grants some. false = no account.
-func (s *Store) SetAccountRole(ctx context.Context, username string, isSuper bool) (bool, error) {
+// SetAccountRole writes a team member's role onto the account under the row's lock: the super flag,
+// and nothing that turns a row on (disabled and join_pending are left as they are: a role change
+// never turns on a row that an access write staged, a removal or a manual disable turned off, or an
+// unfinished join holds).
+//
+// The per-section rows are never deleted here. A promotion keeps them behind the super flag (an
+// owner's rows reach no token and no screen: AdminAccount.EffectivePermissions), so a step down gives
+// the member back exactly the sections they had before. A step down (the row was super) of an
+// account with no rows at all (invited straight as an owner, or seeded as one) writes fallback (the new member's grant), in
+// the same transaction, read under the row's lock, so an access write landing at the same moment is
+// either seen (and kept) or overwrites the fallback. false = no account.
+func (s *Store) SetAccountRole(ctx context.Context, username string, isSuper bool, fallback []entity.AdminPermission) (bool, error) {
 	found := false
 	err := s.txFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
 		found = false
 		var id int
+		var wasSuper bool
 		err := rep.DB().QueryRowxContext(ctx,
-			`SELECT id FROM admins WHERE username = ? FOR UPDATE`, username).Scan(&id)
+			`SELECT id, is_super FROM admins WHERE username = ? FOR UPDATE`, username).Scan(&id, &wasSuper)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -121,14 +127,20 @@ func (s *Store) SetAccountRole(ctx context.Context, username string, isSuper boo
 			`UPDATE admins SET is_super = ? WHERE id = ?`, isSuper, id); err != nil {
 			return fmt.Errorf("failed to set admin role: %w", err)
 		}
-		if !isSuper {
+		// fallback only on a real step down: a member written as a member again (a retry, a repair)
+		// keeps what they have, "no access" included.
+		if isSuper || !wasSuper || len(fallback) == 0 {
 			return nil
 		}
-		if _, err := rep.DB().ExecContext(ctx,
-			`DELETE FROM admin_permission WHERE admin_id = ?`, id); err != nil {
-			return fmt.Errorf("failed to clear admin permissions: %w", err)
+		var kept int
+		if err := rep.DB().QueryRowxContext(ctx,
+			`SELECT COUNT(*) FROM admin_permission WHERE admin_id = ? FOR UPDATE`, id).Scan(&kept); err != nil {
+			return fmt.Errorf("failed to read admin permissions: %w", err)
 		}
-		return nil
+		if kept > 0 {
+			return nil
+		}
+		return insertPermissions(ctx, rep, id, fallback)
 	})
 	if err != nil {
 		return false, err

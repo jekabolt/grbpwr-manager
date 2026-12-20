@@ -203,17 +203,18 @@ func (r *adminRow) wire(adm *mocks.MockAdmin) {
 			r.super, r.perms = super, perms
 			return nil
 		}).Maybe()
-	// As the store: the super flag only, and a promotion drops the rights; never enabled.
-	adm.EXPECT().SetAccountRole(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
-		func(_ context.Context, _ string, super bool) (bool, error) {
+	// As the store: the super flag; the rights stay behind it, a step down of a row with none writes
+	// the fallback; never enabled.
+	adm.EXPECT().SetAccountRole(mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+		func(_ context.Context, _ string, super bool, fallback []entity.AdminPermission) (bool, error) {
 			if !r.exists {
 				return false, nil
 			}
 			r.log = append(r.log, "role")
-			r.super = super
-			if super {
-				r.perms = nil
+			if r.super && !super && len(r.perms) == 0 {
+				r.perms = fallback
 			}
+			r.super = super
 			return true, nil
 		}).Maybe()
 	adm.EXPECT().AddAccount(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(

@@ -133,7 +133,10 @@ func TestEnsureAndDisable(t *testing.T) {
 	ctxB := tenant.With(ctx, two)
 
 	// No team: refused before any statement.
-	if err := teamsync.MirrorRole(ctx, admins, "kate", false); !errors.Is(err, tenant.ErrNoTenant) {
+	// fb is the new member's grant a step down falls back to.
+	fb := []entity.AdminPermission{{Section: "models", Access: entity.AccessWrite}}
+	const fbRows = "models:write"
+	if err := teamsync.MirrorRole(ctx, admins, "kate", false, fb); !errors.Is(err, tenant.ErrNoTenant) {
 		t.Fatalf("no team: %v", err)
 	}
 	if err := teamsync.DisableAdmin(ctx, admins, "kate"); !errors.Is(err, tenant.ErrNoTenant) {
@@ -143,15 +146,15 @@ func TestEnsureAndDisable(t *testing.T) {
 		t.Fatalf("restore, no team: %v", err)
 	}
 
-	// A missing row is created in team B only, enabled and with no rights: a repair, not a grant.
-	if err := teamsync.MirrorRole(ctxB, admins, " kate ", false); err != nil {
+	// A missing member row is created in team B only, enabled, with the new member's grant.
+	if err := teamsync.MirrorRole(ctxB, admins, " kate ", false, fb); err != nil {
 		t.Fatal(err)
 	}
 	acc, err := admins.GetAccountWithPermissions(ctxB, "kate")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if acc.IsSuper || acc.Disabled || len(acc.Permissions) != 0 {
+	if acc.IsSuper || acc.Disabled || len(acc.Permissions) != 1 || acc.Permissions[0] != fb[0] {
 		t.Fatalf("created %+v", acc)
 	}
 	hash, err := admins.PasswordHashByUsername(ctxB, "kate")
@@ -187,7 +190,7 @@ func TestEnsureAndDisable(t *testing.T) {
 	}
 	mirror := func(handle string, super bool) {
 		t.Helper()
-		if err := teamsync.MirrorRole(ctxB, admins, handle, super); err != nil {
+		if err := teamsync.MirrorRole(ctxB, admins, handle, super, fb); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -203,8 +206,9 @@ func TestEnsureAndDisable(t *testing.T) {
 		}
 	}
 
-	// A member with no zones and one with zones: admin → team leaves no rows; the same role again
-	// changes nothing.
+	// A member with no zones and one with zones: the same role again changes nothing (no fallback on
+	// a member written as a member); admin keeps the zones behind the flag, back to member gives them
+	// back; no zones before the promotion falls back to the new member's grant.
 	member("nora", nil)
 	member("zack", zones)
 	mirror("nora", false)
@@ -215,14 +219,25 @@ func TestEnsureAndDisable(t *testing.T) {
 	if got := read("zack"); got != (row{rights: zoneRows}) {
 		t.Fatalf("zones, same role again: %+v", got)
 	}
-	for _, h := range []string{"nora", "zack"} {
-		mirror(h, true)
-		if got := read(h); got != (row{super: true}) {
-			t.Fatalf("%s promoted: %+v", h, got)
+	for _, c := range []struct{ handle, before, after string }{
+		{"nora", "", fbRows},
+		{"zack", zoneRows, zoneRows},
+	} {
+		mirror(c.handle, true)
+		if got := read(c.handle); got != (row{super: true, rights: c.before}) {
+			t.Fatalf("%s promoted: %+v", c.handle, got)
 		}
-		mirror(h, false)
-		if got := read(h); got != (row{}) {
-			t.Fatalf("%s back to member: %+v, want no zones", h, got)
+		acc, err := admins.GetAccountWithPermissions(ctxB, c.handle)
+		if err != nil || len(acc.EffectivePermissions()) != 0 {
+			t.Fatalf("%s promoted: kept rows reach the account: %v", c.handle, err)
+		}
+		mirror(c.handle, false)
+		if got := read(c.handle); got != (row{rights: c.after}) {
+			t.Fatalf("%s back to member: %+v, want %q", c.handle, got, c.after)
+		}
+		mirror(c.handle, false)
+		if got := read(c.handle); got != (row{rights: c.after}) {
+			t.Fatalf("%s member again: %+v", c.handle, got)
 		}
 	}
 
@@ -251,7 +266,7 @@ func TestEnsureAndDisable(t *testing.T) {
 	}{
 		{"hand", row{disabled: true, rights: zoneRows}},
 		{"staged", row{disabled: true, rights: "tasks:read"}},
-		{"kate", row{disabled: true}},
+		{"kate", row{disabled: true, rights: fbRows}},
 		{"joining", row{disabled: true, pending: true, rights: zoneRows}},
 	} {
 		mirror(c.handle, false)
@@ -260,13 +275,14 @@ func TestEnsureAndDisable(t *testing.T) {
 		}
 		mirror(c.handle, true)
 		mirror(c.handle, false)
-		if got := read(c.handle); !got.disabled || got.pending != c.want.pending || got.rights != "" {
-			t.Fatalf("%s, admin and back: %+v, want still off with no zones", c.handle, got)
+		if got := read(c.handle); got != c.want {
+			t.Fatalf("%s, admin and back: %+v, want still off with the same zones %+v", c.handle, got, c.want)
 		}
 	}
 
-	// An access write that lost the race to a promotion: RestoreOwner leaves an owner (super, none of
-	// the staged rights) and turns the row on, as the write's own last step would have.
+	// An access write that lost the race to a promotion: RestoreOwner leaves an owner (super, the
+	// staged rights behind the flag, as any owner's) and turns the row on, as the write's own last
+	// step would have.
 	member("lost", zones)
 	mirror("lost", true)
 	if err := teamsync.StageAdmin(ctxB, admins, "lost", zones); err != nil {
@@ -275,7 +291,7 @@ func TestEnsureAndDisable(t *testing.T) {
 	if err := teamsync.RestoreOwner(ctxB, admins, "lost"); err != nil {
 		t.Fatal(err)
 	}
-	if got := read("lost"); got != (row{super: true}) {
+	if got := read("lost"); got != (row{super: true, rights: zoneRows}) {
 		t.Fatalf("restored owner: %+v", got)
 	}
 	if err := teamsync.RestoreOwner(ctxB, admins, "fresh-owner"); err != nil {
@@ -284,9 +300,9 @@ func TestEnsureAndDisable(t *testing.T) {
 	if got := read("fresh-owner"); got != (row{super: true}) {
 		t.Fatalf("restored missing owner: %+v", got)
 	}
-	// An owner as the seed writes one (super, no rows) stepping down: a member with no zones.
+	// An owner as the seed writes one (super, no rows) stepping down: the new member's grant.
 	mirror("fresh-owner", false)
-	if got := read("fresh-owner"); got != (row{}) {
+	if got := read("fresh-owner"); got != (row{rights: fbRows}) {
 		t.Fatalf("owner stepped down: %+v", got)
 	}
 	if h2, _ := admins.PasswordHashByUsername(ctxB, "kate"); h2 != hash {
@@ -297,7 +313,7 @@ func TestEnsureAndDisable(t *testing.T) {
 	if err := teamsync.DisableAdmin(ctxB, admins, "ghost"); err != nil {
 		t.Fatalf("disable ghost: %v", err)
 	}
-	if err := teamsync.MirrorRole(ctxB, admins, "  ", false); err == nil {
+	if err := teamsync.MirrorRole(ctxB, admins, "  ", false, fb); err == nil {
 		t.Fatal("empty handle accepted")
 	}
 }
