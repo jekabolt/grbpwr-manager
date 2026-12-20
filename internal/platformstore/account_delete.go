@@ -45,14 +45,15 @@ func liveTeamStatus(st string) bool {
 }
 
 // classifyTeam is the one rule behind the delete preview and the delete itself (P0 §3.5): sole =
-// the person is the only active owner of a live team that has other active members (the delete is
-// refused); closing = the person is the only active member of a live team other than team #1 (it
-// closes with the account).
+// the person is the only active owner of a live team that has other active members, or of team #1
+// at all (it never closes, so it would be left with no admin: Codex on #183, finding 4) — the
+// delete is refused; closing = the person is the only active member of a live team other than team
+// #1 (it closes with the account). otherOwners counts owners whose platform account is active.
 func classifyTeam(teamID int64, status string, owner bool, others, otherOwners int) (sole, closing bool) {
 	if !liveTeamStatus(status) {
 		return false, false
 	}
-	sole = owner && otherOwners == 0 && others > 0
+	sole = owner && otherOwners == 0 && (others > 0 || teamID == tenant.TeamOneID)
 	closing = others == 0 && teamID != tenant.TeamOneID
 	return sole, closing
 }
@@ -87,8 +88,8 @@ func (s *Store) AccountDeletePreview(ctx context.Context, userID int64) (Account
 	}
 	if err := s.db.SelectContext(ctx, &counts, `SELECT m.team_id,
   COUNT(CASE WHEN m.user_id <> ? THEN 1 END) AS others,
-  COUNT(CASE WHEN m.user_id <> ? AND m.role = 'owner' THEN 1 END) AS other_owners
-FROM team_member m
+  COUNT(CASE WHEN m.user_id <> ? AND m.role = 'owner' AND u.status = 'active' THEN 1 END) AS other_owners
+FROM team_member m JOIN platform_user u ON u.id = m.user_id
 WHERE m.status = 'active' AND m.team_id IN (SELECT o.team_id FROM team_member o WHERE o.user_id = ? AND o.status = 'active')
 GROUP BY m.team_id`, userID, userID, userID); err != nil {
 		return AccountDeletePreview{}, fmt.Errorf("platformstore: delete preview: %w", err)
@@ -121,6 +122,12 @@ type DeleteAccountParams struct {
 	Retention time.Duration
 	// RestoreLink is the account_deleted letter's link (the root site's /restore page, no token).
 	RestoreLink string
+	// WorkingOwners answers which of these other owners of a team that stays open (handles) have
+	// an admins row in the team database that is super and enabled. It is called under the team's
+	// lock, for every team where the person is an owner and that does not close with the account: one
+	// of them must be in the answer, or the delete is refused (ErrSoleOwner). Nil = no mirror to
+	// ask (the active owners on the platform decide).
+	WorkingOwners func(ctx context.Context, teamID int64, handles []string) ([]string, error)
 }
 
 // ClosedTeam is a team that closed with the account.
@@ -162,7 +169,7 @@ func (s *Store) DeleteAccount(ctx context.Context, p DeleteAccountParams) (Accou
 	now := p.Now.UTC()
 	purgeAt := now.Add(p.Retention)
 	for try := 1; ; try++ {
-		res, err := s.deleteAccountOnce(ctx, p.UserID, p.Confirm, p.RestoreLink, now, purgeAt)
+		res, err := s.deleteAccountOnce(ctx, p, now, purgeAt)
 		if errors.Is(err, errTeamsMoved) {
 			if try < maxDeleteTries {
 				continue
@@ -179,7 +186,8 @@ func (s *Store) DeleteAccount(ctx context.Context, p DeleteAccountParams) (Accou
 	}
 }
 
-func (s *Store) deleteAccountOnce(ctx context.Context, userID int64, confirm, link string, now, purgeAt time.Time) (AccountDeletion, error) {
+func (s *Store) deleteAccountOnce(ctx context.Context, p DeleteAccountParams, now, purgeAt time.Time) (AccountDeletion, error) {
+	userID, confirm, link := p.UserID, p.Confirm, p.RestoreLink
 	// The teams to lock, read without a lock (lock order: team rows before the account); the
 	// transaction re-reads them after the account lock and starts over when they moved.
 	var teamIDs []int64
@@ -241,10 +249,25 @@ WHERE user_id = ? AND status = 'active' ORDER BY team_id`, userID); err != nil {
 		var closing []lockedTeam
 		for _, id := range active {
 			t := locked[id]
-			var owners, members []int64
-			if err := tx.SelectContext(ctx, &owners, `SELECT user_id FROM team_member
-WHERE team_id = ? AND role = 'owner' AND status = 'active' FOR UPDATE`, id); err != nil {
+			var ownerRows []struct {
+				UserID int64  `db:"user_id"`
+				Handle string `db:"handle"`
+				Live   bool   `db:"live"`
+			}
+			if err := tx.SelectContext(ctx, &ownerRows, `SELECT m.user_id, u.handle, u.status = 'active' AS live
+FROM team_member m JOIN platform_user u ON u.id = m.user_id
+WHERE m.team_id = ? AND m.role = 'owner' AND m.status = 'active' FOR UPDATE OF m`, id); err != nil {
 				return fmt.Errorf("platformstore: delete account: lock owners: %w", err)
+			}
+			// The other owners who can still work: an active platform account (a person disabled on
+			// the platform is no admin left behind, whatever their admins row says).
+			var owners, members []int64
+			var otherHandles []string
+			for _, o := range ownerRows {
+				owners = append(owners, o.UserID)
+				if o.UserID != userID && o.Live {
+					otherHandles = append(otherHandles, o.Handle)
+				}
 			}
 			if err := tx.SelectContext(ctx, &members, `SELECT user_id FROM team_member
 WHERE team_id = ? AND status = 'active' FOR UPDATE`, id); err != nil {
@@ -254,13 +277,18 @@ WHERE team_id = ? AND status = 'active' FOR UPDATE`, id); err != nil {
 				continue // removed meanwhile: nothing to freeze here
 			}
 			owner := slices.Contains(owners, userID)
-			otherOwners := len(owners)
-			if owner {
-				otherOwners--
-			}
-			sole, closes := classifyTeam(id, t.Status, owner, len(members)-1, otherOwners)
+			sole, closes := classifyTeam(id, t.Status, owner, len(members)-1, len(otherHandles))
 			if sole {
 				return ErrSoleOwner
+			}
+			if owner && !closes && liveTeamStatus(t.Status) && p.WorkingOwners != nil {
+				working, err := p.WorkingOwners(ctx, id, otherHandles)
+				if err != nil {
+					return fmt.Errorf("platformstore: delete account: working owners: %w", err)
+				}
+				if !slices.ContainsFunc(working, func(h string) bool { return slices.Contains(otherHandles, h) }) {
+					return ErrSoleOwner
+				}
 			}
 			if closes {
 				if t.Status == "provisioning" {

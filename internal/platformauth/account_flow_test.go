@@ -84,6 +84,12 @@ func TestDeleteAndRestoreAccountFlow(t *testing.T) {
 	if _, err := f.st.DB().Exec(`UPDATE team_member SET role = 'owner' WHERE team_id = 33 AND user_id = 302`); err != nil {
 		t.Fatal(err)
 	}
+	// An owner on the platform with no working admins row in the team database is no admin left.
+	_, err = f.svc.DeleteMyAccount(ctx, anna, &auth.DeleteMyAccountRequest{ConfirmUsername: "prof-anna"})
+	wantKey(t, err, codes.FailedPrecondition, "sole_owner", "delete with the other owner not working in the team")
+	f.teams.mu.Lock()
+	f.teams.ensured["prof-boris"] = nil
+	f.teams.mu.Unlock()
 	for _, typed := range []string{"", "prof-boris", "@prof-ann", "prof-anna@x.test"} {
 		_, err = f.svc.DeleteMyAccount(ctx, anna, &auth.DeleteMyAccountRequest{ConfirmUsername: typed})
 		wantKey(t, err, codes.InvalidArgument, "bad_confirm", "confirm "+typed)
@@ -226,6 +232,7 @@ func TestRestoreWindowOver(t *testing.T) {
 	if _, err := f.st.DB().Exec(`UPDATE team_member SET role = 'owner' WHERE team_id = 33 AND user_id = 302`); err != nil {
 		t.Fatal(err)
 	}
+	f.teams.ensured["prof-boris"] = nil
 	if _, err := f.svc.RequestAccountRestore(ctx, &auth.RequestAccountRestoreRequest{Login: "prof-anna"}); err != nil {
 		t.Fatal(err)
 	}

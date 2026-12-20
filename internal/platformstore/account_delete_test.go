@@ -3,6 +3,7 @@ package platformstore_test
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -205,3 +206,67 @@ func TestTeamOfDeletedAccounts(t *testing.T) {
 		t.Fatalf("spent link: %v", err)
 	}
 }
+
+// Codex on #183, finding 4: a delete never leaves a team without a working owner. The only owner
+// of team #1 is refused even with nobody else in it (team #1 never closes); an owner whose
+// platform account is disabled is no owner left behind; nor is one the team database does not
+// confirm as a working admin (WorkingOwners).
+func TestDeleteAccountKeepsWorkingOwner(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	seedConsole(t, st)
+	execAll(t, st, `DELETE FROM team_member WHERE team_id = 3`)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	t.Run("sole owner of team one, alone", func(t *testing.T) {
+		var boss int64
+		if err := st.DB().Get(&boss, `SELECT id FROM platform_user WHERE handle = 'boss'`); err != nil {
+			t.Fatal(err)
+		}
+		execAll(t, st, `UPDATE team_member SET status = 'removed' WHERE team_id = 1 AND user_id <> `+itoa(boss))
+		defer execAll(t, st, `UPDATE team_member SET status = 'active' WHERE team_id = 1`)
+		prev, err := st.AccountDeletePreview(ctx, boss)
+		if err != nil || len(prev.SoleOwner) != 1 || len(prev.Closing) != 0 {
+			t.Fatalf("preview %+v, %v", prev, err)
+		}
+		if _, err := st.DeleteAccount(ctx, deleteParams(boss, "boss", now)); !errors.Is(err, platformstore.ErrSoleOwner) {
+			t.Fatalf("got %v, want sole owner", err)
+		}
+	})
+
+	execAll(t, st, `UPDATE team_member SET role = 'owner' WHERE team_id = 2 AND user_id = 102`)
+	t.Run("other owner disabled on the platform", func(t *testing.T) {
+		execAll(t, st, `UPDATE platform_user SET status = 'disabled' WHERE id = 102`)
+		defer execAll(t, st, `UPDATE platform_user SET status = 'active' WHERE id = 102`)
+		prev, err := st.AccountDeletePreview(ctx, 101)
+		if err != nil || len(prev.SoleOwner) != 1 {
+			t.Fatalf("preview %+v, %v", prev, err)
+		}
+		if _, err := st.DeleteAccount(ctx, deleteParams(101, "ann", now)); !errors.Is(err, platformstore.ErrSoleOwner) {
+			t.Fatalf("got %v, want sole owner", err)
+		}
+	})
+
+	t.Run("other owner not working in the team database", func(t *testing.T) {
+		var asked []string
+		p := deleteParams(101, "ann", now)
+		p.WorkingOwners = func(_ context.Context, teamID int64, handles []string) ([]string, error) {
+			if teamID == 2 {
+				asked = append(asked, handles...)
+			}
+			return nil, nil
+		}
+		if _, err := st.DeleteAccount(ctx, p); !errors.Is(err, platformstore.ErrSoleOwner) {
+			t.Fatalf("got %v, want sole owner", err)
+		}
+		if len(asked) != 1 || asked[0] != "bob" {
+			t.Fatalf("asked about %v, want bob", asked)
+		}
+		p.WorkingOwners = func(_ context.Context, _ int64, handles []string) ([]string, error) { return handles, nil }
+		if _, err := st.DeleteAccount(ctx, p); err != nil {
+			t.Fatalf("with bob working: %v", err)
+		}
+	})
+}
+
+func itoa(n int64) string { return strconv.FormatInt(n, 10) }
