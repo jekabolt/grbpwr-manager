@@ -10,6 +10,7 @@ import (
 	mocks "github.com/jekabolt/grbpwr-manager/internal/dependency/mocks"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/rbac"
 	pb_auth "github.com/jekabolt/grbpwr-manager/proto/gen/auth"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -563,4 +564,62 @@ func TestTeamOneOldDoorsGuarded(t *testing.T) {
 	require.Equal(t, "h-reset", creds.users["u"].hash)
 	as.AssertNotCalled(t, "AddAccount", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	as.AssertNotCalled(t, "ChangePassword", mock.Anything, "u", "h-refused")
+}
+
+// Codex on #183, finding 1: the rights read before the change waits are stale. The token a
+// password change hands back carries the rights read after the commit, and the generation read
+// after those rights: a rights change that bumps it in between is read again.
+func TestChangePasswordReissuesFreshRights(t *testing.T) {
+	srv, as, _, creds := passwordServer(t)
+	keep := as.ExpectedCalls[:0]
+	for _, c := range as.ExpectedCalls {
+		if c.Method != "GetAccountWithPermissions" {
+			keep = append(keep, c)
+		}
+	}
+	as.ExpectedCalls = keep
+	hash := creds.users["u"].hash
+	cut := entity.AdminPermission{Section: "tasks", Access: entity.AccessRead}
+	reads := 0
+	as.EXPECT().GetAccountWithPermissions(mock.Anything, "u").RunAndReturn(func(context.Context, string) (*entity.AdminAccount, error) {
+		reads++
+		switch reads {
+		case 1: // before the change: a non-super with products write
+			return account("u", hash, false, entity.AdminPermission{Section: "products", Access: entity.AccessWrite}), nil
+		case 2: // after it: the admin cut the sections, and that change's bump lands right after this read
+			creds.users["u"].gen++
+			return account("u", hash, false, cut), nil
+		default:
+			return account("u", hash, false, cut), nil
+		}
+	})
+	as.EXPECT().ChangePassword(mock.Anything, "u", mock.Anything).Return(nil).Maybe()
+	tok, err := changePassword(srv)
+	require.NoError(t, err)
+	claims, err := authjwt.VerifyTeamToken(srv.JwtAuth, tok, nil)
+	require.NoError(t, err)
+	require.Equal(t, creds.users["u"].gen, claims.CredGen, "the generation read after the rights")
+	require.Equal(t, 3, reads, "a moved generation reads the rights again")
+	perms := rbac.ParsePermissions(claims.Perms)
+	require.Equal(t, entity.AccessRead, perms["tasks"])
+	require.Empty(t, perms["products"], "the right cut while the change waited")
+	_, err = callAdmin(srv, readMethod, tok, legacyOrigin)
+	require.Equal(t, codes.PermissionDenied, status.Code(err), "a live token, with the cut rights only")
+
+	t.Run("disabled meanwhile: no token", func(t *testing.T) {
+		srv, as, _, creds := passwordServer(t)
+		as.EXPECT().ChangePassword(mock.Anything, "u", mock.Anything).Return(nil).Maybe()
+		srv.creds = &disableOnSet{fakeCreds: creds}
+		_, err := changePassword(srv)
+		require.Equal(t, codes.Unauthenticated, status.Code(err))
+	})
+}
+
+// disableOnSet disables the account on the platform right after its password change commits.
+type disableOnSet struct{ *fakeCreds }
+
+func (d *disableOnSet) SetPasswordAndRevokeSessions(ctx context.Context, p platformstore.TeamOneChange) (platformstore.TeamOneChanged, error) {
+	c, err := d.fakeCreds.SetPasswordAndRevokeSessions(ctx, p)
+	d.users[p.Handle].disabled = true
+	return c, err
 }

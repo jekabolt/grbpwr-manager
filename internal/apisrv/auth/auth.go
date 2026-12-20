@@ -569,24 +569,67 @@ func (s *Server) ChangePassword(ctx context.Context, req *auth.ChangePasswordReq
 		s.InvalidateAdminAccount(username)
 	}
 
-	// Re-issue the token after the change committed, with the account's current authorization (a
-	// password change never widens or drops the caller's permissions) and, in teams mode, the new
-	// credential generation, so it is valid at once while every older token is not.
-	super := account.IsSuper
-	if teams {
-		super = s.legacySuper(ctx, username, super)
-	}
-	token, err := jwt.NewAdminToken(s.JwtAuth, s.jwtTTL, username,
-		super, rbac.EncodePermissions(account.EffectivePermissions()), s.issueOpts(gen))
+	token, err := s.reissueAfterPassword(ctx, username, gen)
 	if err != nil {
-		slog.Default().ErrorContext(ctx, "failed to create jwt token",
-			slog.String("err", err.Error()),
-		)
-		return nil, status.Errorf(codes.Unauthenticated, "not authenticated")
+		return nil, err
 	}
 	return &auth.ChangePasswordResponse{
 		AuthToken: token,
 	}, nil
+}
+
+// reissueTries bounds reissueAfterPassword's re-reads when a rights change keeps landing between
+// them.
+const reissueTries = 3
+
+// reissueAfterPassword mints the token a password change hands back, after the change committed:
+// the account and its rights are read again now (an admin may have cut the person's sections while
+// the change waited; the read before it is stale — Codex on #183, finding 1), and in teams mode the
+// control plane's credential generation is read after them. A rights change writes the admins row
+// before its transaction bumps the generation, so a generation still equal to the change's own
+// means the rights read already holds every change it covers, and any later one bumps it and kills
+// this token. A moved generation is read again with the rights (reissueTries); an account disabled
+// meanwhile, or one no longer linked or live in team #1, gets no token. Super is the row's flag AND a
+// team #1 owner now.
+func (s *Server) reissueAfterPassword(ctx context.Context, username string, gen int64) (string, error) {
+	refuse := func(why string) (string, error) {
+		slog.Default().WarnContext(ctx, "change password: no token re-issued: "+why, slog.String("username", username))
+		return "", status.Errorf(codes.Unauthenticated, "not authenticated")
+	}
+	for range reissueTries {
+		account, err := s.adminRepository.GetAccountWithPermissions(ctx, username)
+		if err != nil {
+			slog.Default().ErrorContext(ctx, "change password: re-read account", slog.String("err", err.Error()))
+			return "", status.Errorf(codes.Unauthenticated, "not authenticated")
+		}
+		if account.Disabled {
+			return refuse("account disabled")
+		}
+		super := account.IsSuper
+		if s.creds != nil {
+			c, linked, err := s.creds.TeamOneCredentials(ctx, username)
+			if err != nil {
+				slog.Default().ErrorContext(ctx, "change password: control plane re-read", slog.String("err", err.Error()))
+				return "", status.Error(codes.Unavailable, "password changed, sign in again")
+			}
+			if !linked || c.Disabled {
+				return refuse("no live team #1 membership")
+			}
+			if c.Gen != gen {
+				gen = c.Gen
+				continue
+			}
+			super = super && c.Owner
+		}
+		token, err := jwt.NewAdminToken(s.JwtAuth, s.jwtTTL, username,
+			super, rbac.EncodePermissions(account.EffectivePermissions()), s.issueOpts(gen))
+		if err != nil {
+			slog.Default().ErrorContext(ctx, "failed to create jwt token", slog.String("err", err.Error()))
+			return "", status.Errorf(codes.Unauthenticated, "not authenticated")
+		}
+		return token, nil
+	}
+	return refuse("rights kept changing")
 }
 
 // Error message struct
