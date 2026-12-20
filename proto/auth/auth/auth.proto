@@ -130,6 +130,17 @@ service AuthService {
     };
   }
 
+  // ExchangeOperatorEntry spends the operator-only, one-use entry code issued by the console and
+  // returns the person's workspace token. It needs no Bearer token: the code is bound to verifier
+  // and to the workspace named by X-Team. Invalid, expired, used, wrong-verifier, wrong-workspace or
+  // non-operator entries are refused.
+  rpc ExchangeOperatorEntry(ExchangeOperatorEntryRequest) returns (ExchangeOperatorEntryResponse) {
+    option (google.api.http) = {
+      post: "/api/auth/operator-entry/exchange"
+      body: "*"
+    };
+  }
+
   // SignOut revokes the session of the calling token. A root token ends the root session and every
   // team session opened from it; a team token ends only itself, unless device is true: then it ends the
   // token's whole chain (the root session plus every team session opened from it).
@@ -189,6 +200,16 @@ service AuthService {
   rpc ListMyTeams(ListMyTeamsRequest) returns (ListMyTeamsResponse) {
     option (google.api.http) = {
       post: "/api/auth/list-my-teams"
+      body: "*"
+    };
+  }
+
+  // EnterWorkspace opens the requested workspace for a person and returns its scoped token and
+  // canonical team. The Bearer must be a live full account (root) session. Errors: bad_team,
+  // sign_in_again, no_access, team_awaiting_approval, preparing, updating, too_many_attempts or try_again.
+  rpc EnterWorkspace(EnterWorkspaceRequest) returns (EnterWorkspaceResponse) {
+    option (google.api.http) = {
+      post: "/api/auth/workspace/enter"
       body: "*"
     };
   }
@@ -684,6 +705,15 @@ message ExchangeHandoffResponse {
   string token = 1;
 }
 
+message ExchangeOperatorEntryRequest {
+  string code = 1;
+  string verifier = 2;
+}
+
+message ExchangeOperatorEntryResponse {
+  string token = 1;
+}
+
 message SignOutRequest {
   // device is true for the profile's log out: with a team token the whole chain of the token ends (this
   // device leaves every team). false keeps the old behaviour.
@@ -766,6 +796,15 @@ message ListMyTeamsResponse {
   // addressed to the account's verified email, in an active team the account is not an active member
   // of; one entry per team, by name. AcceptMyInvite joins one.
   repeated InvitedTeam invites = 6;
+}
+
+message EnterWorkspaceRequest {
+  string team_slug = 1;
+}
+
+message EnterWorkspaceResponse {
+  string token = 1;
+  TeamRef team = 2;
 }
 
 // InvitedTeam is a team the account is invited to (ListMyTeamsResponse.invites).
