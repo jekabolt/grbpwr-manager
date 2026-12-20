@@ -227,3 +227,33 @@ func mustCORS(t *testing.T, list []string, re string) func(http.Handler) http.Ha
 	}
 	return mw
 }
+
+func TestRedirectOriginsBeforeCORS(t *testing.T) {
+	const former = "https://acme.beta.lekalo.studio"
+	corsMW, err := buildCORS([]string{"https://beta.lekalo.studio"}, false, "^https://[a-z]+[.]beta[.]lekalo[.]studio$")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := rejectRedirectOrigins(func(o string) bool { return o == former })(corsMW(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})))
+	for _, method := range []string{http.MethodOptions, http.MethodPost} {
+		for _, origin := range []string{former, "https://beta.lekalo.studio", "https://console.beta.lekalo.studio", ""} {
+			r := httptest.NewRequest(method, "/api/auth/sign-in", nil)
+			r.Header.Set("Origin", origin)
+			if method == http.MethodOptions {
+				r.Header.Set("Access-Control-Request-Method", http.MethodPost)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			got := w.Header().Get("Access-Control-Allow-Origin")
+			if origin == former {
+				if w.Code != http.StatusForbidden || got != "" {
+					t.Errorf("%s retired origin: status %d, CORS %q", method, w.Code, got)
+				}
+			} else if w.Code/100 != 2 || got != origin {
+				t.Errorf("%s origin %q: status %d, CORS %q", method, origin, w.Code, got)
+			}
+		}
+	}
+}

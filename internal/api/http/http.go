@@ -251,6 +251,22 @@ func (s *Server) SetShopInvalidator(fn func(teamID int64)) {
 	s.shopInvalidate = fn
 }
 
+// The old wildcard CORS configuration can still include member subdomains.
+// They only serve a redirect now. Reject actual requests and preflights before
+// the configured CORS matcher can grant either one access.
+func rejectRedirectOrigins(retired func(string) bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if retired(r.Header.Get("Origin")) {
+				w.Header().Add("Vary", "Origin")
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // corsByPath runs front for /api/frontend and base for every other path.
 func corsByPath(base, front func(http.Handler) http.Handler) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -874,6 +890,9 @@ func (s *Server) setupHTTPAPI(ctx context.Context, auth *auth.Server) (http.Hand
 
 	// Apply CORS middleware only to API routes
 	r.Route("/api", func(r chi.Router) {
+		if b, ok := s.tenantBinder.(*tenantbind.Binder); ok {
+			r.Use(rejectRedirectOrigins(b.RedirectOnlyOrigin))
+		}
 		corsMW, err := buildCORS(s.c.AllowedOrigins, s.c.AllowDevOrigins, s.c.AllowedOriginRegex)
 		if err != nil {
 			// Start validated the regex before listening; this cannot fail there.
