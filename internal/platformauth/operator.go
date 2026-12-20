@@ -65,7 +65,10 @@ func (s *Service) exchangeOperator(ctx context.Context, team tenant.Team, code, 
 		ttl = s.d.TeamTTL
 	}
 	// never past the console session the code came from (its fixed TeamTTL)
-	ttl = s.bridgedTTL(&res.Console, ttl, now)
+	ttl, ok := s.bridgedTTL(&res.Console, ttl, now)
+	if !ok {
+		return nil, s.refuseEndedHead(ctx, sid, now)
+	}
 	tok, err := jwt.NewTeamTokenAt(s.d.JWT, ttl, jwt.TeamClaims{
 		Handle: OperatorActor, UserID: res.User.ID, TeamID: team.ID, SessionID: sid,
 		Audience: jwt.AudTeam, Super: true, Operator: true,

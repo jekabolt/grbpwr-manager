@@ -198,7 +198,11 @@ func (s *Service) ExchangeSignInCode(ctx context.Context, req *auth.ExchangeSign
 	}
 	ttl, by := RootSessionTTL, "provider"
 	if res.Bridge != nil {
-		ttl, by = s.bridgedTTL(res.Bridge, BridgeRootTTL, now), "team"
+		var ok bool
+		if ttl, ok = s.bridgedTTL(res.Bridge, BridgeRootTTL, now); !ok {
+			return nil, s.refuseEndedHead(ctx, sid, now)
+		}
+		by = "team"
 	}
 	tok, err := s.mint(ctx, res.User, sid, 0, jwt.AudRoot, ttl, false, nil, now)
 	if err != nil {

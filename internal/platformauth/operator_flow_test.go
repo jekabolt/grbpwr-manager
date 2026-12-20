@@ -132,3 +132,66 @@ func TestOperatorTokenNeverOutlivesItsConsole(t *testing.T) {
 	_, err = f.svc.ExchangeHandoff(ctxFrom("10.0.9.2", "opteam2"), &auth.ExchangeHandoffRequest{Code: late, Verifier: hsVerifier})
 	wantCode(t, err, codes.InvalidArgument, "operator code after its console ended")
 }
+
+// What is left of a head is rounded down to the second: a token never ends after its head, and
+// under a second left the exchange is refused as for an ended head, its new session closed.
+func TestBridgedTTLRoundsDownAndRefusesAtZero(t *testing.T) {
+	f := newFlow(t)
+	ctx := context.Background()
+	opened := time.Date(2026, 12, 20, 4, 0, 0, 0, time.UTC)
+	head := &platformstore.BridgeHead{Aud: platformstore.SessionConsole, CreatedAt: opened}
+	deadline := opened.Add(f.svc.d.TeamTTL)
+	for _, c := range []struct {
+		left time.Duration
+		want time.Duration
+		ok   bool
+	}{
+		{1500 * time.Millisecond, time.Second, true},
+		{time.Second, time.Second, true},
+		{999 * time.Millisecond, 0, false},
+		{0, 0, false},
+		{-time.Second, 0, false},
+	} {
+		now := deadline.Add(-c.left)
+		got, ok := f.svc.bridgedTTL(head, time.Hour, now)
+		if ok != c.ok || (ok && got != c.want) {
+			t.Fatalf("%v left: ttl %v ok %v, want %v %v", c.left, got, ok, c.want, c.ok)
+		}
+		if ok && now.Add(got).Unix() > deadline.Unix() {
+			t.Fatalf("%v left: token ends %v, after its head %v", c.left, now.Add(got), deadline)
+		}
+	}
+
+	for _, q := range []string{
+		`INSERT INTO platform_user (id, email, handle, password_hash, status, is_operator) VALUES (512, 'op3@x.io', 'opz', 'h', 'active', 1)`,
+		`INSERT INTO team (id, slug, name, db_name, status) VALUES (52, 'opteam3', 'Op Team 3', 'lkb_t_opteam03', 'active')`,
+	} {
+		if _, err := f.st.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	console := fmt.Sprintf("sroot%027d", 512)
+	opened = f.clock.Add(-55 * time.Minute)
+	if _, err := f.st.DB().Exec(`INSERT INTO user_session (sid, user_id, team_id, aud, created_at, last_seen_at) VALUES (?, 512, NULL, 'console', ?, ?)`,
+		console, opened, opened); err != nil {
+		t.Fatal(err)
+	}
+	code, hash, err := NewOperatorCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.IssueHandoff(ctx, 512, console, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 52, TokenHash: hash, ExpiresAt: f.clock.Add(10 * time.Minute)}, f.clock); err != nil {
+		t.Fatal(err)
+	}
+	// the console is still live by the store (400 ms left), but no whole second is
+	f.clock = opened.Add(f.svc.d.TeamTTL - 400*time.Millisecond)
+	_, err = f.svc.ExchangeHandoff(ctxFrom("10.0.9.3", "opteam3"), &auth.ExchangeHandoffRequest{Code: code, Verifier: hsVerifier})
+	wantCode(t, err, codes.InvalidArgument, "operator code with under a second of its console left")
+	var open int
+	if err := f.st.DB().Get(&open, `SELECT COUNT(*) FROM user_session WHERE user_id = 512 AND team_id = 52 AND revoked_at IS NULL`); err != nil {
+		t.Fatal(err)
+	}
+	if open != 0 {
+		t.Fatalf("%d sessions left open after the refusal", open)
+	}
+}
