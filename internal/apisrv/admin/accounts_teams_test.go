@@ -7,6 +7,7 @@ import (
 
 	"github.com/jekabolt/grbpwr-manager/internal/auth/pwhash"
 	mocks "github.com/jekabolt/grbpwr-manager/internal/dependency/mocks"
+	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	pb_admin "github.com/jekabolt/grbpwr-manager/proto/gen/admin"
 	"github.com/stretchr/testify/mock"
@@ -18,12 +19,14 @@ import (
 // fakeTeamOneCreds stands in for the auth server's control-plane side of team #1 credentials.
 type fakeTeamOneCreds struct {
 	resets, links []string
+	guards        []platformstore.AccountGuard
 	resetErr      error
 	linkErr       error
 }
 
-func (f *fakeTeamOneCreds) ResetTeamOnePassword(_ context.Context, username, hash string) error {
-	f.resets = append(f.resets, username)
+func (f *fakeTeamOneCreds) ResetTeamOnePassword(_ context.Context, g platformstore.AccountGuard, hash string) error {
+	f.resets = append(f.resets, g.Handle)
+	f.guards = append(f.guards, g)
 	return f.resetErr
 }
 
@@ -96,7 +99,7 @@ func TestResetAccountPasswordTeamsMode(t *testing.T) {
 
 	t.Run("another team keeps its own admins row", func(t *testing.T) {
 		admin := mocks.NewMockAdmin(t)
-		admin.EXPECT().GetAccountWithPermissions(mock.Anything, "anna").Return(accountOf("anna", false), nil).Once()
+		admin.EXPECT().GetAccountWithPermissions(mock.Anything, "anna").Return(accountOf("anna", false), nil).Twice()
 		admin.EXPECT().ChangePassword(mock.Anything, "anna", mock.AnythingOfType("string")).Return(nil).Once()
 		creds := &fakeTeamOneCreds{}
 		s, _ := teamsServer(t, admin, creds)
@@ -109,7 +112,7 @@ func TestResetAccountPasswordTeamsMode(t *testing.T) {
 
 	t.Run("teams mode off: the admins row as before", func(t *testing.T) {
 		admin := mocks.NewMockAdmin(t)
-		admin.EXPECT().GetAccountWithPermissions(mock.Anything, "anna").Return(accountOf("anna", false), nil).Once()
+		admin.EXPECT().GetAccountWithPermissions(mock.Anything, "anna").Return(accountOf("anna", false), nil).Twice()
 		admin.EXPECT().ChangePassword(mock.Anything, "anna", mock.AnythingOfType("string")).Return(nil).Once()
 		s, inv := teamsServer(t, admin, nil)
 

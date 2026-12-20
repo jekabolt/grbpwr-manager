@@ -117,10 +117,14 @@ func TestDevicesInStore(t *testing.T) {
 	}
 
 	// Sign out the other devices, keeping A: B and every leftover (expired D, console) end; A, its
-	// expired team session and the other person stay. One live device was signed out (B).
-	s23Exec(t, st, `INSERT INTO oauth_link_ticket (ticket_hash, user_id, expires_at) VALUES (?, 401, ?)`, strings.Repeat("1", 64), now.Add(time.Minute))
-	s23Exec(t, st, `INSERT INTO oauth_state (state_hash, binder_hash, provider, target, pkce_verifier, nonce, link_user_id, expires_at)
- VALUES (?, ?, 'google', 'link', 'v', 'n', 401, ?)`, strings.Repeat("2", 64), strings.Repeat("3", 64), now.Add(10*time.Minute))
+	// expired team session and the other person stay. One live device was signed out (B). Google
+	// connects in flight: B's ticket and state end, A's (from its team session and its root) go on.
+	s23Exec(t, st, `INSERT INTO oauth_link_ticket (ticket_hash, user_id, sid, expires_at) VALUES (?, 401, ?, ?), (?, 401, ?, ?)`,
+		strings.Repeat("1", 64), sid("teamB"), now.Add(time.Minute), strings.Repeat("5", 64), sid("teamA1"), now.Add(time.Minute))
+	s23Exec(t, st, `INSERT INTO oauth_state (state_hash, binder_hash, provider, target, pkce_verifier, nonce, link_user_id, link_sid, expires_at)
+ VALUES (?, ?, 'google', 'link', 'v', 'n', 401, ?, ?), (?, ?, 'google', 'link', 'v', 'n', 401, ?, ?)`,
+		strings.Repeat("2", 64), strings.Repeat("3", 64), sid("teamB"), now.Add(10*time.Minute),
+		strings.Repeat("6", 64), strings.Repeat("7", 64), sid("rootA"), now.Add(10*time.Minute))
 	out, err := st.SignOutOtherDevices(ctx, 401, sid("rootA"), s23Live(now), now)
 	if err != nil {
 		t.Fatal(err)
@@ -137,9 +141,13 @@ func TestDevicesInStore(t *testing.T) {
 		countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND used_at IS NOT NULL`, strings.Repeat("d", 64)) != 1 {
 		t.Fatal("the hand-off code of an ended root is still usable, or A's / the other person's died")
 	}
-	if countRows(t, st, `SELECT COUNT(*) FROM oauth_link_ticket WHERE used_at IS NULL`)+
-		countRows(t, st, `SELECT COUNT(*) FROM oauth_state WHERE used_at IS NULL`) != 0 {
-		t.Fatal("a Google connect in flight survived the sign-out of the other devices")
+	if countRows(t, st, `SELECT COUNT(*) FROM oauth_link_ticket WHERE sid = ? AND used_at IS NULL`, sid("teamB"))+
+		countRows(t, st, `SELECT COUNT(*) FROM oauth_state WHERE link_sid = ? AND used_at IS NULL`, sid("teamB")) != 0 {
+		t.Fatal("a Google connect device B started survived the sign-out of the other devices")
+	}
+	if countRows(t, st, `SELECT COUNT(*) FROM oauth_link_ticket WHERE sid = ? AND used_at IS NULL`, sid("teamA1"))+
+		countRows(t, st, `SELECT COUNT(*) FROM oauth_state WHERE link_sid = ? AND used_at IS NULL`, sid("rootA")) != 2 {
+		t.Fatal("the sign-out of the other devices ended a Google connect of the kept device")
 	}
 	// Again: nothing left to end.
 	if out, err := st.SignOutOtherDevices(ctx, 401, sid("rootA"), s23Live(now), now); err != nil || out.Devices != 0 || len(out.SIDs) != 0 {
@@ -147,15 +155,6 @@ func TestDevicesInStore(t *testing.T) {
 	}
 	if _, err := st.SignOutOtherDevices(ctx, 401, " ", s23Live(now), now); err == nil {
 		t.Fatal("a sign-out without the kept device ran")
-	}
-
-	// Single-device connects end too.
-	s23Exec(t, st, `INSERT INTO oauth_link_ticket (ticket_hash, user_id, expires_at) VALUES (?, 401, ?)`, strings.Repeat("4", 64), now.Add(time.Minute))
-	if err := st.ExpireLinkFlows(ctx, 401, now); err != nil {
-		t.Fatal(err)
-	}
-	if countRows(t, st, `SELECT COUNT(*) FROM oauth_link_ticket WHERE used_at IS NULL`) != 0 {
-		t.Fatal("ExpireLinkFlows left a ticket")
 	}
 
 	// Retention: dead for more than 30 days forgets ip and user agent; the rest keep them.
@@ -307,30 +306,38 @@ func TestGoogleLinkInStore(t *testing.T) {
  (603, 'op@x.io', 'gl-op', ?, 'active', 1, NOW(3) - INTERVAL 1 DAY), (604, 'pen@x.io', 'gl-pen', ?, 'pending', 0, NOW(3) - INTERVAL 1 DAY)`,
 		s23Hash, unusable, s23Hash, s23Hash)
 	s23Exec(t, st, `INSERT INTO platform_identity (user_id, provider, subject, email) VALUES (602, 'google', 'g-602', 'g@gmail.com')`)
+	// The sessions the connects are started from (a connect completes only while its session is live).
+	pwSID, gSID := strings.Repeat("6", 31)+"1", strings.Repeat("6", 31)+"2"
+	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, aud, created_at, last_seen_at) VALUES
+ (?, 601, 'root', NOW(3), NOW(3)), (?, 602, 'root', NOW(3), NOW(3))`, pwSID, gSID)
 	h := func(c byte) string { return strings.Repeat(string(c), 64) }
 
-	// Tickets: an account with Google, an operator and a pending account get none.
-	if err := st.CreateLinkTicket(ctx, h('a'), 602, "", now); !errors.Is(err, platformstore.ErrAlreadyLinked) {
+	// Tickets: an account with Google, an operator and a pending account get none; none without the
+	// session that starts it.
+	if err := st.CreateLinkTicket(ctx, h('a'), 601, "", "", now); err == nil {
+		t.Fatal("a ticket without its session was stored")
+	}
+	if err := st.CreateLinkTicket(ctx, h('a'), 602, gSID, "", now); !errors.Is(err, platformstore.ErrAlreadyLinked) {
 		t.Fatalf("ticket for a linked account = %v", err)
 	}
 	for _, uid := range []int64{603, 604, 699} {
-		if err := st.CreateLinkTicket(ctx, h('a'), uid, "", now); !errors.Is(err, platformstore.ErrUserNotFound) {
+		if err := st.CreateLinkTicket(ctx, h('a'), uid, pwSID, "", now); !errors.Is(err, platformstore.ErrUserNotFound) {
 			t.Fatalf("ticket for %d = %v, want ErrUserNotFound", uid, err)
 		}
 	}
-	if err := st.CreateLinkTicket(ctx, h('a'), 601, "acme", now); err != nil {
+	if err := st.CreateLinkTicket(ctx, h('a'), 601, pwSID, "acme", now); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.CreateLinkTicket(ctx, h('b'), 601, "", now.Add(-3*time.Minute)); err != nil {
+	if err := st.CreateLinkTicket(ctx, h('b'), 601, pwSID, "", now.Add(-3*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	// Single use; an expired one and an unknown one are the same refusal.
-	uid, slug, err := st.ConsumeLinkTicket(ctx, h('a'), now)
-	if err != nil || uid != 601 || slug != "acme" {
-		t.Fatalf("consume = %d %q %v", uid, slug, err)
+	lt, err := st.ConsumeLinkTicket(ctx, h('a'), now)
+	if err != nil || lt.UserID != 601 || lt.SID != pwSID || lt.ReturnSlug != "acme" {
+		t.Fatalf("consume = %+v %v", lt, err)
 	}
 	for _, hash := range []string{h('a'), h('b'), h('c'), "short"} {
-		if _, _, err := st.ConsumeLinkTicket(ctx, hash, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+		if _, err := st.ConsumeLinkTicket(ctx, hash, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 			t.Fatalf("consume %q = %v, want ErrTokenInvalid", hash[:5], err)
 		}
 	}
@@ -342,36 +349,36 @@ func TestGoogleLinkInStore(t *testing.T) {
 	started := now.Add(-time.Minute)
 	// Another account's subject: taken. An unverified address: unverified. The account's own subject
 	// again: fine, nothing written.
-	if err := st.CompleteGoogleLink(ctx, 601, g("g-602", "g@gmail.com", true), started, now); !errors.Is(err, platformstore.ErrLinkTaken) {
+	if err := st.CompleteGoogleLink(ctx, 601, pwSID, g("g-602", "g@gmail.com", true), started, now); !errors.Is(err, platformstore.ErrLinkTaken) {
 		t.Fatalf("someone else's subject = %v", err)
 	}
-	if err := st.CompleteGoogleLink(ctx, 601, g("g-601", "x@corp.example", false), started, now); !errors.Is(err, platformstore.ErrProviderUnverified) {
+	if err := st.CompleteGoogleLink(ctx, 601, pwSID, g("g-601", "x@corp.example", false), started, now); !errors.Is(err, platformstore.ErrProviderUnverified) {
 		t.Fatalf("non-authoritative address = %v", err)
 	}
-	if err := st.CompleteGoogleLink(ctx, 601, g("g-601", "", true), started, now); !errors.Is(err, platformstore.ErrProviderUnverified) {
+	if err := st.CompleteGoogleLink(ctx, 601, pwSID, g("g-601", "", true), started, now); !errors.Is(err, platformstore.ErrProviderUnverified) {
 		t.Fatalf("no address = %v", err)
 	}
-	if err := st.CompleteGoogleLink(ctx, 602, g("g-602", "g@gmail.com", true), started, now); err != nil {
+	if err := st.CompleteGoogleLink(ctx, 602, gSID, g("g-602", "g@gmail.com", true), started, now); err != nil {
 		t.Fatalf("own subject again = %v", err)
 	}
 	// Connected: the identity is written with the Google address (it may differ from the account's).
-	if err := st.CompleteGoogleLink(ctx, 601, g("g-601", "pw.other@gmail.com", true), started, now); err != nil {
+	if err := st.CompleteGoogleLink(ctx, 601, pwSID, g("g-601", "pw.other@gmail.com", true), started, now); err != nil {
 		t.Fatal(err)
 	}
 	if countRows(t, st, `SELECT COUNT(*) FROM platform_identity WHERE user_id = 601 AND provider = 'google' AND subject = 'g-601' AND email = 'pw.other@gmail.com'`) != 1 {
 		t.Fatal("identity not written")
 	}
-	if err := st.CompleteGoogleLink(ctx, 601, g("g-601b", "pw2@gmail.com", true), started, now); !errors.Is(err, platformstore.ErrAlreadyLinked) {
+	if err := st.CompleteGoogleLink(ctx, 601, pwSID, g("g-601b", "pw2@gmail.com", true), started, now); !errors.Is(err, platformstore.ErrAlreadyLinked) {
 		t.Fatalf("a second Google = %v", err)
 	}
 	// A flow started before the password changed is dead; an operator's or a pending account too.
 	s23Exec(t, st, `UPDATE platform_user SET password_changed_at = ? WHERE id = 602`, now.Add(-30*time.Second))
 	s23Exec(t, st, `DELETE FROM platform_identity WHERE user_id = 602`)
-	if err := st.CompleteGoogleLink(ctx, 602, g("g-602", "g@gmail.com", true), started, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if err := st.CompleteGoogleLink(ctx, 602, gSID, g("g-602", "g@gmail.com", true), started, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("flow older than the password = %v", err)
 	}
 	for _, uid := range []int64{603, 604, 699} {
-		if err := st.CompleteGoogleLink(ctx, uid, g(fmt.Sprint("g-", uid), "o@gmail.com", true), started, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+		if err := st.CompleteGoogleLink(ctx, uid, pwSID, g(fmt.Sprint("g-", uid), "o@gmail.com", true), started, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 			t.Fatalf("link to %d = %v, want ErrTokenInvalid", uid, err)
 		}
 	}

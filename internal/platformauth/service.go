@@ -48,6 +48,8 @@ type Hooks struct {
 	PasswordChanged func(ctx context.Context, handle string, sids []string)
 	// CredentialsRevoked runs after a full-account sign-out advanced credential_gen and revoked
 	// every session. It drops both session and legacy-token generation caches on this instance.
+	// Log out runs it only for a legacy team #1 token (platformstore.SignOutLegacy: no device of its
+	// own, so the whole account); a platform token's log out ends its device only (SessionsRevoked).
 	CredentialsRevoked func(ctx context.Context, handle string, sids []string)
 	// SessionsRevoked runs after a transaction revoked these sessions without a password change (a
 	// root sign-out with its children, a provider claim of a pending account): the edge drops them
@@ -104,6 +106,10 @@ type Service struct {
 	restoreIP, accountDelete *ratelimit.Limiter
 	// createTeam: `new team` per account (MaxCreateTeamsPerHr); logoSet: logo changes per account.
 	createTeam, logoSet *ratelimit.Limiter
+	// myInvite: AcceptMyInvite per account (each accept stages a row in a team's database).
+	myInvite *ratelimit.Limiter
+	// rootCode: team → root sign-in codes per account (MaxRootCodesPerHr).
+	rootCode *ratelimit.Limiter
 	// profileRead, profileWrite, avatarSet: the account RPCs per account (P0 §1.4).
 	profileRead, profileWrite, avatarSet *ratelimit.Limiter
 	// sessionRead, sessionWrite: the device list and its sign-outs; passwordChange: change / set
@@ -113,6 +119,10 @@ type Service struct {
 	guard *signupGuard
 	// logoSlots bounds the logos decoded at once (memory: a 4096-px image is tens of MB decoded).
 	logoSlots chan struct{}
+	// testHooks: synchronization points the package's tests set; nil in production.
+	testHooks struct {
+		joinAccountMade func() // JoinWithProvider, after the account and its code, before the join
+	}
 }
 
 // Error answers. Built per call: the gate counts package-level values.
@@ -126,7 +136,11 @@ func errBusy() error {
 }
 func errBad(msg string) error { return status.Error(codes.InvalidArgument, msg) }
 func errNoAccess() error      { return status.Error(codes.PermissionDenied, "no access") }
-func errTerms() error         { return status.Error(codes.InvalidArgument, "terms_required") }
+
+// errNotMember: the right password on a team's address of an account with no membership there. Only
+// SignIn (team target) answers it, after the password matched; it carries no token and no session.
+func errNotMember() error { return status.Error(codes.PermissionDenied, "not_member") }
+func errTerms() error     { return status.Error(codes.InvalidArgument, "terms_required") }
 func errAwaiting() error {
 	return status.Error(codes.FailedPrecondition, "team_awaiting_approval")
 }
@@ -160,7 +174,9 @@ func New(d Deps) (*Service, error) {
 		resetRequestIP: ratelimit.NewLimiter(time.Minute, MaxResetRequestsPerIPMin),
 		restoreIP:      ratelimit.NewLimiter(time.Minute, 10),
 		createTeam:     ratelimit.NewLimiter(time.Hour, MaxCreateTeamsPerHr),
+		myInvite:       ratelimit.NewLimiter(time.Hour, MaxMyInviteAcceptsPerHr),
 		logoSet:        ratelimit.NewLimiter(time.Hour, MaxLogoSetsPerHr),
+		rootCode:       ratelimit.NewLimiter(time.Hour, MaxRootCodesPerHr),
 		logoSlots:      make(chan struct{}, MaxLogoDecodes),
 
 		accountDelete: ratelimit.NewLimiter(time.Hour, MaxAccountDeletesPerHr),
@@ -202,9 +218,9 @@ func (s *Service) Ready() error { return s.ready }
 
 // Close stops the limiters' cleanup goroutines.
 func (s *Service) Close() {
-	for _, l := range []*ratelimit.Limiter{s.codeIP, s.signUpIP, s.joinIP, s.signInIP, s.signInLogin, s.slugIP, s.resetIP, s.resetRequestIP, s.createTeam, s.logoSet,
+	for _, l := range []*ratelimit.Limiter{s.codeIP, s.signUpIP, s.joinIP, s.signInIP, s.signInLogin, s.slugIP, s.resetIP, s.resetRequestIP, s.createTeam, s.logoSet, s.myInvite,
 		s.profileRead, s.profileWrite, s.avatarSet, s.sessionRead, s.sessionWrite, s.passwordChange, s.googleLink,
-		s.restoreIP, s.accountDelete} {
+		s.restoreIP, s.accountDelete, s.rootCode} {
 		l.Stop()
 	}
 	if s.guard != nil {
@@ -515,9 +531,15 @@ func (s *Service) ResendVerification(ctx context.Context, req *auth.ResendVerifi
 // It is opened in the confirming transaction, so only a letter consumed there yields one: a used,
 // expired or wrong code or link, a disabled account and the repeat of a used link get today's
 // answer and no token. An operator gets none either (password only, as on the provider path).
+//
+// req.challenge binds the hand-off to the confirming browser, as IssueHandoff's (required:
+// bad_challenge before the letter is looked at).
 func (s *Service) VerifyEmail(ctx context.Context, req *auth.VerifyEmailRequest) (*auth.VerifyEmailResponse, error) {
 	if err := s.usable(); err != nil {
 		return nil, err
+	}
+	if !isChallenge(req.GetChallenge()) {
+		return nil, errBad("bad_challenge")
 	}
 	now := s.now()
 	code, nt, err := handoffToken(HandoffLongTTL, now)
@@ -525,6 +547,7 @@ func (s *Service) VerifyEmail(ctx context.Context, req *auth.VerifyEmailRequest)
 		s.log(ctx, "hand-off token", err)
 		return nil, errInternal()
 	}
+	nt.CodeHash = req.GetChallenge()
 	sid, err := NewSessionID()
 	if err != nil {
 		s.log(ctx, "session id", err)
@@ -544,6 +567,9 @@ func (s *Service) VerifyEmail(ctx context.Context, req *auth.VerifyEmailRequest)
 	}
 	if errors.Is(err, platformstore.ErrTokenInvalid) {
 		return nil, errCode()
+	}
+	if errors.Is(err, platformstore.ErrResetPasswordFirst) {
+		return nil, errResetPasswordFirst()
 	}
 	if err != nil {
 		s.log(ctx, "verify email", err)
@@ -665,12 +691,22 @@ func (s *Service) SignIn(ctx context.Context, req *auth.SignInRequest) (*auth.Si
 		}
 		tok, err := s.teamToken(ctx, u, team, now)
 		if err != nil {
+			if status.Code(err) == codes.Unauthenticated && s.notMemberOf(ctx, u, team, slug) {
+				s.audit(ctx, u.ID, team.ID, "signin_not_member", nil)
+				return nil, errNotMember()
+			}
 			return nil, err
 		}
 		s.audit(ctx, u.ID, team.ID, "signin", map[string]string{"target": "team"})
 		return &auth.SignInResponse{Token: tok}, nil
 	case auth.SignInTarget_SIGN_IN_TARGET_CONSOLE:
-		if !u.IsOperator || !s.isListedOperator(u) {
+		// A listed operator whose password a team owner set is held back from operator
+		// (SyncOperators) and refused here until a reset by letter or code: that owner knows the
+		// password. The store refuses a console session to such an account on every path too.
+		if u.PasswordSetTeam.Valid && s.isListedOperator(u) {
+			return nil, errResetPasswordFirst()
+		}
+		if !u.IsOperator || !s.isListedOperator(u) || u.PasswordSetTeam.Valid {
 			return nil, errAuth()
 		}
 		if s.d.Config.SecondStepOn() {
@@ -690,12 +726,17 @@ func (s *Service) SignIn(ctx context.Context, req *auth.SignInRequest) (*auth.Si
 }
 
 func (s *Service) isListedOperator(u platformstore.User) bool {
-	if !u.Email.Valid {
+	return u.Email.Valid && s.isListedEmail(u.Email.String)
+}
+
+// isListedEmail: the address is on PLATFORM_OPERATOR_EMAILS.
+func (s *Service) isListedEmail(email string) bool {
+	if email == "" {
 		return false
 	}
 	ops, _ := ParseOperatorEmails(s.d.Config.OperatorEmails)
 	for _, e := range ops {
-		if e == u.Email.String {
+		if e == email {
 			return true
 		}
 	}
@@ -715,6 +756,21 @@ func (s *Service) signInRoot(ctx context.Context, u platformstore.User, now time
 	resp := &auth.SignInResponse{Token: tok, Teams: s.teamRefs(teams)}
 	s.audit(ctx, u.ID, 0, "signin", map[string]string{"target": "root"})
 	return resp, nil
+}
+
+// notMemberOf: the team sign-in the password passed was refused because the person has no active
+// membership of this team — removed, declined, never joined, an invite still being accepted — and
+// the team is active now. Asked only after the password matched, the attempt counter was cleared
+// and teamToken refused, so a wrong password and an unknown account never reach it and keep their
+// one answer. The team is read again fresh (the card's rule, no directory cache) and must be the
+// same team, active: a deleted, retired, suspended or in-review address keeps the generic refusal.
+// A member whose team row is disabled keeps it too (the membership is active).
+func (s *Service) notMemberOf(ctx context.Context, u platformstore.User, team tenant.Team, slug string) bool {
+	if _, ok, err := s.d.Store.Membership(ctx, u.ID, team.ID); err != nil || ok {
+		return false
+	}
+	fresh, ok, err := s.d.Store.EnterableTeamBySlug(ctx, strings.ToLower(strings.TrimSpace(slug)))
+	return err == nil && ok && fresh.ID == team.ID && fresh.Status == tenant.StatusActive
 }
 
 // teamToken issues a team token for a member: membership active, the team past provisioning, the
@@ -833,14 +889,20 @@ func (s *Service) mint(ctx context.Context, u platformstore.User, sid string, te
 }
 
 // IssueHandoff hands a root-host session over to one of the person's teams: a 60-second code in
-// the fragment of the team host's /auth page.
+// the fragment of the team host's /auth page. A bridged root may (it is how the switcher enters a
+// team). req.challenge binds the code to the browser that asked (required: bad_challenge unless 64
+// lowercase hex); ExchangeHandoff then needs its verifier.
 func (s *Service) IssueHandoff(ctx context.Context, rootToken string, req *auth.IssueHandoffRequest) (*auth.IssueHandoffResponse, error) {
 	if err := s.usable(); err != nil {
 		return nil, err
 	}
-	u, rootSID, err := s.rootCaller(ctx, rootToken)
+	u, rootSID, err := s.rootCallerOf(ctx, rootToken, true)
 	if err != nil {
 		return nil, err
+	}
+	challenge := req.GetChallenge()
+	if !isChallenge(challenge) {
+		return nil, errBad("bad_challenge")
 	}
 	slug := strings.ToLower(strings.TrimSpace(req.GetTeamSlug()))
 	if slug == "" || len(slug) > maxSlugLen {
@@ -867,7 +929,7 @@ func (s *Service) IssueHandoff(ctx context.Context, rootToken string, req *auth.
 		s.log(ctx, "hand-off token", err)
 		return nil, errInternal()
 	}
-	nt.TeamID = team.ID
+	nt.TeamID, nt.CodeHash = team.ID, challenge
 	if err := s.d.Store.IssueHandoff(ctx, u.ID, rootSID, nt, now); err != nil {
 		if errors.Is(err, platformstore.ErrTokenInvalid) {
 			return nil, errAuth()
@@ -899,14 +961,16 @@ func (s *Service) awaitingOrNoAccess(ctx context.Context, userID, teamID int64) 
 }
 
 // ExchangeHandoff turns a hand-off code into a team token on the team host (x-team). A team still
-// being provisioned answers UNAVAILABLE and keeps the code alive.
+// being provisioned answers UNAVAILABLE and keeps the code alive. Every hand-off code is bound to
+// the browser that asked for it (its challenge) and is spent only with its verifier; one without a
+// well-formed verifier is refused before the code is looked at.
 func (s *Service) ExchangeHandoff(ctx context.Context, req *auth.ExchangeHandoffRequest) (*auth.ExchangeHandoffResponse, error) {
 	if err := s.usable(); err != nil {
 		return nil, err
 	}
 	slug := tenant.HeaderSlug(ctx)
 	code := strings.TrimSpace(req.GetCode())
-	if slug == "" || code == "" {
+	if slug == "" || code == "" || !platformstore.ValidVerifier(req.GetVerifier()) {
 		return nil, errCode()
 	}
 	dir := s.d.Store.Directory()
@@ -925,7 +989,7 @@ func (s *Service) ExchangeHandoff(ctx context.Context, req *auth.ExchangeHandoff
 		return nil, errUpdating()
 	}
 	if isOperatorCode(code) {
-		return s.exchangeOperator(ctx, team, code)
+		return s.exchangeOperator(ctx, team, code, req.GetVerifier())
 	}
 	sid, err := NewSessionID()
 	if err != nil {
@@ -934,7 +998,7 @@ func (s *Service) ExchangeHandoff(ctx context.Context, req *auth.ExchangeHandoff
 	}
 	ctx = withSessionClient(ctx)
 	now := s.now()
-	res, err := s.d.Store.ExchangeHandoff(ctx, HashToken(code), team.ID, sid, now)
+	res, err := s.d.Store.ExchangeHandoff(ctx, HashToken(code), req.GetVerifier(), team.ID, sid, s.liveness(now), now)
 	switch {
 	case errors.Is(err, platformstore.ErrTeamNotReady):
 		dir.Invalidate(team.ID)
@@ -970,7 +1034,11 @@ func (s *Service) ExchangeHandoff(ctx context.Context, req *auth.ExchangeHandoff
 		}
 		return nil, errCode()
 	}
-	tok, err := s.mint(ctx, res.User, sid, team.ID, jwt.AudTeam, s.d.TeamTTL, acc.Super, rbac.EncodePermissions(acc.Perms), now)
+	ttl, ok := s.bridgedTTL(res.Head, s.d.TeamTTL, now)
+	if !ok {
+		return nil, s.refuseEndedHead(ctx, sid, now)
+	}
+	tok, err := s.mint(ctx, res.User, sid, team.ID, jwt.AudTeam, ttl, acc.Super, rbac.EncodePermissions(acc.Perms), now)
 	if err != nil {
 		return nil, err
 	}
@@ -978,20 +1046,32 @@ func (s *Service) ExchangeHandoff(ctx context.Context, req *auth.ExchangeHandoff
 	return &auth.ExchangeHandoffResponse{Token: tok}, nil
 }
 
-// SignOut revokes every session of the account on every device and advances credential_gen, so old
-// legacy grbpwr tokens (which have no session row) die too. Always {} to an invalid token.
+// SignOut is log out: it ends this device only (accounts-flow S3), whatever device says — the chain
+// of the token's session, COALESCE(parent_sid, sid): the root session, every team session handed off
+// from it, an operator's team sessions entered from its console, and the codes and Google connects it
+// started. A team token of one team leaves every team on this device; other devices and
+// credential_gen stay. A legacy grbpwr team #1 token has no session, so no device of its own: its log
+// out ends the whole linked account and advances credential_gen (platformstore.SignOutLegacy), which
+// kills that token and every other legacy token of the handle. Signing out everywhere is a password
+// change; the profile's «sign out other devices» (RevokeMyOtherSessions) ends the other devices'
+// sessions but not legacy tokens. Always {}; an invalid, stale or removed-member token changes
+// nothing.
 func (s *Service) SignOut(ctx context.Context, token string, _ bool) (*auth.SignOutResponse, error) {
 	if token == "" {
 		return &auth.SignOutResponse{}, nil
 	}
 	claims, err := jwt.VerifyTeamToken(s.d.JWT, token, nil)
-	if err != nil || claims.Legacy || claims.SessionID == "" {
+	if err != nil {
 		return &auth.SignOutResponse{}, nil
 	}
-	if claims.UserID <= 0 {
+	if claims.Legacy {
+		s.signOutLegacy(ctx, claims)
 		return &auth.SignOutResponse{}, nil
 	}
-	out, err := s.d.Store.SignOutAccount(ctx, platformstore.AccountSignOut{
+	if claims.SessionID == "" || claims.UserID <= 0 {
+		return &auth.SignOutResponse{}, nil
+	}
+	out, err := s.d.Store.SignOutDevice(ctx, platformstore.AccountSignOut{
 		UserID: claims.UserID, SID: claims.SessionID, TeamID: claims.TeamID,
 		Audience: claims.Audience, Operator: claims.Operator,
 	}, s.now())
@@ -999,15 +1079,31 @@ func (s *Service) SignOut(ctx context.Context, token string, _ bool) (*auth.Sign
 		s.log(ctx, "sign-out", err)
 		return &auth.SignOutResponse{}, nil
 	}
+	if out.Valid {
+		s.revoked(ctx, out.SIDs)
+	}
+	return &auth.SignOutResponse{}, nil
+}
+
+// signOutLegacy is SignOut for a legacy team #1 token: the whole linked account, credential_gen
+// advanced, and this instance's caches of its sessions and legacy generation dropped.
+func (s *Service) signOutLegacy(ctx context.Context, claims jwt.TeamClaims) {
+	if claims.Handle == "" {
+		return
+	}
+	out, err := s.d.Store.SignOutLegacy(ctx, claims.Handle, claims.CredGen, s.now())
+	if err != nil {
+		s.log(ctx, "legacy sign-out", err)
+		return
+	}
 	if !out.Valid {
-		return &auth.SignOutResponse{}, nil
+		return
 	}
 	if s.d.Hooks.CredentialsRevoked != nil {
 		s.d.Hooks.CredentialsRevoked(ctx, out.Handle, out.SIDs)
 	} else {
 		s.revoked(ctx, out.SIDs)
 	}
-	return &auth.SignOutResponse{}, nil
 }
 
 // --- password reset ---
@@ -1122,6 +1218,16 @@ func (s *Service) ResetPassword(ctx context.Context, req *auth.ResetPasswordRequ
 			s.log(ctx, "team #1 password", err)
 		}
 	}
+	// The reset proved the inbox and cleared a team owner's mark: a listed operator SyncOperators
+	// held back is one again now, not at the next boot. A failure waits for that boot.
+	if res.Unmarked && s.isListedEmail(res.Email) {
+		if ok, err := s.d.Store.PromoteListedOperator(ctx, res.UserID, res.Email); err != nil {
+			s.log(ctx, "promote operator after reset", err)
+		} else if ok {
+			slog.Default().InfoContext(ctx, "platformauth: listed operator promoted after a reset cleared a team-set password",
+				slog.String("handle", res.Handle))
+		}
+	}
 	s.audit(ctx, res.UserID, 0, "reset", map[string]string{"sessions_revoked": fmt.Sprint(res.Revoked)})
 	return &auth.ResetPasswordResponse{}, nil
 }
@@ -1191,6 +1297,10 @@ func (s *Service) AcceptInvite(ctx context.Context, req *auth.AcceptInviteReques
 	if err := s.usable(); err != nil {
 		return nil, err
 	}
+	// The hand-off is bound to the accepting browser, as IssueHandoff's (required).
+	if !isChallenge(req.GetChallenge()) {
+		return nil, errBad("bad_challenge")
+	}
 	tok := strings.TrimSpace(req.GetToken())
 	if tok == "" {
 		return nil, errCode()
@@ -1256,6 +1366,7 @@ func (s *Service) AcceptInvite(ctx context.Context, req *auth.AcceptInviteReques
 		s.log(ctx, "hand-off token", err)
 		return nil, errInternal()
 	}
+	nt.CodeHash = req.GetChallenge()
 	res, err := s.d.Store.AcceptInvite(ctx, platformstore.AcceptParams{
 		TokenHash:       tokHash,
 		Now:             now,
@@ -1281,11 +1392,15 @@ func (s *Service) AcceptInvite(ctx context.Context, req *auth.AcceptInviteReques
 		return nil, errTerms()
 	case errors.Is(err, platformstore.ErrAlreadyMember):
 		return nil, status.Error(codes.FailedPrecondition, "already_member")
+	case errors.Is(err, platformstore.ErrResetPasswordFirst):
+		return nil, errResetPasswordFirst()
 	case errors.Is(err, platformstore.ErrAccountDeleted):
 		// The right password of a deleted account that can still come back: restore first.
 		return nil, errAccountDeleted()
 	case errors.Is(err, platformstore.ErrTokenInvalid):
 		return nil, errCode()
+	case errors.Is(err, platformstore.ErrTryAgain):
+		return nil, errTryAgain()
 	case err != nil:
 		s.log(ctx, "accept invite", err)
 		return nil, errInternal()
@@ -1298,14 +1413,13 @@ func (s *Service) AcceptInvite(ctx context.Context, req *auth.AcceptInviteReques
 	return &auth.AcceptInviteResponse{TeamSlug: res.TeamSlug, HandoffCode: code}, nil
 }
 
-// stageInvite is an invite's step 2 (AcceptParams.Stage): the member's admins row, disabled, with the
-// invite's rights.
-func (s *Service) stageInvite(ctx context.Context, inv platformstore.Invite, handle string) error {
-	super, perms, err := InvitePermissions(inv.Permissions, inv.Role)
-	if err != nil {
-		return err
+// stageInvite is the staging inside an invite's accept commit (AcceptParams.Stage): the member's
+// admins row, disabled, with the invite's rights as locked there.
+func (s *Service) stageInvite(ctx context.Context, team tenant.Team, inv platformstore.Invite, handle string) error {
+	if inv.TeamID != team.ID {
+		return errors.New("platformauth: invite staged for another team")
 	}
-	team, err := s.d.Store.Directory().ByID(ctx, inv.TeamID)
+	super, perms, err := InvitePermissions(inv.Permissions, inv.Role)
 	if err != nil {
 		return err
 	}
@@ -1334,10 +1448,15 @@ func (s *Service) SyncOperators(ctx context.Context) error {
 	for range invalid {
 		slog.Default().WarnContext(ctx, "platformauth: PLATFORM_OPERATOR_EMAILS has an entry that is not an email; skipped")
 	}
-	created, err := s.d.Store.SyncOperators(ctx, emails, s.now(), UnusableHash(s.d.Hasher), HandleBase)
+	res, err := s.d.Store.SyncOperators(ctx, emails, s.now(), UnusableHash(s.d.Hasher), HandleBase)
 	if err != nil {
 		return err
 	}
-	slog.Default().InfoContext(ctx, "platformauth: operators synced", slog.Int("listed", len(emails)), slog.Int("created", created))
+	for _, h := range res.Held {
+		slog.Default().WarnContext(ctx, "platformauth: listed operator held back: a team owner set this password; a reset by letter or code makes it an operator",
+			slog.String("handle", h))
+	}
+	slog.Default().InfoContext(ctx, "platformauth: operators synced", slog.Int("listed", len(emails)),
+		slog.Int("created", res.Created), slog.Int("held", len(res.Held)))
 	return nil
 }

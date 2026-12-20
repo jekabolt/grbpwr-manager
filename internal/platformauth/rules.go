@@ -17,7 +17,7 @@ import (
 // Lifetimes (02-DESIGN §4, §5, §8).
 const (
 	VerifyTTL      = 24 * time.Hour
-	ResetTTL       = time.Hour
+	ResetTTL       = time.Hour // at least platformstore.ResetLetterWindow, the letters' cap window
 	RestoreTTL     = time.Hour // a restore letter (RequestAccountRestore, a sign-up with a deleted account's email)
 	HandoffTTL     = 60 * time.Second
 	HandoffLongTTL = 10 * time.Minute // issued by VerifyEmail / AcceptInvite
@@ -25,7 +25,10 @@ const (
 	// is never renewed (teams O §5).
 	RootSessionTTL = 30 * 24 * time.Hour
 	// SignInCodeTTL is the provider sign-in code's lifetime (single use, hashed).
-	SignInCodeTTL     = 60 * time.Second
+	SignInCodeTTL = 60 * time.Second
+	// BridgeRootTTL caps a root session opened from a team session (IssueRootSignInCode); it also
+	// never outlives the device it came from (bridge.go).
+	BridgeRootTTL     = time.Hour
 	PendingTeamTTL    = 48 * time.Hour
 	InviteLetterTTL   = 7 * 24 * time.Hour
 	CodeFailureWindow = 24 * time.Hour
@@ -36,7 +39,13 @@ const (
 	MaxUserCodeFailures  = 10 // wrong codes per account and trusted source before that source locks
 	MaxCodeTriesPerIPHr  = 30
 	MaxLettersPerEmailHr = 3
-	MaxSignUpsPerIPHr    = 5
+	// MaxOwnerResetLettersHr caps the reset letters a team owner sends a member's address
+	// (SendTeamMemberPasswordReset), counted with the other reset letters to that address in the
+	// hour (invites and the rest do not count): since the last password change, and twice it in
+	// all (platformstore resetRoomTx). One place under MaxLettersPerEmailHr, on both counts,
+	// always stays with the person's own «forgot password», which counts reset letters only too.
+	MaxOwnerResetLettersHr = MaxLettersPerEmailHr - 1
+	MaxSignUpsPerIPHr      = 5
 	// MaxResetRequestsPerIPMin bounds the public, generic password-reset request path before its
 	// timing-equalizing PBKDF2 check.
 	MaxResetRequestsPerIPMin = 10
@@ -46,10 +55,14 @@ const (
 	// MaxCreateTeamsPerHr bounds CreateTeam per account (abuse, not a product cap: own teams have
 	// none, only the operator's approval limits them).
 	MaxCreateTeamsPerHr = 5
+	// MaxMyInviteAcceptsPerHr bounds AcceptMyInvite per account (each accept stages a team's row).
+	MaxMyInviteAcceptsPerHr = 30
 	// MaxLogoSetsPerHr bounds SetTeamLogo per account; MaxLogoDecodes bounds the logos decoded at
 	// once across the process (memory).
 	MaxLogoSetsPerHr = 30
 	MaxLogoDecodes   = 2
+	// MaxRootCodesPerHr bounds IssueRootSignInCode per account (one per `teams` click).
+	MaxRootCodesPerHr = 60
 	// PasswordFailureWindow / MaxPasswordFailures are the persistent password-guess budget for one
 	// (login, trusted source) pair. The eleventh attempt is refused before a password check.
 	PasswordFailureWindow = time.Minute

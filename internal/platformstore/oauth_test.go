@@ -21,7 +21,7 @@ func TestOAuthStateSpentOnce(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	in := platformstore.OAuthState{StateHash: hex64('a'), BinderHash: hex64('b'), Provider: platformstore.ProviderGoogle,
-		Target: platformstore.OAuthTargetSignIn, PKCEVerifier: "verifier", Nonce: "nonce"}
+		Target: platformstore.OAuthTargetSignIn, PKCEVerifier: "verifier", Nonce: "nonce", Challenge: hsChallenge}
 	if err := st.CreateOAuthState(ctx, in, now); err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,8 @@ func TestOAuthStateSpentOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.BinderHash != hex64('b') || got.PKCEVerifier != "verifier" || got.Nonce != "nonce" || got.Target != platformstore.OAuthTargetSignIn {
+	if got.BinderHash != hex64('b') || got.PKCEVerifier != "verifier" || got.Nonce != "nonce" || got.Target != platformstore.OAuthTargetSignIn ||
+		got.Challenge != hsChallenge {
 		t.Fatalf("consumed state %+v", got)
 	}
 	if _, err := st.ConsumeOAuthState(ctx, hex64('a'), now.Add(time.Minute)); !errors.Is(err, platformstore.ErrOAuthStateInvalid) {
@@ -56,6 +57,47 @@ func TestOAuthStateSpentOnce(t *testing.T) {
 	if got, err := st.ConsumeOAuthState(ctx, hex64('e'), now); err != nil || got.InviteHash != hex64('f') || got.TermsVersion != "2026-11" {
 		t.Fatalf("invite state %+v %v", got, err)
 	}
+	// A sign-in started on a team's address carries its slug back (accounts-flow S4).
+	team := in
+	team.StateHash, team.ReturnSlug = hex64('g'), "acme"
+	if err := st.CreateOAuthState(ctx, team, now); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.ConsumeOAuthState(ctx, hex64('g'), now); err != nil || got.ReturnSlug != "acme" || got.Target != platformstore.OAuthTargetSignIn {
+		t.Fatalf("team sign-in state %+v %v", got, err)
+	}
+	// A join-link start carries the team, the link and the terms version back.
+	join := in
+	join.StateHash, join.Target, join.ReturnSlug, join.JoinLink, join.TermsVersion = hex64('h'), platformstore.OAuthTargetJoinLink, "acme", "join-link-value", "2026-11"
+	if err := st.CreateOAuthState(ctx, join, now); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.ConsumeOAuthState(ctx, hex64('h'), now); err != nil || got.Target != platformstore.OAuthTargetJoinLink ||
+		got.ReturnSlug != "acme" || got.JoinLink != "join-link-value" || got.TermsVersion != "2026-11" {
+		t.Fatalf("join-link state %+v %v", got, err)
+	}
+	// Shapes that are refused: a join link without its team or its link, a link outside a join
+	// target, one too long, an invite carrying a team slug.
+	bad := func(what string, mut func(*platformstore.OAuthState)) {
+		t.Helper()
+		b := in
+		b.StateHash = hex64('i')
+		mut(&b)
+		if err := st.CreateOAuthState(ctx, b, now); err == nil {
+			t.Errorf("%s: stored", what)
+		}
+	}
+	bad("a sign-in without the page's challenge", func(b *platformstore.OAuthState) { b.Challenge = "" })
+	bad("a malformed challenge", func(b *platformstore.OAuthState) { b.Challenge = strings.ToUpper(hsChallenge) + "0" })
+	bad("join link without a team", func(b *platformstore.OAuthState) { b.Target, b.JoinLink = platformstore.OAuthTargetJoinLink, "x" })
+	bad("join link without a link", func(b *platformstore.OAuthState) { b.Target, b.ReturnSlug = platformstore.OAuthTargetJoinLink, "acme" })
+	bad("a link on a sign-in", func(b *platformstore.OAuthState) { b.JoinLink, b.ReturnSlug = "x", "acme" })
+	bad("a link too long", func(b *platformstore.OAuthState) {
+		b.Target, b.ReturnSlug, b.JoinLink = platformstore.OAuthTargetJoinLink, "acme", strings.Repeat("x", 129)
+	})
+	bad("an invite with a team", func(b *platformstore.OAuthState) {
+		b.Target, b.InviteHash, b.TermsVersion, b.ReturnSlug = platformstore.OAuthTargetInvite, hex64('f'), "2026-11", "acme"
+	})
 }
 
 // oauthWorld adds to seedConsole: dis (disabled), pen (pending, with a pending team that has a
@@ -277,21 +319,42 @@ func TestSignInCodeOnce(t *testing.T) {
 	if _, err := st.CompleteProviderSignIn(ctx, google("s-ann", "ann@x.io", true, true), providerParams("ann@x.io", now, '1')); err != nil {
 		t.Fatal(err)
 	}
-	ex, err := st.ExchangeSignInCode(ctx, hex64('1'), "sroot000000000000000000000000001", now.Add(10*time.Second))
+	// Unbound, the code is never spent (with or without a verifier).
+	for _, v := range []string{"", hsVerifier} {
+		if _, err := st.ExchangeSignInCode(ctx, hex64('1'), "sroot000000000000000000000000009", v, platformstore.SessionLiveness{}, now.Add(time.Second)); !errors.Is(err, platformstore.ErrTokenInvalid) {
+			t.Fatalf("unbound code exchanged (verifier %t): %v", v != "", err)
+		}
+	}
+	if err := st.BindSignInCode(ctx, hex64('1'), hsChallenge, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BindSignInCode(ctx, hex64('1'), hsChallenge, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+		t.Fatalf("bound twice: %v, want ErrTokenInvalid", err)
+	}
+	// Bound: not without its verifier, nor with another browser's; the code stays for its own.
+	for _, v := range []string{"", strings.Repeat("A", 43)} {
+		if _, err := st.ExchangeSignInCode(ctx, hex64('1'), "sroot000000000000000000000000009", v, platformstore.SessionLiveness{}, now.Add(2*time.Second)); !errors.Is(err, platformstore.ErrTokenInvalid) {
+			t.Fatalf("bound code exchanged with verifier %q: %v", v, err)
+		}
+	}
+	ex, err := st.ExchangeSignInCode(ctx, hex64('1'), "sroot000000000000000000000000001", hsVerifier, platformstore.SessionLiveness{}, now.Add(10*time.Second))
 	if err != nil || ex.User.ID != 101 || ex.EnterTeamID != 0 {
 		t.Fatalf("exchange: %+v %v", ex, err)
 	}
-	if live, err := st.RootSessionLive(ctx, "sroot000000000000000000000000001", 101, now.Add(-time.Hour)); err != nil || !live {
+	if _, live, err := st.RootSessionChain(ctx, "sroot000000000000000000000000001", 101, platformstore.SessionLiveness{RootNotBefore: now.Add(-time.Hour)}); err != nil || !live {
 		t.Fatalf("root session not live: %v %v", live, err)
 	}
-	if _, err := st.ExchangeSignInCode(ctx, hex64('1'), "sroot000000000000000000000000002", now.Add(11*time.Second)); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeSignInCode(ctx, hex64('1'), "sroot000000000000000000000000002", hsVerifier, platformstore.SessionLiveness{}, now.Add(11*time.Second)); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("second exchange: %v, want ErrTokenInvalid", err)
 	}
 	// A fresh code, exchanged a moment after its 60 s.
 	if _, err := st.CompleteProviderSignIn(ctx, google("s-ann", "ann@x.io", true, true), providerParams("ann@x.io", now, '2')); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.ExchangeSignInCode(ctx, hex64('2'), "sroot000000000000000000000000003", now.Add(time.Minute+time.Millisecond)); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if err := st.BindSignInCode(ctx, hex64('2'), hsChallenge, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ExchangeSignInCode(ctx, hex64('2'), "sroot000000000000000000000000003", hsVerifier, platformstore.SessionLiveness{}, now.Add(time.Minute+time.Millisecond)); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("late exchange: %v, want ErrTokenInvalid", err)
 	}
 	var sessions int
@@ -299,19 +362,22 @@ func TestSignInCodeOnce(t *testing.T) {
 		t.Fatalf("root sessions = %d %v, want 1", sessions, err)
 	}
 	// After an invite: the code names the team to enter.
-	if err := st.IssueSignInCode(ctx, 101, 2, platformstore.NewToken{TokenHash: hex64('3'), ExpiresAt: now.Add(time.Minute)}, now); err != nil {
+	if err := st.IssueSignInCode(ctx, 101, 2, platformstore.NewToken{TokenHash: hex64('5'), ExpiresAt: now.Add(time.Minute)}, now); err == nil {
+		t.Fatal("a sign-in code without the browser's challenge was issued")
+	}
+	if err := st.IssueSignInCode(ctx, 101, 2, platformstore.NewToken{TokenHash: hex64('3'), CodeHash: hsChallenge, ExpiresAt: now.Add(time.Minute)}, now); err != nil {
 		t.Fatal(err)
 	}
-	if ex, err := st.ExchangeSignInCode(ctx, hex64('3'), "sroot000000000000000000000000004", now); err != nil || ex.EnterTeamID != 2 {
+	if ex, err := st.ExchangeSignInCode(ctx, hex64('3'), "sroot000000000000000000000000004", hsVerifier, platformstore.SessionLiveness{}, now); err != nil || ex.EnterTeamID != 2 {
 		t.Fatalf("invite exchange: %+v %v", ex, err)
 	}
 	// An operator gets no code.
-	if err := st.IssueSignInCode(ctx, 103, 0, platformstore.NewToken{TokenHash: hex64('4'), ExpiresAt: now.Add(time.Minute)}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if err := st.IssueSignInCode(ctx, 103, 0, platformstore.NewToken{TokenHash: hex64('4'), CodeHash: hsChallenge, ExpiresAt: now.Add(time.Minute)}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("operator code: %v, want ErrTokenInvalid", err)
 	}
 }
 
-// RootSessionLive is absolute: 30 days from the session's creation, never renewed by use.
+// A root session is absolute (RootSessionChain): 30 days from the session's creation, never renewed by use.
 func TestRootSessionAbsolute(t *testing.T) {
 	st := openFresh(t)
 	ctx := context.Background()
@@ -328,17 +394,17 @@ func TestRootSessionAbsolute(t *testing.T) {
 	if _, err := st.DB().Exec(`UPDATE user_session SET last_seen_at = ? WHERE sid = 'sold0000000000000000000000000000'`, now); err != nil {
 		t.Fatal(err)
 	}
-	if live, err := st.RootSessionLive(ctx, "sold0000000000000000000000000000", 101, now.Add(-ttl)); err != nil || live {
+	if live, err := rootLive(st, ctx, "sold0000000000000000000000000000", 101, now.Add(-ttl)); err != nil || live {
 		t.Fatalf("31-day-old root session live=%v %v", live, err)
 	}
-	if live, err := st.RootSessionLive(ctx, "syng0000000000000000000000000000", 101, now.Add(-ttl)); err != nil || !live {
+	if live, err := rootLive(st, ctx, "syng0000000000000000000000000000", 101, now.Add(-ttl)); err != nil || !live {
 		t.Fatalf("29-day-old root session live=%v %v", live, err)
 	}
 	// Another account's sid, and a team session's, are not this account's root session.
-	if live, _ := st.RootSessionLive(ctx, "syng0000000000000000000000000000", 102, now.Add(-ttl)); live {
+	if live, _ := rootLive(st, ctx, "syng0000000000000000000000000000", 102, now.Add(-ttl)); live {
 		t.Fatal("root session live for another account")
 	}
-	if live, _ := st.RootSessionLive(ctx, "sann0000000000000000000000000000", 101, now.Add(-ttl)); live {
+	if live, _ := rootLive(st, ctx, "sann0000000000000000000000000000", 101, now.Add(-ttl)); live {
 		t.Fatal("a team session passed as a root session")
 	}
 }
@@ -357,7 +423,7 @@ func TestRootSignOutTree(t *testing.T) {
 	}
 	handoff := func(c byte) {
 		t.Helper()
-		if err := st.IssueHandoff(ctx, 101, root, platformstore.NewToken{TeamID: 2, TokenHash: hex64(c), ExpiresAt: now.Add(time.Minute)}, now); err != nil {
+		if err := st.IssueHandoff(ctx, 101, root, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 2, TokenHash: hex64(c), ExpiresAt: now.Add(time.Minute)}, now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -365,7 +431,7 @@ func TestRootSignOutTree(t *testing.T) {
 	handoff('2')
 	handoff('3') // stays unused
 	for i, c := range []byte{'1', '2'} {
-		if _, err := st.ExchangeHandoff(ctx, hex64(c), 2, fmt.Sprintf("schild%026d", i), now); err != nil {
+		if _, err := st.ExchangeHandoff(ctx, hex64(c), hsVerifier, 2, fmt.Sprintf("schild%026d", i), platformstore.SessionLiveness{}, now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -373,7 +439,7 @@ func TestRootSignOutTree(t *testing.T) {
 	if err := st.RevokeSession(ctx, "schild00000000000000000000000001", now); err != nil {
 		t.Fatal(err)
 	}
-	if live, _ := st.RootSessionLive(ctx, root, 101, now.Add(-time.Hour)); !live {
+	if live, _ := rootLive(st, ctx, root, 101, now.Add(-time.Hour)); !live {
 		t.Fatal("a team sign-out ended the root session")
 	}
 
@@ -391,7 +457,7 @@ func TestRootSignOutTree(t *testing.T) {
 	if err := db.Get(&n, `SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND used_at IS NULL`, hex64('3')); err != nil || n != 0 {
 		t.Fatalf("unused hand-off still live after the root sign-out: %d %v", n, err)
 	}
-	if _, err := st.ExchangeHandoff(ctx, hex64('3'), 2, "schild00000000000000000000000009", now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeHandoff(ctx, hex64('3'), hsVerifier, 2, "schild00000000000000000000000009", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("hand-off after root sign-out: %v", err)
 	}
 	// Sessions not opened from this root (ann's own team session, bob's) are untouched.
@@ -408,4 +474,10 @@ func sortedStrings(in []string) []string {
 		}
 	}
 	return out
+}
+
+// rootLive is RootSessionChain's liveness for a session opened after notBefore.
+func rootLive(st *platformstore.Store, ctx context.Context, sid string, userID int64, notBefore time.Time) (bool, error) {
+	_, live, err := st.RootSessionChain(ctx, sid, userID, platformstore.SessionLiveness{RootNotBefore: notBefore})
+	return live, err
 }

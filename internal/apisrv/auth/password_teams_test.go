@@ -3,7 +3,6 @@ package auth
 import (
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
@@ -11,6 +10,7 @@ import (
 	mocks "github.com/jekabolt/grbpwr-manager/internal/dependency/mocks"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/rbac"
 	pb_auth "github.com/jekabolt/grbpwr-manager/proto/gen/auth"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -25,7 +25,9 @@ type planeUser struct {
 	gen      int64
 	teamOne  bool
 	disabled bool
-	sids     []string
+	// member: the team #1 role is member (zero value: owner)
+	member bool
+	sids   []string
 }
 
 // fakeCreds is the control plane as platformstore.Store answers credentialPlane: every credential
@@ -35,6 +37,13 @@ type fakeCreds struct {
 	revoked map[string]bool
 	err     error
 	calls   int
+	// sets are the TeamOneSet of every guarded set of someone else's password (ResetTeamOneByAdmin,
+	// the master-password change); guards the AccountGuard of every ResetTeamOneByAdmin; refuse is
+	// what the store's guard answers them (nil = allowed): the creator, a recorded creator no longer
+	// live, a membership no longer active, another team, the cap. Nothing changes then.
+	sets   []platformstore.TeamOneSet
+	guards []platformstore.AccountGuard
+	refuse error
 }
 
 func newCreds() *fakeCreds {
@@ -52,19 +61,49 @@ func (f *fakeCreds) change(u *planeUser, hash string) platformstore.CredentialCh
 	return platformstore.CredentialChange{Gen: u.gen, SIDs: sids}
 }
 
-func (f *fakeCreds) SetPasswordAndRevokeSessions(_ context.Context, handle, hash string, verify func(string) error, _ time.Time) (platformstore.CredentialChange, error) {
+// SetPasswordAndRevokeSessions judges as the store does: Prove on the account's own hash; the own
+// password changes it, the master password alone goes as a guarded set (recorded in sets, refused
+// by refuse), nothing else changes anything.
+func (f *fakeCreds) SetPasswordAndRevokeSessions(_ context.Context, p platformstore.TeamOneChange) (platformstore.TeamOneChanged, error) {
 	f.calls++
+	if f.err != nil {
+		return platformstore.TeamOneChanged{}, f.err
+	}
+	u := f.users[p.Handle]
+	if u == nil || !u.teamOne {
+		return platformstore.TeamOneChanged{}, platformstore.ErrUserNotFound
+	}
+	if p.Prove == nil {
+		return platformstore.TeamOneChanged{}, errors.New("a change without the current password")
+	}
+	switch p.Prove(u.hash) {
+	case platformstore.TeamOneProofOwn:
+		return platformstore.TeamOneChanged{CredentialChange: f.change(u, p.Hash)}, nil
+	case platformstore.TeamOneProofMaster:
+		f.sets = append(f.sets, p.Master)
+		if f.refuse != nil {
+			return platformstore.TeamOneChanged{}, f.refuse
+		}
+		return platformstore.TeamOneChanged{CredentialChange: f.change(u, p.Hash), Master: true}, nil
+	default:
+		return platformstore.TeamOneChanged{}, platformstore.ErrPasswordMismatch
+	}
+}
+
+// ResetTeamOneByAdmin is the store's guarded reset: the guard first (refuse), then the guarded set.
+func (f *fakeCreds) ResetTeamOneByAdmin(_ context.Context, g platformstore.AccountGuard, hash string, by platformstore.TeamOneSet, _ time.Time) (platformstore.CredentialChange, error) {
+	f.calls++
+	f.guards = append(f.guards, g)
 	if f.err != nil {
 		return platformstore.CredentialChange{}, f.err
 	}
-	u := f.users[handle]
+	u := f.users[g.Handle]
 	if u == nil || !u.teamOne {
 		return platformstore.CredentialChange{}, platformstore.ErrUserNotFound
 	}
-	if verify != nil {
-		if err := verify(u.hash); err != nil {
-			return platformstore.CredentialChange{}, fmt.Errorf("%w: %w", platformstore.ErrPasswordMismatch, err)
-		}
+	f.sets = append(f.sets, by)
+	if f.refuse != nil {
+		return platformstore.CredentialChange{}, f.refuse
 	}
 	return f.change(u, hash), nil
 }
@@ -78,7 +117,7 @@ func (f *fakeCreds) TeamOneCredentials(_ context.Context, handle string) (platfo
 	if u == nil || !u.teamOne {
 		return platformstore.TeamOneCred{}, false, nil
 	}
-	return platformstore.TeamOneCred{Hash: u.hash, Gen: u.gen, Disabled: u.disabled}, true, nil
+	return platformstore.TeamOneCred{Hash: u.hash, Gen: u.gen, Disabled: u.disabled, Owner: !u.member}, true, nil
 }
 
 func (f *fakeCreds) LinkTeamOneAdmin(_ context.Context, handle, hash string, _ bool, _ time.Time) (platformstore.CredentialChange, error) {
@@ -86,24 +125,21 @@ func (f *fakeCreds) LinkTeamOneAdmin(_ context.Context, handle, hash string, _ b
 	if f.err != nil {
 		return platformstore.CredentialChange{}, f.err
 	}
-	u := f.users[handle]
-	switch {
-	case u == nil:
-		f.users[handle] = &planeUser{hash: hash, teamOne: true}
-		return platformstore.CredentialChange{}, nil
-	case !u.teamOne:
+	// Any existing platform user — outside team #1 or once in it — keeps their password.
+	if f.users[handle] != nil {
 		return platformstore.CredentialChange{}, platformstore.ErrHandleTaken
-	default:
-		return f.change(u, hash), nil
 	}
+	f.users[handle] = &planeUser{hash: hash, teamOne: true}
+	return platformstore.CredentialChange{}, nil
 }
 
-// gen is what tenantbind's storePlane.LegacyCredGen answers: the linked user's generation, else 0.
+// gen is what tenantbind's storePlane.LegacyCredGen answers: the generation of a live team #1
+// member, else LegacyGenGone (no platform user in team #1, membership or account not active).
 func (f *fakeCreds) gen(handle string) int64 {
-	if u := f.users[handle]; u != nil && u.teamOne {
+	if u := f.users[handle]; u != nil && u.teamOne && !u.disabled {
 		return u.gen
 	}
-	return 0
+	return platformstore.LegacyGenGone
 }
 
 // credsEdge caches like tenantbind.Binder: a session it saw live and a handle's generation stay as
@@ -244,13 +280,51 @@ func TestChangePasswordTeamsMode(t *testing.T) {
 		require.NoError(t, err)
 	})
 
-	t.Run("master password still accepted in teams mode", func(t *testing.T) {
-		srv, as, _, _ := passwordServer(t)
+	t.Run("master password: someone else's set, guarded, refusals answered", func(t *testing.T) {
+		srv, as, _, creds := passwordServer(t)
 		as.EXPECT().ChangePassword(mock.Anything, "u", mock.Anything).Return(nil).Once()
 		_, err := srv.ChangePassword(context.Background(), &pb_auth.ChangePasswordRequest{
 			Username: "u", CurrentPassword: masterPassword, NewPassword: "third-password-1",
 		})
 		require.NoError(t, err)
+		require.Equal(t, []platformstore.TeamOneSet{{IP: "unknown", Via: viaMasterPassword}}, creds.sets,
+			"the master password is a guarded set naming no one")
+		require.EqualValues(t, 1, creds.users["u"].gen)
+
+		for _, c := range []struct {
+			refuse error
+			code   codes.Code
+			msg    string
+		}{
+			{platformstore.ErrMemberElsewhere, codes.FailedPrecondition, "other_team"},
+			{platformstore.ErrMemberPasswordCap, codes.ResourceExhausted, "rate_limited"},
+		} {
+			creds.refuse = c.refuse
+			_, err := srv.ChangePassword(context.Background(), &pb_auth.ChangePasswordRequest{
+				Username: "u", CurrentPassword: masterPassword, NewPassword: "fourth-password-1",
+			})
+			require.Equal(t, c.code, status.Code(err))
+			require.Equal(t, c.msg, status.Convert(err).Message())
+			require.EqualValues(t, 1, creds.users["u"].gen, "a refused set changes nothing")
+		}
+		as.AssertNotCalled(t, "ChangePassword", mock.Anything, "u", mock.MatchedBy(func(h string) bool {
+			return srv.pwhash.Validate("fourth-password-1", h) == nil
+		}))
+	})
+
+	t.Run("own password that is the master password too: an own change, no guarded set", func(t *testing.T) {
+		srv, as, _, creds := passwordServer(t)
+		mine, err := srv.pwhash.HashPassword(masterPassword)
+		require.NoError(t, err)
+		creds.users["u"].hash = mine
+		creds.refuse = platformstore.ErrMemberElsewhere
+		as.EXPECT().ChangePassword(mock.Anything, "u", mock.Anything).Return(nil).Once()
+		_, err = srv.ChangePassword(context.Background(), &pb_auth.ChangePasswordRequest{
+			Username: "u", CurrentPassword: masterPassword, NewPassword: "third-password-1",
+		})
+		require.NoError(t, err)
+		require.Empty(t, creds.sets)
+		require.EqualValues(t, 1, creds.users["u"].gen)
 	})
 
 	t.Run("no linked platform user: refused, no tenant-only change", func(t *testing.T) {
@@ -295,6 +369,30 @@ func TestLegacyLoginTeamsMode(t *testing.T) {
 		requireLegacyOK(t, srv, tok, "token of the current generation")
 	})
 
+	// Codex on #183, finding 5: a demotion commits on the control plane before the admins row's
+	// super flag is mirrored; when the mirror fails the row still says super. The login and the
+	// password change re-issue a non-super token: the team #1 role decides.
+	t.Run("demoted, mirror failed: not super", func(t *testing.T) {
+		srv, as, _, creds := passwordServer(t)
+		tok, err := login(srv, password)
+		require.NoError(t, err)
+		claims, err := authjwt.VerifyTeamToken(srv.JwtAuth, tok, nil)
+		require.NoError(t, err)
+		require.True(t, claims.Super, "an owner with a super row")
+		creds.users["u"].member = true
+		tok, err = login(srv, password)
+		require.NoError(t, err)
+		claims, err = authjwt.VerifyTeamToken(srv.JwtAuth, tok, nil)
+		require.NoError(t, err)
+		require.False(t, claims.Super, "login after a demotion with a stale super row")
+		as.EXPECT().ChangePassword(mock.Anything, "u", mock.Anything).Return(nil).Once()
+		tok, err = changePassword(srv)
+		require.NoError(t, err)
+		claims, err = authjwt.VerifyTeamToken(srv.JwtAuth, tok, nil)
+		require.NoError(t, err)
+		require.False(t, claims.Super, "password change after a demotion with a stale super row")
+	})
+
 	t.Run("disabled on the platform: refused", func(t *testing.T) {
 		srv, _, _, creds := passwordServer(t)
 		creds.users["u"].disabled = true
@@ -309,20 +407,42 @@ func TestLegacyLoginTeamsMode(t *testing.T) {
 		require.Equal(t, codes.Unavailable, status.Code(err))
 	})
 
-	t.Run("handle collision: the stranger's password opens nothing, the admin's own works", func(t *testing.T) {
-		srv, _, _, creds := passwordServer(t)
+	t.Run("handle collision: neither the stranger's password nor the row's own opens anything", func(t *testing.T) {
+		srv, _, edge, creds := passwordServer(t)
+		tok, err := login(srv, password)
+		require.NoError(t, err)
+		requireLegacyOK(t, srv, tok, "a live member's token")
 		strangerHash, err := srv.pwhash.HashPassword("strangers-password")
 		require.NoError(t, err)
 		creds.users["u"] = &planeUser{hash: strangerHash, gen: 9}
+		delete(edge.cached, "u")
 		_, err = login(srv, "strangers-password")
 		require.Equal(t, codes.Unauthenticated, status.Code(err))
-		tok, err := login(srv, password)
-		require.NoError(t, err, "unlinked admin keeps its tenant password")
-		claims, err := authjwt.VerifyTeamToken(srv.JwtAuth, tok, nil)
-		require.NoError(t, err)
-		require.Zero(t, claims.CredGen)
-		requireLegacyOK(t, srv, tok, "unlinked admin's token (generation 0)")
+		_, err = login(srv, password)
+		require.Equal(t, codes.Unauthenticated, status.Code(err), "a row with no team #1 member behind it")
+		requireLegacyRefused(t, srv, tok, "its old token")
+		_, err = changePassword(srv)
+		require.Error(t, err, "no token from a password change")
 	})
+
+	// Codex on #183, finding 8: removed from team #1, or left it, and the admins row disable failed
+	// (the row stays enabled): the removal bumped the generation and the membership is not active, so
+	// the old login and the old token are both refused. (A leave is the same store change as a
+	// removal: TestLegacyCredGenNeedsLiveMember.)
+	{
+		t.Run("removed or left, row disable failed: old login and old token refused", func(t *testing.T) {
+			srv, _, edge, creds := passwordServer(t)
+			tok, err := login(srv, password)
+			require.NoError(t, err)
+			requireLegacyOK(t, srv, tok, "before")
+			u := creds.users["u"]
+			u.disabled, u.gen = true, u.gen+1
+			delete(edge.cached, "u") // the change's invalidateCredentials on this instance
+			_, err = login(srv, password)
+			require.Equal(t, codes.Unauthenticated, status.Code(err))
+			requireLegacyRefused(t, srv, tok, "old token")
+		})
+	}
 }
 
 // Generations are compared for equality with no clock: a legacy token minted in the same second as
@@ -382,15 +502,23 @@ func TestCredentialsModeOffNoControlPlane(t *testing.T) {
 }
 
 // The master-password bootstrap in teams mode links the control-plane account first and refuses a
-// handle that belongs to a platform user outside team #1.
+// handle any platform user already has — outside team #1, or a person once in it: creating an
+// account never sets an existing person's password.
 func TestCreateTeamsModeLinks(t *testing.T) {
 	srv, as, _, creds := passwordServer(t)
 	creds.users["taken"] = &planeUser{hash: "stranger-hash"}
+	creds.users["gone"] = &planeUser{hash: "former-hash", teamOne: true, gen: 3}
 	_, err := srv.Create(context.Background(), &pb_auth.CreateRequest{
 		MasterPassword: masterPassword, User: &pb_auth.User{Username: "taken", Password: "pw-of-v-1234"},
 	})
 	require.Equal(t, codes.AlreadyExists, status.Code(err))
 	require.Equal(t, "stranger-hash", creds.users["taken"].hash)
+	_, err = srv.Create(context.Background(), &pb_auth.CreateRequest{
+		MasterPassword: masterPassword, User: &pb_auth.User{Username: "gone", Password: "pw-of-v-1234"},
+	})
+	require.Equal(t, codes.AlreadyExists, status.Code(err))
+	require.Equal(t, "former-hash", creds.users["gone"].hash, "a former member's password is not re-keyed")
+	require.EqualValues(t, 3, creds.users["gone"].gen)
 	as.AssertNotCalled(t, "AddAccount", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 
 	as.EXPECT().AddAccount(mock.Anything, "v", mock.Anything, true, mock.Anything).Return(nil).Once()
@@ -399,4 +527,122 @@ func TestCreateTeamsModeLinks(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.True(t, creds.users["v"].teamOne)
+}
+
+// The master-password delete is closed in teams mode: no admins row goes without its membership
+// (Codex on #183, finding 4). The mock is strict: DeleteAdmin is never called.
+func TestDeleteClosedInTeamsMode(t *testing.T) {
+	srv, as, _, _ := passwordServer(t)
+	for _, pw := range []string{masterPassword, "wrong"} {
+		_, err := srv.Delete(context.Background(), &pb_auth.DeleteRequest{MasterPassword: pw, Username: "u"})
+		require.Equal(t, codes.FailedPrecondition, status.Code(err))
+		require.Equal(t, "teams_mode", status.Convert(err).Message())
+	}
+	as.AssertNotCalled(t, "DeleteAdmin", mock.Anything, mock.Anything)
+}
+
+// The old door that sets someone else's team #1 password (the accounts screen's reset) goes
+// through the guarded set with the account guard, says who and which door, and answers its
+// refusals as the people screen does. An account created over an existing person's handle (the
+// accounts screen, the master-password bootstrap) sets no password: username_taken. A refused set
+// changes nothing, mirror included.
+func TestTeamOneOldDoorsGuarded(t *testing.T) {
+	srv, as, _, creds := passwordServer(t)
+	admin := PutAdminUsername(context.Background(), "Boss")
+	guard := platformstore.AccountGuard{Handle: "U", Actor: platformstore.Actor{UserID: 7}}
+
+	as.EXPECT().ChangePassword(mock.Anything, "u", "h-reset").Return(nil).Once()
+	require.NoError(t, srv.ResetTeamOnePassword(admin, guard, "h-reset"))
+	require.Equal(t, "h-reset", creds.users["u"].hash)
+	require.Equal(t, platformstore.TeamOneSet{ActorHandle: "boss", IP: "unknown", Via: viaAccountsReset}, creds.sets[0])
+	require.Equal(t, "u", creds.guards[0].Handle)
+	require.EqualValues(t, 7, creds.guards[0].Actor.UserID)
+
+	for _, c := range []struct {
+		refuse error
+		code   codes.Code
+		msg    string
+	}{
+		{platformstore.ErrMemberElsewhere, codes.FailedPrecondition, "other_team"},
+		{platformstore.ErrMemberPasswordCap, codes.ResourceExhausted, "rate_limited"},
+	} {
+		creds.refuse = c.refuse
+		err := srv.ResetTeamOnePassword(admin, platformstore.AccountGuard{Handle: "u"}, "h-refused")
+		require.Equal(t, c.code, status.Code(err))
+		require.Equal(t, c.msg, status.Convert(err).Message())
+		require.Equal(t, "h-reset", creds.users["u"].hash)
+	}
+	// A guard refusal comes back as the store's error, for the accounts screen to answer.
+	creds.refuse = platformstore.ErrCreatorTarget
+	require.ErrorIs(t, srv.ResetTeamOnePassword(admin, platformstore.AccountGuard{Handle: "u"}, "h-refused"), platformstore.ErrCreatorTarget)
+	creds.refuse = nil
+
+	_, err := srv.LinkTeamOneAccount(admin, "u", "h-refused", false)
+	require.Equal(t, codes.AlreadyExists, status.Code(err))
+	require.Equal(t, "username_taken", status.Convert(err).Message())
+	_, err = srv.Create(context.Background(), &pb_auth.CreateRequest{
+		MasterPassword: masterPassword, User: &pb_auth.User{Username: "u", Password: "pw-of-u-1234"},
+	})
+	require.Error(t, err)
+	require.Equal(t, "h-reset", creds.users["u"].hash)
+	as.AssertNotCalled(t, "AddAccount", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	as.AssertNotCalled(t, "ChangePassword", mock.Anything, "u", "h-refused")
+}
+
+// Codex on #183, finding 1: the rights read before the change waits are stale. The token a
+// password change hands back carries the rights read after the commit, and the generation read
+// after those rights: a rights change that bumps it in between is read again.
+func TestChangePasswordReissuesFreshRights(t *testing.T) {
+	srv, as, _, creds := passwordServer(t)
+	keep := as.ExpectedCalls[:0]
+	for _, c := range as.ExpectedCalls {
+		if c.Method != "GetAccountWithPermissions" {
+			keep = append(keep, c)
+		}
+	}
+	as.ExpectedCalls = keep
+	hash := creds.users["u"].hash
+	cut := entity.AdminPermission{Section: "tasks", Access: entity.AccessRead}
+	reads := 0
+	as.EXPECT().GetAccountWithPermissions(mock.Anything, "u").RunAndReturn(func(context.Context, string) (*entity.AdminAccount, error) {
+		reads++
+		switch reads {
+		case 1: // before the change: a non-super with products write
+			return account("u", hash, false, entity.AdminPermission{Section: "products", Access: entity.AccessWrite}), nil
+		case 2: // after it: the admin cut the sections, and that change's bump lands right after this read
+			creds.users["u"].gen++
+			return account("u", hash, false, cut), nil
+		default:
+			return account("u", hash, false, cut), nil
+		}
+	})
+	as.EXPECT().ChangePassword(mock.Anything, "u", mock.Anything).Return(nil).Maybe()
+	tok, err := changePassword(srv)
+	require.NoError(t, err)
+	claims, err := authjwt.VerifyTeamToken(srv.JwtAuth, tok, nil)
+	require.NoError(t, err)
+	require.Equal(t, creds.users["u"].gen, claims.CredGen, "the generation read after the rights")
+	require.Equal(t, 3, reads, "a moved generation reads the rights again")
+	perms := rbac.ParsePermissions(claims.Perms)
+	require.Equal(t, entity.AccessRead, perms["tasks"])
+	require.Empty(t, perms["products"], "the right cut while the change waited")
+	_, err = callAdmin(srv, readMethod, tok, legacyOrigin)
+	require.Equal(t, codes.PermissionDenied, status.Code(err), "a live token, with the cut rights only")
+
+	t.Run("disabled meanwhile: no token", func(t *testing.T) {
+		srv, as, _, creds := passwordServer(t)
+		as.EXPECT().ChangePassword(mock.Anything, "u", mock.Anything).Return(nil).Maybe()
+		srv.creds = &disableOnSet{fakeCreds: creds}
+		_, err := changePassword(srv)
+		require.Equal(t, codes.Unauthenticated, status.Code(err))
+	})
+}
+
+// disableOnSet disables the account on the platform right after its password change commits.
+type disableOnSet struct{ *fakeCreds }
+
+func (d *disableOnSet) SetPasswordAndRevokeSessions(ctx context.Context, p platformstore.TeamOneChange) (platformstore.TeamOneChanged, error) {
+	c, err := d.fakeCreds.SetPasswordAndRevokeSessions(ctx, p)
+	d.users[p.Handle].disabled = true
+	return c, err
 }

@@ -78,6 +78,9 @@ func storeErr(ctx context.Context, op string, err error) error {
 		return status.Error(codes.FailedPrecondition, "wrong_status")
 	case errors.Is(err, platformstore.ErrSlugTaken):
 		return status.Error(codes.AlreadyExists, "slug_taken")
+	case errors.Is(err, platformstore.ErrTryAgain):
+		// A deadlock victim three times over (the store retried it): the same request may go again.
+		return status.Error(codes.Aborted, "try_again")
 	}
 	slog.Default().ErrorContext(ctx, "platform: "+op, slog.String("err", err.Error()))
 	return status.Error(codes.Internal, "internal error")
@@ -202,19 +205,25 @@ func (s *Server) GetTeam(ctx context.Context, req *pb_admin.GetTeamRequest) (*pb
 	if err != nil {
 		return nil, storeErr(ctx, "team members", err)
 	}
-	out := &pb_admin.GetTeamResponse{Team: teamPB(t, spend), Members: make([]*pb_admin.PlatformMember, 0, len(members))}
+	out := &pb_admin.GetTeamResponse{Team: teamPB(t, spend), Members: membersPB(members)}
 	if err := s.withStorage(ctx, []int64{t.ID}, out.Team); err != nil {
 		return nil, err
 	}
+	return out, nil
+}
+
+// membersPB is a team's members as the console shows them.
+func membersPB(members []platformstore.ConsoleMember) []*pb_admin.PlatformMember {
+	out := make([]*pb_admin.PlatformMember, 0, len(members))
 	for _, m := range members {
 		pm := &pb_admin.PlatformMember{Handle: m.Handle, Email: m.Email.String, Role: m.Role,
-			Name: platformstore.DisplayName(m.FirstName, m.LastName)}
+			Name: platformstore.DisplayName(m.FirstName, m.LastName), Creator: m.Creator}
 		if m.LastSeenAt.Valid {
 			pm.LastSeenAt = timestamppb.New(m.LastSeenAt.Time)
 		}
-		out.Members = append(out.Members, pm)
+		out = append(out, pm)
 	}
-	return out, nil
+	return out
 }
 
 // refreshed re-reads a team after a change and builds its console row (a deleted team included).
@@ -302,10 +311,15 @@ func (s *Server) DeclineTeam(ctx context.Context, req *pb_admin.DeclineTeamReque
 
 // EnterTeam is operator entry (teams §23): a single-use 10-minute hand-off code the team host's
 // /auth page exchanges for a team token with the op claim. No membership, nothing the team sees.
+// The code is bound to the operator's browser (req.challenge, required): the exchange needs its
+// verifier.
 func (s *Server) EnterTeam(ctx context.Context, req *pb_admin.EnterTeamRequest) (*pb_admin.EnterTeamResponse, error) {
 	c, err := caller(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if !platformstore.ValidChallenge(req.GetChallenge()) {
+		return nil, status.Error(codes.InvalidArgument, "bad_challenge")
 	}
 	t, err := s.team(ctx, req.GetTeamSlug())
 	if err != nil {
@@ -324,7 +338,7 @@ func (s *Server) EnterTeam(ctx context.Context, req *pb_admin.EnterTeamRequest) 
 	// Issued only while the operator's console session is live (a password change revokes it and
 	// expires unused hand-offs in one transaction).
 	err = s.st.IssueHandoff(ctx, c.UserID, c.SessionID, platformstore.NewToken{
-		TeamID: t.ID, TokenHash: hash, ExpiresAt: now.Add(platformauth.HandoffLongTTL),
+		TeamID: t.ID, TokenHash: hash, CodeHash: req.GetChallenge(), ExpiresAt: now.Add(platformauth.HandoffLongTTL),
 	}, now)
 	if errors.Is(err, platformstore.ErrTokenInvalid) {
 		return nil, status.Error(codes.Unauthenticated, "unauthorized")

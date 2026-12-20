@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,9 +74,9 @@ func TestRemovedMemberCannotRejoinThroughInvite(t *testing.T) {
 	}
 	if res, err := st.ApproveJoinRequest(ctx, platformstore.JoinRequestDecisionParams{
 		TeamID: 2, RequestID: rows[0].ID, Actor: platformstore.Actor{UserID: owner}, Now: now.Add(2 * time.Minute),
-		Role: "member", ApprovedLink: "https://acme.example/",
-		Stage:  func(context.Context, platformstore.JoinMember) error { return nil },
-		Enable: func(context.Context, platformstore.JoinMember) (bool, error) { return true, nil },
+		ApprovedLink: "https://acme.example/",
+		Stage:        func(context.Context, platformstore.JoinMember) error { return nil },
+		Enable:       func(context.Context, platformstore.JoinMember) (bool, error) { return true, nil },
 	}); err != nil || res.State != platformstore.JoinJoined {
 		t.Fatalf("approve = %+v, %v", res, err)
 	}
@@ -85,7 +86,7 @@ func TestRemovedMemberCannotRejoinThroughInvite(t *testing.T) {
 	// an invite sent while the person is a member dies with the removal
 	invite('b', now.Add(3*time.Minute))
 	if _, err := st.RemoveMember(ctx, platformstore.MemberChangeParams{
-		TeamID: 2, UserID: stranger, Actor: platformstore.Actor{UserID: owner}, MirrorOwners: []int64{owner}, Now: now.Add(4 * time.Minute),
+		TeamID: 2, UserID: stranger, Actor: platformstore.Actor{UserID: owner}, MirrorOwners: platformstore.Mirror(owner), Now: now.Add(4 * time.Minute),
 	}); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
@@ -114,15 +115,15 @@ func TestStaleJoinRequestKeepsMemberRights(t *testing.T) {
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("pending = %+v, %v", rows, err)
 	}
-	approve := func(id int64, role string, at time.Time, stage func(context.Context, platformstore.JoinMember) error) (platformstore.JoinDecisionResult, error) {
+	approve := func(id int64, at time.Time, stage func(context.Context, platformstore.JoinMember) error) (platformstore.JoinDecisionResult, error) {
 		return st.ApproveJoinRequest(ctx, platformstore.JoinRequestDecisionParams{
-			TeamID: 2, RequestID: id, Actor: platformstore.Actor{UserID: owner}, Now: at, Role: role,
+			TeamID: 2, RequestID: id, Actor: platformstore.Actor{UserID: owner}, Now: at,
 			Permissions: []byte(`[{"section":"orders","access":"write"}]`), ApprovedLink: "https://acme.example/",
 			Stage: stage, Enable: func(context.Context, platformstore.JoinMember) (bool, error) { return true, nil },
 		})
 	}
 	stageErr := errors.New("team database down")
-	if _, err := approve(rows[0].ID, "owner", now.Add(time.Minute), func(context.Context, platformstore.JoinMember) error { return stageErr }); !errors.Is(err, stageErr) {
+	if _, err := approve(rows[0].ID, now.Add(time.Minute), func(context.Context, platformstore.JoinMember) error { return stageErr }); !errors.Is(err, stageErr) {
 		t.Fatalf("stage failure: %v", err)
 	}
 	// the member is 'joining' with an approved request: another press is already pending
@@ -133,8 +134,12 @@ func TestStaleJoinRequestKeepsMemberRights(t *testing.T) {
 	if n := countRows(t, st, `SELECT COUNT(*) FROM team_join_request WHERE team_id = 2 AND status = 'pending'`); n != 0 {
 		t.Fatalf("second request opened while joining (%d pending)", n)
 	}
-	if res, err := approve(rows[0].ID, "owner", now.Add(3*time.Minute), func(context.Context, platformstore.JoinMember) error { return nil }); err != nil || res.State != platformstore.JoinJoined {
+	if res, err := approve(rows[0].ID, now.Add(3*time.Minute), func(context.Context, platformstore.JoinMember) error { return nil }); err != nil || res.State != platformstore.JoinJoined {
 		t.Fatalf("approve retry = %+v, %v", res, err)
+	}
+	// an approved request is a member; an owner promotes them
+	if _, err := st.DB().ExecContext(ctx, `UPDATE team_member SET role = 'owner' WHERE team_id = 2 AND user_id = ?`, stranger); err != nil {
+		t.Fatal(err)
 	}
 	// a stale pending row (left by an older build) must not re-stage an active owner as a member
 	if _, err := st.DB().ExecContext(ctx, `INSERT INTO team_join_request (team_id, user_id, gen, status, created_at) VALUES (2, ?, ?, 'pending', ?)`,
@@ -146,7 +151,7 @@ func TestStaleJoinRequestKeepsMemberRights(t *testing.T) {
 		t.Fatalf("stale pending = %+v, %v", stale, err)
 	}
 	staged := false
-	res, err = approve(stale[0].ID, "member", now.Add(5*time.Minute), func(context.Context, platformstore.JoinMember) error { staged = true; return nil })
+	res, err = approve(stale[0].ID, now.Add(5*time.Minute), func(context.Context, platformstore.JoinMember) error { staged = true; return nil })
 	if err != nil || res.State != platformstore.JoinAlreadyMember || staged {
 		t.Fatalf("stale approve = %+v staged=%v, %v", res, staged, err)
 	}
@@ -155,5 +160,65 @@ func TestStaleJoinRequestKeepsMemberRights(t *testing.T) {
 	}
 	if n := countRows(t, st, `SELECT COUNT(*) FROM team_join_request WHERE team_id = 2 AND status = 'pending'`); n != 0 {
 		t.Fatalf("stale request left open (%d)", n)
+	}
+}
+
+// Codex №1, the request path: two owners approve the same request. The first reserves and stalls
+// before its activation commit; the second resumes the approved request and finishes; the first,
+// resumed, finds the person already active and writes nothing: not the row (no stage), not the role.
+func TestLateApprovalChangesNothing(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	owner, stranger, now, _, token := seedJoinLink(t, st)
+	if res, err := st.JoinTeam(ctx, platformstore.JoinDecisionParams{TeamID: 2, UserID: stranger, Token: token, Pepper: joinPepper, Now: now}); err != nil || res.State != platformstore.JoinPending {
+		t.Fatalf("request = %+v, %v", res, err)
+	}
+	rows, err := st.PendingJoinRequests(ctx, 2, now)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("pending = %+v, %v", rows, err)
+	}
+	var calls atomic.Int32
+	held, release := make(chan struct{}), make(chan struct{})
+	defer st.SetJoinReservedHook(func(int64) {
+		if calls.Add(1) == 1 {
+			close(held)
+			<-release
+		}
+	})()
+	var staged [2]atomic.Int32
+	approve := func(i int) (platformstore.JoinDecisionResult, error) {
+		return st.ApproveJoinRequest(ctx, platformstore.JoinRequestDecisionParams{
+			TeamID: 2, RequestID: rows[0].ID, Actor: platformstore.Actor{UserID: owner}, Now: now.Add(time.Minute),
+			Permissions: []byte(`[{"section":"orders","access":"write"}]`), ApprovedLink: "https://acme.example/",
+			Stage: func(context.Context, platformstore.JoinMember) error {
+				staged[i].Add(1)
+				return nil
+			},
+			Enable: func(context.Context, platformstore.JoinMember) (bool, error) { return true, nil },
+		})
+	}
+	type outcome struct {
+		res platformstore.JoinDecisionResult
+		err error
+	}
+	first := make(chan outcome, 1)
+	go func() {
+		res, err := approve(0)
+		first <- outcome{res, err}
+	}()
+	<-held
+	if res, err := approve(1); err != nil || res.State != platformstore.JoinJoined {
+		t.Fatalf("second approval = %+v, %v", res, err)
+	}
+	close(release)
+	got := <-first
+	if got.err != nil || got.res.State != platformstore.JoinAlreadyMember || got.res.EnablePending {
+		t.Fatalf("late approval = %+v, %v, want already a member and nothing done", got.res, got.err)
+	}
+	if staged[0].Load() != 0 || staged[1].Load() != 1 {
+		t.Fatalf("stagings = late %d, second %d; want 0 and 1", staged[0].Load(), staged[1].Load())
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM team_member WHERE team_id = 2 AND user_id = ? AND role = 'member' AND status = 'active'`, stranger); n != 1 {
+		t.Fatal("the late approval changed the member's role")
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/dto"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/platformauth/teamlogo"
+	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
 	"github.com/jekabolt/grbpwr-manager/internal/rbac"
 	pb_admin "github.com/jekabolt/grbpwr-manager/proto/gen/admin"
 	"google.golang.org/grpc/codes"
@@ -178,6 +179,13 @@ func (s *Server) CreateAccount(ctx context.Context, req *pb_admin.CreateAccountR
 	if az, _ := authsrv.GetAdminAuthz(ctx); req.IsSuper && !az.FullAccess() {
 		return nil, status.Error(codes.PermissionDenied, "only a super admin may grant super access")
 	}
+	// Teams mode: an owner's (or an entered operator's) only, as an invite is. Team #1's account is
+	// then created or linked straight into the team (LinkTeamOneAccount), without an invite.
+	if s.teamsOn() {
+		if _, _, err := s.teamAccount(ctx, ""); err != nil {
+			return nil, err
+		}
+	}
 	username := normalizeUsername(req.Username)
 	if username == "" {
 		return nil, status.Error(codes.InvalidArgument, "username is required")
@@ -244,6 +252,15 @@ func (s *Server) UpdateAccountPermissions(ctx context.Context, req *pb_admin.Upd
 	if username == "" {
 		return nil, status.Error(codes.InvalidArgument, "username is required")
 	}
+	// Teams mode: the team screen's rules and, for a member, its write path (accounts_team.go).
+	var tp peopleCtx
+	var member *platformstore.ConsoleMember
+	if s.teamsOn() {
+		var err error
+		if tp, member, err = s.teamAccount(ctx, username); err != nil {
+			return nil, err
+		}
+	}
 	current, err := s.repo.Admin().GetAccountWithPermissions(ctx, username)
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "account %q not found", username)
@@ -259,14 +276,35 @@ func (s *Server) UpdateAccountPermissions(ctx context.Context, req *pb_admin.Upd
 	if err != nil {
 		return nil, err
 	}
-	// Demoting the last remaining super-admin would leave nobody able to manage
-	// accounts; block it.
-	if current.IsSuper && !req.IsSuper {
-		if err := s.ensureNotLastSuper(ctx); err != nil {
+	if member != nil {
+		if err := s.updateMemberAccount(ctx, tp, *member, req.IsSuper, perms); err != nil {
 			return nil, err
 		}
+		return s.accountReply(ctx, username)
 	}
-	if err := s.repo.Admin().SetAccountPermissions(ctx, username, req.IsSuper, perms); err != nil {
+	// Demoting the last remaining super-admin would leave nobody able to manage
+	// accounts; block it.
+	refusal, err := s.guardAccount(ctx, tp, username, true, func() error {
+		// The target's super flag as it stands under the guard (Codex on #183, finding 6): a
+		// promotion that landed after the read above is seen here.
+		fresh, err := s.guardedTarget(ctx, username, az)
+		if err != nil {
+			return err
+		}
+		if fresh.IsSuper && !req.IsSuper {
+			if err := s.keepWorkingSuper(ctx, tp, username); err != nil {
+				return err
+			}
+		}
+		return s.repo.Admin().SetAccountPermissions(ctx, username, req.IsSuper, perms)
+	})
+	if refusal != nil {
+		return nil, refusal
+	}
+	if isStatus(err) {
+		return nil, err
+	}
+	if err != nil {
 		slog.Default().ErrorContext(ctx, "failed to update admin permissions",
 			slog.String("username", username), slog.String("err", err.Error()))
 		return nil, status.Error(codes.Internal, "failed to update permissions")
@@ -284,6 +322,16 @@ func (s *Server) SetAccountDisabled(ctx context.Context, req *pb_admin.SetAccoun
 	if username == "" {
 		return nil, status.Error(codes.InvalidArgument, "username is required")
 	}
+	// Teams mode: the team screen's rules before the write and again under its lock (accounts_team.go);
+	// enabling a person whose membership is no longer active is refused. A disabled row is refused at
+	// the edge on every call, so its sessions are dead without a revoke.
+	var tp peopleCtx
+	if s.teamsOn() {
+		var err error
+		if tp, _, err = s.teamAccount(ctx, username); err != nil {
+			return nil, err
+		}
+	}
 	current, err := s.repo.Admin().GetAccountWithPermissions(ctx, username)
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "account %q not found", username)
@@ -292,12 +340,25 @@ func (s *Server) SetAccountDisabled(ctx context.Context, req *pb_admin.SetAccoun
 	if current.IsSuper && !az.FullAccess() {
 		return nil, status.Error(codes.PermissionDenied, superAccountManageRefusal)
 	}
-	if req.Disabled && current.IsSuper {
-		if err := s.ensureNotLastSuper(ctx); err != nil {
-			return nil, err
+	refusal, err := s.guardAccount(ctx, tp, username, !req.Disabled, func() error {
+		fresh, err := s.guardedTarget(ctx, username, az)
+		if err != nil {
+			return err
 		}
+		if req.Disabled && fresh.IsSuper {
+			if err := s.keepWorkingSuper(ctx, tp, username); err != nil {
+				return err
+			}
+		}
+		return s.repo.Admin().SetAccountDisabled(ctx, username, req.Disabled)
+	})
+	if refusal != nil {
+		return nil, refusal
 	}
-	if err := s.repo.Admin().SetAccountDisabled(ctx, username, req.Disabled); err != nil {
+	if isStatus(err) {
+		return nil, err
+	}
+	if err != nil {
 		slog.Default().ErrorContext(ctx, "failed to set account disabled",
 			slog.String("username", username), slog.String("err", err.Error()))
 		return nil, status.Error(codes.Internal, "failed to update account")
@@ -315,6 +376,18 @@ func (s *Server) ResetAccountPassword(ctx context.Context, req *pb_admin.ResetAc
 	if len(req.NewPassword) < minAdminPasswordLen {
 		return nil, status.Errorf(codes.InvalidArgument, "password must be at least %d characters", minAdminPasswordLen)
 	}
+	// Teams mode: the team screen's rules, as for every other write of this screen (accounts_team.go):
+	// an owner's or an entered operator's; the team's creator — and every owner while the team has no
+	// live creator — only by themself or an operator; a person whose membership is no longer active
+	// is not reset (their password is theirs, in every other team). Re-checked under the team lock in
+	// the write's transaction.
+	var tp peopleCtx
+	if s.teamsOn() {
+		var err error
+		if tp, _, err = s.teamAccount(ctx, username); err != nil {
+			return nil, err
+		}
+	}
 	current, err := s.repo.Admin().GetAccountWithPermissions(ctx, username)
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "account %q not found", username)
@@ -328,17 +401,33 @@ func (s *Server) ResetAccountPassword(ctx context.Context, req *pb_admin.ResetAc
 		slog.Default().ErrorContext(ctx, "failed to hash password", slog.String("err", err.Error()))
 		return nil, status.Error(codes.Internal, "failed to reset password")
 	}
-	// Teams mode, team #1: the control plane's transaction (hash, credential generation, session
-	// revoke), then the mirror — the same write as a password change, so old sessions, the platform
-	// password and old legacy tokens all die.
+	// Teams mode, team #1: the control plane's transaction (the guard, hash, credential generation,
+	// session revoke), then the mirror — the same write as a password change, so old sessions, the
+	// platform password and old legacy tokens all die.
 	if creds := s.teamOneCredentials(ctx); creds != nil {
-		if err := creds.ResetTeamOnePassword(ctx, username, pwHash); err != nil {
-			return nil, err
+		g := platformstore.AccountGuard{TeamID: tp.w.Team.ID, Handle: username, Actor: tp.actor()}
+		if err := creds.ResetTeamOnePassword(ctx, g, pwHash); err != nil {
+			if _, ok := status.FromError(err); ok {
+				return nil, err
+			}
+			return nil, peopleErr(ctx, "reset password", err)
 		}
 		s.invalidateAccountAuth(username)
 		return &pb_admin.ResetAccountPasswordResponse{}, nil
 	}
-	if err := s.repo.Admin().ChangePassword(ctx, username, pwHash); err != nil {
+	refusal, err := s.guardAccount(ctx, tp, username, true, func() error {
+		if _, err := s.guardedTarget(ctx, username, az); err != nil {
+			return err
+		}
+		return s.repo.Admin().ChangePassword(ctx, username, pwHash)
+	})
+	if refusal != nil {
+		return nil, refusal
+	}
+	if isStatus(err) {
+		return nil, err
+	}
+	if err != nil {
 		slog.Default().ErrorContext(ctx, "failed to reset password",
 			slog.String("username", username), slog.String("err", err.Error()))
 		return nil, status.Errorf(codes.NotFound, "account %q not found", username)
@@ -353,6 +442,16 @@ func (s *Server) DeleteAccount(ctx context.Context, req *pb_admin.DeleteAccountR
 	if username == "" {
 		return nil, status.Error(codes.InvalidArgument, "username is required")
 	}
+	// Teams mode: the team screen's rules; a member is removed from the team first (membership and
+	// sessions in one transaction, never the last working owner), then the admins row goes.
+	var tp peopleCtx
+	var member *platformstore.ConsoleMember
+	if s.teamsOn() {
+		var err error
+		if tp, member, err = s.teamAccount(ctx, username); err != nil {
+			return nil, err
+		}
+	}
 	current, err := s.repo.Admin().GetAccountWithPermissions(ctx, username)
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "account %q not found", username)
@@ -366,12 +465,30 @@ func (s *Server) DeleteAccount(ctx context.Context, req *pb_admin.DeleteAccountR
 	if caller := authsrv.GetAdminUsername(ctx); caller != "" && caller == username {
 		return nil, status.Error(codes.FailedPrecondition, "cannot delete your own account")
 	}
-	if current.IsSuper {
-		if err := s.ensureNotLastSuper(ctx); err != nil {
+	if member != nil {
+		if err := s.removeMember(ctx, tp, *member); err != nil {
 			return nil, err
 		}
 	}
-	if err := s.repo.Admin().DeleteAdmin(ctx, username); err != nil {
+	refusal, err := s.guardAccount(ctx, tp, username, false, func() error {
+		fresh, err := s.guardedTarget(ctx, username, az)
+		if err != nil {
+			return err
+		}
+		if member == nil && fresh.IsSuper {
+			if err := s.keepWorkingSuper(ctx, tp, username); err != nil {
+				return err
+			}
+		}
+		return s.repo.Admin().DeleteAdmin(ctx, username)
+	})
+	if refusal != nil {
+		return nil, refusal
+	}
+	if isStatus(err) {
+		return nil, err
+	}
+	if err != nil {
 		slog.Default().ErrorContext(ctx, "failed to delete account",
 			slog.String("username", username), slog.String("err", err.Error()))
 		return nil, status.Error(codes.Internal, "failed to delete account")
@@ -498,9 +615,50 @@ func (s *Server) ensureNotLastSuper(ctx context.Context) error {
 		return status.Error(codes.Internal, "failed to verify super-admin count")
 	}
 	if n <= 1 {
-		return status.Error(codes.FailedPrecondition, "cannot remove the last super-admin")
+		return errLastSuper
 	}
 	return nil
+}
+
+var errLastSuper = status.Error(codes.FailedPrecondition, "cannot remove the last super-admin")
+
+// keepWorkingSuper refuses taking the super row username out of work when no other would be left.
+// Called inside guardAccount's write, right before the admins row write: in teams mode that is
+// under the team lock every people change takes, and the other working owner (an active owner
+// whose admins row is super and enabled) is read there, fresh — two owners disabling each other,
+// or a disable racing a removal, cannot both pass on a stale count (Codex on #183, finding 3).
+func (s *Server) keepWorkingSuper(ctx context.Context, p peopleCtx, username string) error {
+	if !s.teamsOn() {
+		return s.ensureNotLastSuper(ctx)
+	}
+	others, err := s.mirrorOwners(ctx, p, username)
+	if err != nil {
+		return err
+	}
+	if len(others) == 0 {
+		return errLastSuper
+	}
+	return nil
+}
+
+// guardedTarget re-reads the target account inside a guarded write (under the team lock in teams
+// mode) and refuses a super target to a caller without full access: the role and super flag that
+// decide the write are the ones standing now, not the ones read before the guard.
+func (s *Server) guardedTarget(ctx context.Context, username string, az authsrv.AdminAuthz) (*entity.AdminAccount, error) {
+	acc, err := s.repo.Admin().GetAccountWithPermissions(ctx, username)
+	if err != nil || acc == nil {
+		return nil, status.Errorf(codes.NotFound, "account %q not found", username)
+	}
+	if acc.IsSuper && !az.FullAccess() {
+		return nil, status.Error(codes.PermissionDenied, superAccountManageRefusal)
+	}
+	return acc, nil
+}
+
+// isStatus: err is already the caller's answer (a refusal from inside a guarded write).
+func isStatus(err error) bool {
+	_, ok := status.FromError(err)
+	return err != nil && ok
 }
 
 func normalizeUsername(u string) string { return strings.ToLower(strings.TrimSpace(u)) }
@@ -554,8 +712,9 @@ func toProtoAccess(a entity.AccessLevel) pb_admin.AccessLevel {
 }
 
 func toProtoAccount(a *entity.AdminAccount) *pb_admin.AdminAccount {
-	perms := make([]*pb_admin.AdminPermission, 0, len(a.Permissions))
-	for _, p := range a.Permissions {
+	effective := a.EffectivePermissions()
+	perms := make([]*pb_admin.AdminPermission, 0, len(effective))
+	for _, p := range effective {
 		perms = append(perms, &pb_admin.AdminPermission{Section: p.Section, Access: toProtoAccess(p.Access)})
 	}
 	acc := &pb_admin.AdminAccount{

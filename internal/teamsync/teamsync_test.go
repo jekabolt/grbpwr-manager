@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -130,25 +131,30 @@ func TestEnsureAndDisable(t *testing.T) {
 	defer st.Close()
 	admins := st.Admin()
 	ctxB := tenant.With(ctx, two)
-	perms := []entity.AdminPermission{{Section: "orders", Access: entity.AccessRead}}
 
 	// No team: refused before any statement.
-	if err := teamsync.EnsureAdmin(ctx, admins, "kate", false, perms); !errors.Is(err, tenant.ErrNoTenant) {
+	// fb is the new member's grant a step down falls back to.
+	fb := []entity.AdminPermission{{Section: "models", Access: entity.AccessWrite}}
+	const fbRows = "models:write"
+	if err := teamsync.MirrorRole(ctx, admins, "kate", false, fb); !errors.Is(err, tenant.ErrNoTenant) {
 		t.Fatalf("no team: %v", err)
 	}
 	if err := teamsync.DisableAdmin(ctx, admins, "kate"); !errors.Is(err, tenant.ErrNoTenant) {
 		t.Fatalf("disable, no team: %v", err)
 	}
+	if err := teamsync.RestoreOwner(ctx, admins, "kate"); !errors.Is(err, tenant.ErrNoTenant) {
+		t.Fatalf("restore, no team: %v", err)
+	}
 
-	// Create in team B only.
-	if err := teamsync.EnsureAdmin(ctxB, admins, " kate ", false, perms); err != nil {
+	// A missing member row is created in team B only, enabled, with the new member's grant.
+	if err := teamsync.MirrorRole(ctxB, admins, " kate ", false, fb); err != nil {
 		t.Fatal(err)
 	}
 	acc, err := admins.GetAccountWithPermissions(ctxB, "kate")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if acc.IsSuper || acc.Disabled || len(acc.Permissions) != 1 || acc.Permissions[0].Section != "orders" {
+	if acc.IsSuper || acc.Disabled || len(acc.Permissions) != 1 || acc.Permissions[0] != fb[0] {
 		t.Fatalf("created %+v", acc)
 	}
 	hash, err := admins.PasswordHashByUsername(ctxB, "kate")
@@ -158,36 +164,156 @@ func TestEnsureAndDisable(t *testing.T) {
 	if _, err := admins.GetAdminByUsername(tenant.With(ctx, one), "kate"); err == nil {
 		t.Fatal("the member landed in team #1's database")
 	}
-
-	// Promote, then disable, then ensure again re-enables and keeps the hash.
-	if err := teamsync.EnsureAdmin(ctxB, admins, "kate", true, nil); err != nil {
-		t.Fatal(err)
-	}
 	if err := teamsync.DisableAdmin(ctxB, admins, "kate"); err != nil {
 		t.Fatal(err)
 	}
 	if err := teamsync.DisableAdmin(ctxB, admins, "kate"); err != nil {
 		t.Fatalf("second disable: %v", err)
 	}
-	if a, _ := admins.GetAdminByUsername(ctxB, "kate"); a == nil || !a.Disabled || !a.IsSuper {
-		t.Fatalf("after disable %+v", a)
+
+	type row struct {
+		super, disabled, pending bool
+		rights                   string
 	}
-	if err := teamsync.EnsureAdmin(ctxB, admins, "kate", false, perms); err != nil {
+	read := func(handle string) row {
+		t.Helper()
+		a, err := admins.GetAccountWithPermissions(ctxB, handle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r []string
+		for _, p := range a.Permissions {
+			r = append(r, p.Section+":"+string(p.Access))
+		}
+		sort.Strings(r)
+		return row{a.IsSuper, a.Disabled, a.JoinPending, strings.Join(r, ",")}
+	}
+	mirror := func(handle string, super bool) {
+		t.Helper()
+		if err := teamsync.MirrorRole(ctxB, admins, handle, super, fb); err != nil {
+			t.Fatal(err)
+		}
+	}
+	zones := []entity.AdminPermission{{Section: "orders", Access: entity.AccessRead}, {Section: "tasks", Access: entity.AccessWrite}}
+	const zoneRows = "orders:read,tasks:write"
+	member := func(handle string, perms []entity.AdminPermission) {
+		t.Helper()
+		if err := teamsync.StageAdmin(ctxB, admins, handle, perms); err != nil {
+			t.Fatal(err)
+		}
+		if err := teamsync.EnableAdmin(ctxB, admins, handle); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A member with no zones and one with zones: the same role again changes nothing (no fallback on
+	// a member written as a member); admin keeps the zones behind the flag, back to member gives them
+	// back; no zones before the promotion falls back to the new member's grant.
+	member("nora", nil)
+	member("zack", zones)
+	mirror("nora", false)
+	mirror("zack", false)
+	if got := read("nora"); got != (row{}) {
+		t.Fatalf("no zones, same role again: %+v", got)
+	}
+	if got := read("zack"); got != (row{rights: zoneRows}) {
+		t.Fatalf("zones, same role again: %+v", got)
+	}
+	for _, c := range []struct{ handle, before, after string }{
+		{"nora", "", fbRows},
+		{"zack", zoneRows, zoneRows},
+	} {
+		mirror(c.handle, true)
+		if got := read(c.handle); got != (row{super: true, rights: c.before}) {
+			t.Fatalf("%s promoted: %+v", c.handle, got)
+		}
+		acc, err := admins.GetAccountWithPermissions(ctxB, c.handle)
+		if err != nil || len(acc.EffectivePermissions()) != 0 {
+			t.Fatalf("%s promoted: kept rows reach the account: %v", c.handle, err)
+		}
+		mirror(c.handle, false)
+		if got := read(c.handle); got != (row{rights: c.after}) {
+			t.Fatalf("%s back to member: %+v, want %q", c.handle, got, c.after)
+		}
+		mirror(c.handle, false)
+		if got := read(c.handle); got != (row{rights: c.after}) {
+			t.Fatalf("%s member again: %+v", c.handle, got)
+		}
+	}
+
+	// A role write never turns a row on: off by hand, staged by an access write, off by a removal
+	// (kate above), held by an unfinished join.
+	member("hand", zones)
+	if err := admins.SetAccountDisabled(ctxB, "hand", true); err != nil {
 		t.Fatal(err)
 	}
-	a, err := admins.GetAdminByUsername(ctxB, "kate")
-	if err != nil || a.Disabled || a.IsSuper {
-		t.Fatalf("after re-ensure %+v %v", a, err)
+	member("staged", zones)
+	if err := teamsync.StageAdmin(ctxB, admins, "staged", []entity.AdminPermission{{Section: "tasks", Access: entity.AccessRead}}); err != nil {
+		t.Fatal(err)
+	}
+	joins, ok := admins.(interface {
+		StageJoin(context.Context, string, string, bool, []entity.AdminPermission) error
+	})
+	if !ok {
+		t.Fatal("the admin store stages joins")
+	}
+	if err := joins.StageJoin(ctxB, "joining", "!unusable$x", false, zones); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		handle string
+		want   row
+	}{
+		{"hand", row{disabled: true, rights: zoneRows}},
+		{"staged", row{disabled: true, rights: "tasks:read"}},
+		{"kate", row{disabled: true, rights: fbRows}},
+		{"joining", row{disabled: true, pending: true, rights: zoneRows}},
+	} {
+		mirror(c.handle, false)
+		if got := read(c.handle); got != c.want {
+			t.Fatalf("%s, same role again: %+v, want %+v", c.handle, got, c.want)
+		}
+		mirror(c.handle, true)
+		mirror(c.handle, false)
+		if got := read(c.handle); got != c.want {
+			t.Fatalf("%s, admin and back: %+v, want still off with the same zones %+v", c.handle, got, c.want)
+		}
+	}
+
+	// An access write that lost the race to a promotion: RestoreOwner leaves an owner (super, the
+	// staged rights behind the flag, as any owner's) and turns the row on, as the write's own last
+	// step would have.
+	member("lost", zones)
+	mirror("lost", true)
+	if err := teamsync.StageAdmin(ctxB, admins, "lost", zones); err != nil {
+		t.Fatal(err)
+	}
+	if err := teamsync.RestoreOwner(ctxB, admins, "lost"); err != nil {
+		t.Fatal(err)
+	}
+	if got := read("lost"); got != (row{super: true, rights: zoneRows}) {
+		t.Fatalf("restored owner: %+v", got)
+	}
+	if err := teamsync.RestoreOwner(ctxB, admins, "fresh-owner"); err != nil {
+		t.Fatal(err)
+	}
+	if got := read("fresh-owner"); got != (row{super: true}) {
+		t.Fatalf("restored missing owner: %+v", got)
+	}
+	// An owner as the seed writes one (super, no rows) stepping down: the new member's grant.
+	mirror("fresh-owner", false)
+	if got := read("fresh-owner"); got != (row{rights: fbRows}) {
+		t.Fatalf("owner stepped down: %+v", got)
 	}
 	if h2, _ := admins.PasswordHashByUsername(ctxB, "kate"); h2 != hash {
-		t.Fatal("ensure replaced the password hash")
+		t.Fatal("a role write replaced the password hash")
 	}
 
 	// Disabling someone with no row is not an error.
 	if err := teamsync.DisableAdmin(ctxB, admins, "ghost"); err != nil {
 		t.Fatalf("disable ghost: %v", err)
 	}
-	if err := teamsync.EnsureAdmin(ctxB, admins, "  ", false, nil); err == nil {
+	if err := teamsync.MirrorRole(ctxB, admins, "  ", false, fb); err == nil {
 		t.Fatal("empty handle accepted")
 	}
 }

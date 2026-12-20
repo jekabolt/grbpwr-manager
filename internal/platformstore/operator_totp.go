@@ -114,7 +114,7 @@ func (s *Store) StartOperatorSecondStep(ctx context.Context, p StartSecondStep, 
 		if err != nil {
 			return err
 		}
-		if u.Status != UserActive || !u.IsOperator || u.CredGen != p.CredGen {
+		if u.Status != UserActive || !u.IsOperator || u.PasswordSetTeam.Valid || u.CredGen != p.CredGen {
 			return ErrTokenInvalid
 		}
 		has := 0
@@ -233,14 +233,14 @@ func (s *Store) JudgeSecondStep(ctx context.Context, ticketHash, wantKind string
 		if t.UsedAt.Valid || !t.ExpiresAt.After(now) || t.Kind != wantKind || t.Attempts >= pol.MaxTicketAttempts {
 			return ErrTokenInvalid
 		}
-		u, err := shareUserByID(ctx, tx, t.UserID)
+		u, err := lockUserByID(ctx, tx, t.UserID) // FOR UPDATE: a console session may be opened (lockSessionOwnerTx)
 		if errors.Is(err, ErrUserNotFound) {
 			return ErrTokenInvalid
 		}
 		if err != nil {
 			return err
 		}
-		if u.Status != UserActive || !u.IsOperator || u.CredGen != t.CredGen {
+		if u.Status != UserActive || !u.IsOperator || u.PasswordSetTeam.Valid || u.CredGen != t.CredGen {
 			return ErrTokenInvalid
 		}
 		st := SecondStepState{Ticket: t, User: u, Now: now}

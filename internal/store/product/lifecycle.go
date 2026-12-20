@@ -216,7 +216,7 @@ type publishReadiness struct {
 
 // checkColorwayPublishPreconditions enforces R6's DRAFT->ACTIVE rules: the colourway must be a fully
 // identified, sellable unit — a built base SKU, at least one variant with a valid SKU, a complete
-// sellable style (sku_season + model_no), a dictionary colour family, a well-formed SKU colour token
+// sellable style (sku_season + model_no), a well-formed SKU colour token
 // (T45), a country, at least one price and a default-language translation. All misses are collected
 // so the operator sees the whole checklist.
 //
@@ -266,12 +266,9 @@ func checkColorwayPublishPreconditions(ctx context.Context, db dependency.DB, co
 	if !r.ModelNo.Valid {
 		missing = append(missing, "style has no model number")
 	}
-	// T45: two colour facts, two checks. The family is a dictionary tag and must be one; the SKU
-	// token is the colour segment and only has to have its shape (a custom token is not a dictionary
-	// code by design).
-	if err := validateColorCode(ctx, r.ColorCode); err != nil {
-		missing = append(missing, "colour family is not a valid dictionary code")
-	}
+	// The SKU token is the colour segment and only has to have its shape (a custom token is not a
+	// dictionary code by design). The colour family is not a publication gate (dictionaries rework):
+	// it is a filter tag, UNK included.
 	if !entity.IsValidSkuColorToken(r.SkuColorToken) {
 		missing = append(missing, "SKU colour token is not three characters A-Z/0-9")
 	}

@@ -73,22 +73,79 @@ func (s *Store) SetAccountPermissions(ctx context.Context, username string, isSu
 // SetAccountDisabled toggles whether an account may authenticate or use existing tokens. It also
 // clears join_pending in the same write: an explicit decision about the row ends any unfinished
 // team join, so that join can never enable it later.
+//
+// Existence is read by a locking SELECT, never by RowsAffected: the DSN carries no clientFoundRows,
+// so the driver counts rows CHANGED and a row already in the asked state reports 0. Two owners
+// writing a person's rights at once both disable the row; the second write is a no-op, not a
+// missing account (it answered 500 and logged "admin not found").
 func (s *Store) SetAccountDisabled(ctx context.Context, username string, disabled bool) error {
 	return s.txFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
-		res, err := rep.DB().ExecContext(ctx,
-			`UPDATE admins SET disabled = ?, join_pending = FALSE WHERE username = ?`, disabled, username)
-		if err != nil {
-			return fmt.Errorf("failed to set admin disabled flag: %w", err)
-		}
-		ra, err := res.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("failed to get affected rows: %w", err)
-		}
-		if ra == 0 {
+		var id int
+		err := rep.DB().QueryRowxContext(ctx,
+			`SELECT id FROM admins WHERE username = ? FOR UPDATE`, username).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("admin not found")
+		}
+		if err != nil {
+			return fmt.Errorf("failed to read admin row: %w", err)
+		}
+		if _, err := rep.DB().ExecContext(ctx,
+			`UPDATE admins SET disabled = ?, join_pending = FALSE WHERE id = ?`, disabled, id); err != nil {
+			return fmt.Errorf("failed to set admin disabled flag: %w", err)
 		}
 		return nil
 	})
+}
+
+// SetAccountRole writes a team member's role onto the account under the row's lock: the super flag,
+// and nothing that turns a row on (disabled and join_pending are left as they are: a role change
+// never turns on a row that an access write staged, a removal or a manual disable turned off, or an
+// unfinished join holds).
+//
+// The per-section rows are never deleted here. A promotion keeps them behind the super flag (an
+// owner's rows reach no token and no screen: AdminAccount.EffectivePermissions), so a step down gives
+// the member back exactly the sections they had before. A step down (the row was super) of an
+// account with no rows at all (invited straight as an owner, or seeded as one) writes fallback (the new member's grant), in
+// the same transaction, read under the row's lock, so an access write landing at the same moment is
+// either seen (and kept) or overwrites the fallback. false = no account.
+func (s *Store) SetAccountRole(ctx context.Context, username string, isSuper bool, fallback []entity.AdminPermission) (bool, error) {
+	found := false
+	err := s.txFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
+		found = false
+		var id int
+		var wasSuper bool
+		err := rep.DB().QueryRowxContext(ctx,
+			`SELECT id, is_super FROM admins WHERE username = ? FOR UPDATE`, username).Scan(&id, &wasSuper)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("failed to read admin row: %w", err)
+		}
+		found = true
+		if _, err := rep.DB().ExecContext(ctx,
+			`UPDATE admins SET is_super = ? WHERE id = ?`, isSuper, id); err != nil {
+			return fmt.Errorf("failed to set admin role: %w", err)
+		}
+		// fallback only on a real step down: a member written as a member again (a retry, a repair)
+		// keeps what they have, "no access" included.
+		if isSuper || !wasSuper || len(fallback) == 0 {
+			return nil
+		}
+		var kept int
+		if err := rep.DB().QueryRowxContext(ctx,
+			`SELECT COUNT(*) FROM admin_permission WHERE admin_id = ? FOR UPDATE`, id).Scan(&kept); err != nil {
+			return fmt.Errorf("failed to read admin permissions: %w", err)
+		}
+		if kept > 0 {
+			return nil
+		}
+		return insertPermissions(ctx, rep, id, fallback)
+	})
+	if err != nil {
+		return false, err
+	}
+	return found, nil
 }
 
 // StageJoin writes a team invite's admins row DISABLED with join_pending set and these rights,

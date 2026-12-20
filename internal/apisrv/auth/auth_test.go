@@ -73,7 +73,7 @@ func TestAuth(t *testing.T) {
 	assert.NoError(t, err)
 
 	as.EXPECT().GetAccountWithPermissions(ctx, lowercaseUsername).
-		Return(account(lowercaseUsername, pwHash, true), nil).Once()
+		Return(account(lowercaseUsername, pwHash, true), nil).Twice() // the change, then the re-issue
 	as.EXPECT().ChangePassword(ctx, lowercaseUsername, mock.Anything).Return(nil)
 
 	_, err = authsrv.ChangePassword(ctx, &pb_auth.ChangePasswordRequest{

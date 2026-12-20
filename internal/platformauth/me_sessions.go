@@ -49,9 +49,12 @@ func withSessionClient(ctx context.Context) context.Context {
 }
 
 // liveness is when a session stops counting as a live device: a root session after
-// RootSessionTTL, a team session after its token's lifetime (team tokens are never renewed).
+// RootSessionTTL, a team session after its token's lifetime (team tokens are never renewed); a
+// console session stops being a head a hand-off may lean on after its token's lifetime (TeamTTL,
+// minted once when the session opens, never renewed).
 func (s *Service) liveness(now time.Time) platformstore.SessionLiveness {
-	return platformstore.SessionLiveness{RootNotBefore: now.Add(-RootSessionTTL), TeamNotBefore: now.Add(-s.d.TeamTTL)}
+	return platformstore.SessionLiveness{RootNotBefore: now.Add(-RootSessionTTL), TeamNotBefore: now.Add(-s.d.TeamTTL),
+		ConsoleNotBefore: now.Add(-s.d.TeamTTL)}
 }
 
 // touch moves the session's last seen time (at most every platformstore.TouchEvery); a failure
@@ -229,11 +232,7 @@ func (s *Service) RevokeMySession(ctx context.Context, token string, req *auth.R
 		return nil, errInternal()
 	}
 	s.revoked(ctx, sids)
-	// A Google connect is bound to the account, not to a device: one the ended device started must
-	// not finish (the caller's own, if any, starts again).
-	if err := s.d.Store.ExpireLinkFlows(ctx, c.UserID, now); err != nil {
-		s.log(ctx, "revoke device: link flows", err)
-	}
+	// SignOutRoot ends the Google connects the ended device started; the caller's own goes on.
 	s.audit(ctx, c.UserID, c.TeamID, "device_signout", nil)
 	return &auth.RevokeMySessionResponse{}, nil
 }
@@ -256,25 +255,4 @@ func (s *Service) RevokeMyOtherSessions(ctx context.Context, token string, _ *au
 	s.revoked(ctx, out.SIDs)
 	s.audit(ctx, c.UserID, c.TeamID, "devices_signout_others", map[string]string{"devices": strconv.Itoa(out.Devices)})
 	return &auth.RevokeMyOtherSessionsResponse{SignedOut: int32(out.Devices)}, nil
-}
-
-// signOutDevice ends the whole chain of a team token's session (the profile's log out): the root
-// session it was handed off from and every team session of that chain. false when the session is
-// not the user's (the caller falls back to ending the one session).
-func (s *Service) signOutDevice(ctx context.Context, sid string, userID int64, now time.Time) bool {
-	chain, ok, err := s.d.Store.SessionChain(ctx, sid, userID)
-	if err != nil {
-		s.log(ctx, "sign-out chain", err)
-		return false
-	}
-	if !ok {
-		return false
-	}
-	sids, err := s.d.Store.SignOutRoot(ctx, chain, userID, now)
-	if err != nil {
-		s.log(ctx, "sign-out device", err)
-		return false
-	}
-	s.revoked(ctx, sids)
-	return true
 }

@@ -226,29 +226,42 @@ func deleteTeamBrandTx(ctx context.Context, tx *sqlx.Tx, teamID int64) error {
 	return nil
 }
 
-// RevokeMemberSessions ends a member's sessions in the team after their section rights changed (the
-// caller already wrote the team database's admins row), so the next call is refused and re-entry
-// mints the new claims. One transaction in the global order: the team row (FOR UPDATE), the actor
-// (checkActorTx), the target's membership, their sessions. ErrTeamReadOnly is a suspended team,
-// ErrWrongTeamStatus any other unusable status, ErrNotOwner an actor who may no longer change people,
-// ErrNotMember a target who is no longer an active member, ErrOwnerTarget a target who is an owner
-// now. Idempotent: a retry revokes what is live by then.
-func (s *Store) RevokeMemberSessions(ctx context.Context, p MemberChangeParams) (MemberChange, error) {
+// RevokeMemberSessions is the control-plane step of a member's section-rights change: stage — the
+// team database's admins row write (disabled, the new rights) — runs under the locks after every
+// check has passed, then the member's sessions end, so the next call is refused and re-entry mints
+// the new claims; in team #1 the member's legacy tokens are retired too (credential_gen + 1: they
+// carry no session). One transaction in the global order: the team row (FOR UPDATE), the target's
+// account (FOR UPDATE), the actor (checkActorTx), the target's membership, the creator guard, stage,
+// their sessions. A deadlock victim is retried from the top (inTxRetry): stage then writes the same
+// disabled row again. A refusal runs
+// no stage — nothing is written for a guarded target: ErrTeamReadOnly is a suspended team,
+// ErrWrongTeamStatus any other unusable status, ErrNotOwner an actor who may no longer change
+// people, ErrNotMember a target who is no longer an active member, ErrOwnerTarget a target who is an
+// owner now, ErrCreatorTarget the team's live creator. A stage error is returned as is and rolls the
+// transaction back (what stage wrote stays: the row is left disabled). stage nil writes nothing.
+// Idempotent: a retry revokes what is live by then.
+func (s *Store) RevokeMemberSessions(ctx context.Context, p MemberChangeParams, stage func() error) (MemberChange, error) {
 	var out MemberChange
-	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxRetry(ctx, func(tx *sqlx.Tx) error {
 		out = MemberChange{}
-		var st string
-		if err := tx.GetContext(ctx, &st, `SELECT status FROM team WHERE id = ? FOR UPDATE`, p.TeamID); err != nil {
-			if isNoRows(err) {
-				return ErrTeamNotFound
-			}
-			return fmt.Errorf("platformstore: lock team: %w", err)
+		st, err := lockTeamTx(ctx, tx, p.TeamID)
+		if err != nil {
+			return err
 		}
 		if st == "suspended" {
 			return ErrTeamReadOnly
 		}
 		if st != "active" {
 			return ErrWrongTeamStatus
+		}
+		// The target's account before any membership row (team → account → membership): team #1
+		// retires the account's legacy tokens below, and a password set on the same person
+		// (memberPasswordTargetTx) holds the account and then asks for the membership rows.
+		if _, err := lockUserByID(ctx, tx, p.UserID); err != nil {
+			if errors.Is(err, ErrUserNotFound) {
+				return ErrNotMember
+			}
+			return err
 		}
 		if err := checkActorTx(ctx, tx, p.TeamID, p.Actor); err != nil {
 			return err
@@ -267,7 +280,18 @@ WHERE m.team_id = ? AND m.user_id = ? AND m.status = 'active' FOR UPDATE OF m`, 
 		if m.Role != "member" {
 			return ErrOwnerTarget
 		}
-		revoked, err := revokeTeamSessionsTx(ctx, tx, p.UserID, p.TeamID, p.Now)
+		if err := checkCreatorTx(ctx, tx, p.TeamID, p.UserID, false, p.Actor); err != nil {
+			return err
+		}
+		if stage != nil {
+			if err := stage(); err != nil {
+				return err
+			}
+		}
+		if err := retireTeamOneTokensTx(ctx, tx, p.TeamID, p.UserID); err != nil {
+			return err
+		}
+		revoked, err := revokeTeamSessionsTx(ctx, tx, p.UserID, p.TeamID, p.Now, true)
 		if err != nil {
 			return err
 		}

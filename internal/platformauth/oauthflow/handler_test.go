@@ -43,7 +43,10 @@ type fakeFlow struct {
 
 	code, key string
 	signIns   []platformstore.ProviderSignIn
-	accepts   []acceptCall
+	// BindSignInCode: what it was called with, and its answer.
+	binds   []bindCall
+	bindErr error
+	accepts []acceptCall
 
 	// The Google connect (handler_link_test.go): the live ticket, whom it connects and where it
 	// returns, the completion's key and what it was called with.
@@ -54,7 +57,12 @@ type fakeFlow struct {
 	linkKey    string
 	ticketsUse int
 	links      []linkCall
+
+	// The team-address flows (handler_team_test.go).
+	team teamSide
 }
+
+type bindCall struct{ code, challenge string }
 
 type acceptCall struct {
 	inviteHash, terms string
@@ -120,6 +128,13 @@ func (f *fakeFlow) CompleteProviderSignIn(_ context.Context, in platformstore.Pr
 		return "", f.key
 	}
 	return f.code, ""
+}
+
+func (f *fakeFlow) BindSignInCode(_ context.Context, code, challenge string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.binds = append(f.binds, bindCall{code: code, challenge: challenge})
+	return f.bindErr
 }
 
 func (f *fakeFlow) AcceptInviteWithProvider(_ context.Context, inviteHash, terms string, in platformstore.ProviderSignIn) (string, string) {
@@ -194,7 +209,14 @@ func from(req *http.Request, ip string) *http.Request {
 	return req
 }
 
+// pageChallenge is the starting page's challenge every start below carries unless its body names
+// one itself ("challenge=" with any value, an empty one included) or is a Google connect.
+var pageChallenge = strings.Repeat("c", 64)
+
 func formReq(method, target, body, origin string) *http.Request {
+	if strings.HasSuffix(target, "/start") && !strings.Contains(body, "challenge=") && !strings.Contains(body, "target=link") {
+		body += "&challenge=" + pageChallenge
+	}
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if origin != "" {
@@ -307,6 +329,11 @@ func TestKeyTable(t *testing.T) {
 		{outDisabled, "disabled"},
 		{outUsePassword, "use_password"},
 		{outAccountDeleted, "account_deleted"},
+		{outTeamReadOnly, "team_read_only"},
+		{outJoinQueueFull, "join_queue_full"},
+		{outNoAccess, "no_access"},
+		{outConfirmEmail, "confirm_email"},
+		{outResetPasswordFirst, "reset_password_first"},
 		{outLimited, "try_again"},
 		{outInternal, "try_again"},
 	}
@@ -320,8 +347,8 @@ func TestKeyTable(t *testing.T) {
 		}
 		keys[r.o.key()] = true
 	}
-	if len(keys) != 8 {
-		t.Errorf("the table reaches %d keys, want the eight: %v", len(keys), keys)
+	if len(keys) != 13 {
+		t.Errorf("the table reaches %d keys, want the thirteen: %v", len(keys), keys)
 	}
 	if got := outcome(0).key(); got != KeyTryAgain {
 		t.Errorf("an unset outcome answers %q", got)
@@ -329,7 +356,9 @@ func TestKeyTable(t *testing.T) {
 	completions := map[string]string{
 		KeyUnverified: "unverified", KeyInviteMismatch: "invite_mismatch", KeyExpired: "expired",
 		KeyDisabled: "disabled", KeyUsePassword: "use_password", KeyTryAgain: "try_again",
-		KeyAccountDeleted: "account_deleted", KeyCancelled: "try_again", "": "try_again", "something_new": "try_again",
+		KeyAccountDeleted: "account_deleted", KeyResetPasswordFirst: "reset_password_first", KeyCancelled: "try_again",
+		KeyTeamReadOnly: "team_read_only", KeyJoinQueueFull: "join_queue_full", KeyNoAccess: "no_access",
+		KeyConfirmEmail: "confirm_email", "": "try_again", "something_new": "try_again",
 	}
 	for k, want := range completions {
 		if got := completionOutcome(k).key(); got != want {
@@ -429,7 +458,7 @@ func TestStartOriginPerTarget(t *testing.T) {
 		want               int
 	}{
 		{"signin from root", "target=signin", rootOrigin, http.StatusSeeOther},
-		{"signin from a team host", "target=signin", acmeOrigin, http.StatusForbidden},
+		{"signin from a team host without its team", "target=signin", acmeOrigin, http.StatusForbidden},
 		{"signin without origin", "target=signin", "", http.StatusForbidden},
 		{"signin from elsewhere", "target=signin", "https://evil.example", http.StatusForbidden},
 		{"invite from its team host", invite, acmeOrigin, http.StatusSeeOther},

@@ -27,10 +27,11 @@ func seedJoinLink(t *testing.T, st *platformstore.Store) (owner, stranger int64,
 		t.Fatal(err)
 	}
 	var err error
-	link, err = st.EnsureJoinLink(context.Background(), platformstore.JoinLinkChange{
-		TeamID: 2, Actor: platformstore.Actor{UserID: owner}, IP: "2001:db8::1", Now: now,
-	})
-	if err != nil {
+	// Turned on two hours earlier: the turn-on stays out of the rotation cap's hour.
+	link, err = st.SetJoinLinkEnabled(context.Background(), platformstore.JoinLinkChange{
+		TeamID: 2, Actor: platformstore.Actor{UserID: owner}, IP: "2001:db8::1", Now: now.Add(-2 * time.Hour),
+	}, true)
+	if err != nil || link.Gen != 1 {
 		t.Fatal(err)
 	}
 	token = platformstore.JoinLinkToken(joinPepper, link.TeamID, link.Gen, link.Nonce)
@@ -57,10 +58,10 @@ func TestJoinLinkEnsureRotateAndCaps(t *testing.T) {
 	st := openFresh(t)
 	ctx := context.Background()
 	owner, stranger, now, first, token := seedJoinLink(t, st)
-	again, err := st.EnsureJoinLink(ctx, platformstore.JoinLinkChange{
+	again, on, err := st.JoinLinkState(ctx, platformstore.JoinLinkChange{
 		TeamID: 2, Actor: platformstore.Actor{UserID: owner}, IP: "10.0.0.1", Now: now.Add(time.Minute),
 	})
-	if err != nil || again.Gen != first.Gen || string(again.Nonce) != string(first.Nonce) {
+	if err != nil || !on || again.Gen != first.Gen || string(again.Nonce) != string(first.Nonce) {
 		t.Fatalf("second copy = %+v, %v", again, err)
 	}
 	res, err := st.JoinTeam(ctx, platformstore.JoinDecisionParams{
@@ -95,7 +96,7 @@ func TestJoinLinkEnsureRotateAndCaps(t *testing.T) {
 	}); !errors.Is(err, platformstore.ErrRotateCap) {
 		t.Fatalf("eleventh rotation: %v", err)
 	}
-	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_audit WHERE team_id = 2 AND action = 'join_link_copy'`); n != 2 {
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_audit WHERE team_id = 2 AND action = 'join_link_copy'`); n != 1 {
 		t.Fatalf("copy audits = %d", n)
 	}
 }
@@ -251,15 +252,15 @@ func TestJoinRequestDeclineCooldownAndApproveResume(t *testing.T) {
 	var staged platformstore.JoinMember
 	approved, err := st.ApproveJoinRequest(ctx, platformstore.JoinRequestDecisionParams{
 		TeamID: 2, RequestID: second.ID, Actor: platformstore.Actor{UserID: owner}, Now: now.Add(30*24*time.Hour + time.Minute),
-		Permissions: []byte(`[{"section":"orders","access":"write"}]`), Role: "owner", ApprovedLink: "https://acme.example/",
+		Permissions: []byte(`[{"section":"orders","access":"write"}]`), ApprovedLink: "https://acme.example/",
 		Stage:  func(_ context.Context, m platformstore.JoinMember) error { staged = m; return nil },
 		Enable: func(context.Context, platformstore.JoinMember) (bool, error) { return true, nil },
 	})
 	if err != nil || approved.State != platformstore.JoinJoined || staged.Gen != link.Gen {
 		t.Fatalf("approve retry = %+v staged %+v, %v", approved, staged, err)
 	}
-	if n := countRows(t, st, `SELECT COUNT(*) FROM team_member WHERE team_id = 2 AND user_id = ? AND status = 'active' AND role = 'owner'`, stranger); n != 1 || staged.Role != "owner" {
-		t.Fatalf("active owner membership = %d, staged role %q", n, staged.Role)
+	if n := countRows(t, st, `SELECT COUNT(*) FROM team_member WHERE team_id = 2 AND user_id = ? AND status = 'active' AND role = 'member'`, stranger); n != 1 || staged.Role != "member" {
+		t.Fatalf("an approved request is a member: membership = %d, staged role %q", n, staged.Role)
 	}
 	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_email WHERE template = 'join_approved' AND to_email = 'new@x.io'`); n != 1 {
 		t.Fatalf("join approved letters = %d", n)
@@ -325,5 +326,153 @@ func TestJoinSignUpAndConfirmCode(t *testing.T) {
 	}
 	if n := countRows(t, st, `SELECT COUNT(*) FROM team_join_request WHERE user_id = ? AND status = 'pending'`, res.UserID); n != 1 {
 		t.Fatalf("pending requests = %d", n)
+	}
+}
+
+// The link is off until an admin turns it on: a team with no row, and a row from before the column
+// (enabled 0), answer like an unknown link and copy nothing.
+func TestJoinLinkOffByDefault(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	owner, _, _ := seedConsole(t, st)
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	link, on, err := st.JoinLinkState(ctx, platformstore.JoinLinkChange{TeamID: 2, Actor: platformstore.Actor{UserID: owner}, Now: now})
+	if err != nil || on || link.Gen != 0 {
+		t.Fatalf("state with no row = %+v %v %v", link, on, err)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM team_join_link`); n != 0 {
+		t.Fatalf("a read made %d link rows", n)
+	}
+	nonce := []byte("0123456789abcdef")
+	if _, err := st.DB().Exec(`INSERT INTO team_join_link (team_id, gen, nonce, rotated_at, rotated_by) VALUES (2, 3, ?, ?, ?)`,
+		nonce, now, owner); err != nil {
+		t.Fatal(err)
+	}
+	old := platformstore.JoinLinkToken(joinPepper, 2, 3, nonce)
+	if _, err := st.JoinLinkInfo(ctx, 2, old, joinPepper); !errors.Is(err, platformstore.ErrJoinLinkInvalid) {
+		t.Fatalf("an old row answered: %v", err)
+	}
+	if _, on, err := st.JoinLinkState(ctx, platformstore.JoinLinkChange{TeamID: 2, Actor: platformstore.Actor{UserID: owner}, Now: now}); err != nil || on {
+		t.Fatalf("old row state on=%v %v", on, err)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_audit WHERE action = 'join_link_copy'`); n != 0 {
+		t.Fatalf("copy audits = %d", n)
+	}
+	// Turning an old row on moves past every generation handed out before.
+	got, err := st.SetJoinLinkEnabled(ctx, platformstore.JoinLinkChange{TeamID: 2, Actor: platformstore.Actor{UserID: owner}, Now: now}, true)
+	if err != nil || got.Gen != 4 {
+		t.Fatalf("turn on = %+v, %v", got, err)
+	}
+	if _, err := st.JoinLinkInfo(ctx, 2, old, joinPepper); !errors.Is(err, platformstore.ErrJoinLinkInvalid) {
+		t.Fatalf("the old link came back: %v", err)
+	}
+}
+
+// Off: the page, joins and new requests stop, rotation is refused; requests already in are still
+// listed, approved and declined. On again: a new link, the old one stays dead, pending requests move.
+func TestJoinLinkOffAndOn(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	owner, stranger, now, first, token := seedJoinLink(t, st)
+	if _, err := st.DB().Exec(`INSERT INTO platform_user
+(id, email, handle, password_hash, email_verified_at, status) VALUES
+(105, 'second@x.io', 'second-person', 'h', ?, 'active'),
+(106, 'third@x.io', 'third-person', 'h', ?, 'active'),
+(107, 'late@x.io', 'late-person', 'h', ?, 'active')`, now.Add(-time.Hour), now.Add(-time.Hour), now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	change := func(at time.Duration) platformstore.JoinLinkChange {
+		return platformstore.JoinLinkChange{TeamID: 2, Actor: platformstore.Actor{UserID: owner}, Now: now.Add(at)}
+	}
+	join := func(user int64, tok string, at time.Duration) (platformstore.JoinDecisionResult, error) {
+		return st.JoinTeam(ctx, platformstore.JoinDecisionParams{
+			TeamID: 2, UserID: user, Token: tok, Pepper: joinPepper, IP: "10.0.0.2", Now: now.Add(at),
+			RequestLink: "https://acme.example/workspace#people",
+		})
+	}
+	for i, u := range []int64{stranger, 105, 106} {
+		if res, err := join(u, token, time.Duration(i+1)*time.Minute); err != nil || res.State != platformstore.JoinPending {
+			t.Fatalf("request %d = %+v, %v", u, res, err)
+		}
+	}
+	reqID := func(user int64) int64 {
+		var id int64
+		if err := st.DB().Get(&id, `SELECT id FROM team_join_request WHERE team_id = 2 AND user_id = ?`, user); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	if _, err := st.SetJoinLinkEnabled(ctx, change(10*time.Minute), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetJoinLinkEnabled(ctx, change(11*time.Minute), false); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_audit WHERE team_id = 2 AND action = 'join_link_disable'`); n != 1 {
+		t.Fatalf("disable audits = %d (a second off changes nothing)", n)
+	}
+	if _, err := st.JoinLinkInfo(ctx, 2, token, joinPepper); !errors.Is(err, platformstore.ErrJoinLinkInvalid) {
+		t.Fatalf("off link page: %v", err)
+	}
+	if _, err := join(107, token, 12*time.Minute); !errors.Is(err, platformstore.ErrJoinLinkInvalid) {
+		t.Fatalf("join on an off link: %v", err)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM team_join_request WHERE user_id = 107`); n != 0 {
+		t.Fatal("an off link took a request")
+	}
+	if _, err := st.RotateJoinLink(ctx, change(13*time.Minute)); !errors.Is(err, platformstore.ErrJoinLinkOff) {
+		t.Fatalf("rotate an off link: %v", err)
+	}
+	if l, on, err := st.JoinLinkState(ctx, change(14*time.Minute)); err != nil || on || l.Gen != 0 {
+		t.Fatalf("off state = %+v %v %v", l, on, err)
+	}
+	pending, err := st.PendingJoinRequests(ctx, 2, now.Add(15*time.Minute))
+	if err != nil || len(pending) != 3 {
+		t.Fatalf("pending while off = %d, %v", len(pending), err)
+	}
+	res, err := st.ApproveJoinRequest(ctx, platformstore.JoinRequestDecisionParams{
+		TeamID: 2, RequestID: reqID(stranger), Actor: platformstore.Actor{UserID: owner}, Now: now.Add(16 * time.Minute),
+		ApprovedLink: "https://acme.example/",
+	})
+	if err != nil || res.State != platformstore.JoinJoined {
+		t.Fatalf("approve while off = %+v, %v", res, err)
+	}
+	if err := st.DeclineJoinRequest(ctx, platformstore.JoinRequestDecisionParams{
+		TeamID: 2, RequestID: reqID(105), Actor: platformstore.Actor{UserID: owner}, Now: now.Add(17 * time.Minute),
+	}); err != nil {
+		t.Fatalf("decline while off: %v", err)
+	}
+
+	on, err := st.SetJoinLinkEnabled(ctx, change(20*time.Minute), true)
+	if err != nil || on.Gen != first.Gen+1 || string(on.Nonce) == string(first.Nonce) {
+		t.Fatalf("turn on = %+v, %v", on, err)
+	}
+	if _, err := st.JoinLinkInfo(ctx, 2, token, joinPepper); !errors.Is(err, platformstore.ErrJoinLinkInvalid) {
+		t.Fatalf("the old link came back: %v", err)
+	}
+	fresh := platformstore.JoinLinkToken(joinPepper, on.TeamID, on.Gen, on.Nonce)
+	if name, err := st.JoinLinkInfo(ctx, 2, fresh, joinPepper); err != nil || name == "" {
+		t.Fatalf("new link page = %q, %v", name, err)
+	}
+	if l, isOn, err := st.JoinLinkState(ctx, change(21*time.Minute)); err != nil || !isOn || l.Gen != on.Gen {
+		t.Fatalf("on state = %+v %v %v", l, isOn, err)
+	}
+	again, err := st.SetJoinLinkEnabled(ctx, change(22*time.Minute), true)
+	if err != nil || again.Gen != on.Gen || string(again.Nonce) != string(on.Nonce) {
+		t.Fatalf("a second on = %+v, %v (must keep the link)", again, err)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM team_join_request WHERE user_id = 106 AND status = 'pending' AND gen = ?`, on.Gen); n != 1 {
+		t.Fatal("the pending request did not move to the new link")
+	}
+	res, err = st.ApproveJoinRequest(ctx, platformstore.JoinRequestDecisionParams{
+		TeamID: 2, RequestID: reqID(106), Actor: platformstore.Actor{UserID: owner}, Now: now.Add(23 * time.Minute),
+		ApprovedLink: "https://acme.example/",
+	})
+	if err != nil || res.State != platformstore.JoinJoined {
+		t.Fatalf("approve after on = %+v, %v", res, err)
+	}
+	if res, err := join(107, fresh, 24*time.Minute); err != nil || res.State != platformstore.JoinPending {
+		t.Fatalf("join on the new link = %+v, %v", res, err)
 	}
 }

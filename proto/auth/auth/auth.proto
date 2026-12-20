@@ -140,6 +140,19 @@ service AuthService {
     };
   }
 
+  // RefreshTeamSession swaps a team token that a change of the person's rights in the team ended (an
+  // admin toggled their sections or role) for a new one carrying the current rights, without a new
+  // sign-in. The old token goes in the Authorization header as usual. Single use: the old session is
+  // spent. Refused (unauthenticated) when the old token expired, was ended for any other reason (sign-out,
+  // other devices, password change or reset, removal), its device chain is gone, or the person is no
+  // longer an active member of an active team.
+  rpc RefreshTeamSession(RefreshTeamSessionRequest) returns (RefreshTeamSessionResponse) {
+    option (google.api.http) = {
+      post: "/api/auth/team-session/refresh"
+      body: "*"
+    };
+  }
+
   // RequestPasswordReset sends a reset letter (generic response).
   rpc RequestPasswordReset(RequestPasswordResetRequest) returns (RequestPasswordResetResponse) {
     option (google.api.http) = {
@@ -180,6 +193,15 @@ service AuthService {
     };
   }
 
+  // AcceptMyInvite joins a team the root session's account is invited to (ListMyTeamsResponse.invites)
+  // and hands the person into it (a full root session; a bridged one answers full_sign_in).
+  rpc AcceptMyInvite(AcceptMyInviteRequest) returns (AcceptMyInviteResponse) {
+    option (google.api.http) = {
+      post: "/api/auth/accept-my-invite"
+      body: "*"
+    };
+  }
+
   // CreateTeam creates one more team owned by the root session's account (root session).
   rpc CreateTeam(CreateTeamRequest) returns (CreateTeamResponse) {
     option (google.api.http) = {
@@ -196,10 +218,37 @@ service AuthService {
     };
   }
 
-  // ExchangeSignInCode swaps the one-time code of a provider sign-in for a root token (public).
+  // ExchangeSignInCode swaps the one-time code of a provider sign-in, or of IssueRootSignInCode, for a
+  // root token (public). A root opened from IssueRootSignInCode is limited: it lists the teams, hands
+  // off into them and signs out; every other root call answers full_sign_in (FailedPrecondition) and
+  // the page asks for the site's own sign-in.
   rpc ExchangeSignInCode(ExchangeSignInCodeRequest) returns (ExchangeSignInCodeResponse) {
     option (google.api.http) = {
       post: "/api/auth/exchange-sign-in-code"
+      body: "*"
+    };
+  }
+
+  // GetTeamCard is a team's public card by its address: its name and logo (public, per-IP limit).
+  rpc GetTeamCard(GetTeamCardRequest) returns (GetTeamCardResponse) {
+    option (google.api.http) = {
+      post: "/api/auth/get-team-card"
+      body: "*"
+    };
+  }
+
+  // IssueRootSignInCode trades a live team session for a one-time root sign-in code (60 seconds,
+  // single use, hashed at rest): the team host sends it to https://<base>/auth/oauth#code=<code>,
+  // where ExchangeSignInCode opens a root session of at most an hour on the same device (its
+  // chain: a device sign-out ends it, and nothing opened through it outlives the device's first
+  // session). Team token of a person only (X-Team names its team); root, console, operator-entry
+  // and legacy tokens are sign_in_again; a removed member or revoked session is unauthenticated;
+  // a deleted team is no access; per account at most 60 an hour. full_sign_in (FailedPrecondition)
+  // when the session cannot lend its device (the device's first session ended, or would outlive
+  // this token): the page opens the root's own sign-in instead.
+  rpc IssueRootSignInCode(IssueRootSignInCodeRequest) returns (IssueRootSignInCodeResponse) {
+    option (google.api.http) = {
+      post: "/api/auth/issue-root-sign-in-code"
       body: "*"
     };
   }
@@ -258,11 +307,31 @@ service AuthService {
     };
   }
 
-  // ChangeMyPassword changes (or, for a Google-only account, sets) the password.
-  // Errors: wrong_password, weak_password, too_many_attempts.
+  // ChangeMyPassword changes (or, for a Google-only account, sets) the password; an account with an email
+  // gets a «password changed» letter with a forgot-password link.
+  // Errors: wrong_password, weak_password, same_password, too_many_attempts.
   rpc ChangeMyPassword(ChangeMyPasswordRequest) returns (ChangeMyPasswordResponse) {
     option (google.api.http) = {
       post: "/api/auth/change-my-password"
+      body: "*"
+    };
+  }
+
+  // AddMyEmail sends a six-digit code to a new address, for an account that has no email. Always {} for a
+  // usable address (also one that belongs to another account, or over its hourly cap: no letter then).
+  // Errors: email_set (the account has an email), bad_email, too_many_attempts.
+  rpc AddMyEmail(AddMyEmailRequest) returns (AddMyEmailResponse) {
+    option (google.api.http) = {
+      post: "/api/auth/add-my-email"
+      body: "*"
+    };
+  }
+
+  // ConfirmMyEmail types the code AddMyEmail sent: the address becomes the account's confirmed email.
+  // Errors: invalid_code, email_taken, email_set.
+  rpc ConfirmMyEmail(ConfirmMyEmailRequest) returns (ConfirmMyEmailResponse) {
+    option (google.api.http) = {
+      post: "/api/auth/confirm-my-email"
       body: "*"
     };
   }
@@ -309,7 +378,8 @@ service AuthService {
 
   // DeleteMyAccount deletes the calling person's account: sign-in closes at once, the teams where the person
   // is the only member close with it, and RestoreAccount brings everything back for 30 days.
-  // Errors: bad_confirm, sole_owner, try_again (a closing team is still provisioning), operator.
+  // Errors: bad_confirm, sole_owner, email_required (no email: no restore letter could reach it; AddMyEmail
+  // first), try_again (a closing team is still provisioning), operator.
   rpc DeleteMyAccount(DeleteMyAccountRequest) returns (DeleteMyAccountResponse) {
     option (google.api.http) = {
       post: "/api/auth/delete-my-account"
@@ -502,6 +572,10 @@ message VerifyEmailRequest {
   string token = 1;
   string email = 2;
   string code = 3;
+  // challenge binds handoff_code to the browser that asked: 64 lowercase hex, sha256 of a random
+  // verifier the page keeps out of the address (a short cookie of the parent domain).
+  // Required: bad_challenge otherwise, and nothing is spent. ExchangeHandoff needs the verifier.
+  string challenge = 4;
 }
 
 message VerifyEmailResponse {
@@ -587,6 +661,10 @@ message OperatorVerifyResponse {
 
 message IssueHandoffRequest {
   string team_slug = 1;
+  // challenge binds the code to the browser that asked: 64 lowercase hex, sha256 of a random
+  // verifier the page keeps out of the address (a short cookie of the parent domain).
+  // Required: bad_challenge otherwise. ExchangeHandoff then needs that verifier.
+  string challenge = 2;
 }
 
 message IssueHandoffResponse {
@@ -596,6 +674,10 @@ message IssueHandoffResponse {
 
 message ExchangeHandoffRequest {
   string code = 1;
+  // verifier is the value whose sha256 was the code's challenge (IssueHandoff, VerifyEmail,
+  // AcceptInvite, the console's EnterTeam): 43–128 characters of A–Z a–z 0–9 - . _ ~. Required: every
+  // hand-off code is spent only with it; a wrong one leaves the code for its own browser.
+  string verifier = 2;
 }
 
 message ExchangeHandoffResponse {
@@ -609,6 +691,13 @@ message SignOutRequest {
 }
 
 message SignOutResponse {}
+
+message RefreshTeamSessionRequest {}
+
+message RefreshTeamSessionResponse {
+  // token is the new team token, with the person's current rights.
+  string token = 1;
+}
 
 message RequestPasswordResetRequest {
   string email = 1;
@@ -649,6 +738,10 @@ message AcceptInviteRequest {
   // first space into first/last name (the rest goes to last; each at most 60 characters); at most 80
   // characters after trimming; a bad value refuses the request with bad_name.
   string name = 5;
+  // challenge binds handoff_code to the browser that asked: 64 lowercase hex, sha256 of a random
+  // verifier the page keeps out of the address (a short cookie of the parent domain).
+  // Required: bad_challenge otherwise, and nothing is spent. ExchangeHandoff needs the verifier.
+  string challenge = 6;
 }
 
 message AcceptInviteResponse {
@@ -669,6 +762,36 @@ message ListMyTeamsResponse {
   bool terms_needed = 4;
   // name is the account's display name: trim(first_name + ' ' + last_name); empty when both are empty.
   string name = 5;
+  // invites are the teams the account is invited to: a live invite (not accepted, revoked or expired)
+  // addressed to the account's verified email, in an active team the account is not an active member
+  // of; one entry per team, by name. AcceptMyInvite joins one.
+  repeated InvitedTeam invites = 6;
+}
+
+// InvitedTeam is a team the account is invited to (ListMyTeamsResponse.invites).
+message InvitedTeam {
+  string slug = 1;
+  string name = 2;
+  // logo_url is the absolute URL of the team's logo; empty when there is none.
+  string logo_url = 3;
+}
+
+message AcceptMyInviteRequest {
+  // team_slug names the team of the invite (InvitedTeam.slug).
+  string team_slug = 1;
+  // challenge binds the hand-off code to the browser that asked, as IssueHandoffRequest.challenge
+  // (required: bad_challenge otherwise, and nothing is spent).
+  string challenge = 2;
+}
+
+// AcceptMyInviteResponse is the joined team and a hand-off into it, as IssueHandoffResponse. The
+// person joins with the invite's role and rights, as an accept from the letter gives them. Refusals:
+// full_sign_in (a bridged root), no access (no live invite of this account to that team, the team
+// not active), team_read_only (a suspended team), already_member, try_again, updating.
+message AcceptMyInviteResponse {
+  string url = 1;
+  string code = 2;
+  TeamRef team = 3;
 }
 
 message CreateTeamRequest {
@@ -701,14 +824,46 @@ message GetSignInOptionsResponse {
 message ExchangeSignInCodeRequest {
   // code is the one-time code from the #code= fragment of /auth/oauth (60 seconds, single use).
   string code = 1;
+  // verifier is the value whose sha256 was the IssueRootSignInCode challenge (43–128 characters of A–Z a–z 0–9 - . _ ~); a code from the bridge is refused without it. A provider sign-in code ignores
+  // it; a malformed one is refused either way.
+  string verifier = 2;
 }
 
 message ExchangeSignInCodeResponse {
-  // token is a root token, valid for 30 days from sign-in.
+  // token is a root token, valid for 30 days from sign-in; one from IssueRootSignInCode at most an
+  // hour, and no longer than the device it was issued on.
   string token = 1;
   repeated TeamRef teams = 2;
-  // enter_team_slug is set when an invite was accepted with a provider: IssueHandoff to that team.
+  // enter_team_slug names the team to enter (IssueHandoff) after a provider sign-in that went there:
+  // an invite accepted, a join link that let the person in, or a sign-in started on the address of a
+  // team the person is a member of. Empty: stay on the site.
   string enter_team_slug = 3;
+  // email is the signed-in account's address.
+  string email = 4;
+}
+
+message GetTeamCardRequest {
+  // slug is the team's address (the host label).
+  string slug = 1;
+}
+
+message GetTeamCardResponse {
+  // name is the team's name.
+  string name = 1;
+  // logo_url is the team's logo; empty when it has none.
+  string logo_url = 2;
+}
+
+message IssueRootSignInCodeRequest {
+  // challenge is required: 64 lowercase hex, sha256 of a random verifier the page keeps out of the
+  // address (a short cookie of the parent domain); ExchangeSignInCode needs that verifier, so a code
+  // planted in another browser cannot sign it in.
+  string challenge = 1;
+}
+
+message IssueRootSignInCodeResponse {
+  // code is spent by ExchangeSignInCode on the root host (in the #code= fragment, never a query).
+  string code = 1;
 }
 
 message SetTeamLogoRequest {
@@ -742,6 +897,8 @@ message MyProfile {
   // closing_teams are the teams where the person is the only active member: they close with the account
   // and come back with it while its 30 days run.
   repeated TeamRef closing_teams = 10;
+  // teams are the account's teams, as ListMyTeams lists them (the profile's other teams).
+  repeated TeamRef teams = 11;
 }
 
 // MySession is one signed-in device: a root session plus the team sessions opened from it.
@@ -800,6 +957,25 @@ message ChangeMyPasswordResponse {
   google.protobuf.Timestamp password_changed_at = 1;
   // signed_out is the number of devices signed out.
   int32 signed_out = 2;
+}
+
+message AddMyEmailRequest {
+  // email is the new address (bad_email when it is not one).
+  string email = 1;
+  // current_password is the account's password (wrong_password; password_required when the
+  // account has none yet: set one first).
+  string current_password = 2;
+}
+
+message AddMyEmailResponse {}
+
+message ConfirmMyEmailRequest {
+  // code is the six digits of the letter.
+  string code = 1;
+}
+
+message ConfirmMyEmailResponse {
+  MyProfile profile = 1;
 }
 
 message ListMySessionsRequest {}

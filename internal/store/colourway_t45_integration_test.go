@@ -213,14 +213,15 @@ func TestColourwayT45CreateMintsTheTokenAndWritesThePalette(t *testing.T) {
 		{Label: "white", Hex: "#F4F5F0"},
 	}, t45Palette(ctx, t, palID), "written by position, the main colour first")
 
-	// A name that reads as ANOTHER family's code never mints that code («Grey» in the black family).
+	// Dictionaries rework: a name that reads as ANOTHER family's code mints that code («Grey» in the
+	// black family) — the family no longer reserves codes.
 	greyStyle := t45ReadableStyle(ctx, t, "T45C-G")
 	grey := "Grey"
 	greyID, err := s.Products().CreateColorway(ctx, greyStyle, newColorwayInsert("BLK", "black", "T45C-G", mediaID, langID, prices),
 		[]int{mediaID}, nil, prices, &entity.ColorwayDevelopmentPatch{Name: &grey, Colours: []entity.ColorwayColour{{Label: "grey"}}})
 	require.NoError(t, err)
 	t45DeleteProduct(t, greyID)
-	require.Equal(t, "GRE", t45ReadRow(ctx, t, greyID).Token, "GRY is the grey family's code")
+	require.Equal(t, "GRY", t45ReadRow(ctx, t, greyID).Token, "GRY is the grey family's code, and no longer reserved")
 
 	// The admin detail read carries it all (the card read is checked in the apply probe, whose card
 	// is a full AddTechCard one).
@@ -587,4 +588,153 @@ func TestColourwayT45LegacyUpdateProductPinsTheToken(t *testing.T) {
 	require.Equal(t, "WHT", family)
 	require.True(t, token.Valid, "pinned, not left NULL to follow the family")
 	require.Equal(t, "BLK", token.String, "pinned to what the row read before the save")
+}
+
+// Dictionaries rework: a colourway with a name and nothing else is filed under UNK, prints its own
+// name, mints its token from that name and publishes (the family is no publication gate). An
+// update that names no family keeps the stored one — a development-only hex moves no hand-picked
+// family (UNK is not one: TestColourwayDictUnkTakesNearestOnDevelopmentOnlyHex), nor does
+// a merchandising save that re-sends the same hex, even when the stored family (picked by hand) is
+// not the nearest — and moves it to the nearest family only when the write changes the main hex
+// (UNK + its first main hex included); the own name and the token stay throughout.
+func TestColourwayDictNameOnlyIsFiledUnderUnkAndPublishes(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	s := t45Store(ctx, t)
+	mediaID, langID, prices := commonWriteTestFixtures(ctx, t, s)
+	styleID := insertSeasonedTestStyle(ctx, t, "DUNK", "SS", "SS26", 2026)
+	var sizeID int
+	require.NoError(t, testDB.QueryRowContext(ctx,
+		`SELECT id FROM size WHERE sku_system = 'apparel' ORDER BY sku_ord LIMIT 1`).Scan(&sizeID))
+
+	name := "Midnight"
+	id, err := s.Products().CreateColorway(ctx, styleID,
+		newColorwayInsert(entity.ColorCodeUnknown, name, "DUNK", mediaID, langID, prices),
+		[]int{mediaID}, []entity.ColorwayTagInsert{}, prices, &entity.ColorwayDevelopmentPatch{Name: &name})
+	require.NoError(t, err)
+	t45DeleteProduct(t, id)
+	row := t45ReadRow(ctx, t, id)
+	require.Equal(t, entity.ColorCodeUnknown, row.ColorCode)
+	require.Equal(t, "MDT", row.Token, "minted from the name, never UNK")
+	require.Equal(t, "Midnight", row.Color, "the own name, not the placeholder's")
+
+	// A second, draft colourway: a dev_hex is stored, then a merchandising save names no family.
+	other := "Night Ink"
+	draftID, err := s.Products().CreateColorway(ctx, styleID,
+		newColorwayInsert(entity.ColorCodeUnknown, other, "DUNK-2", mediaID, langID, prices),
+		[]int{mediaID}, []entity.ColorwayTagInsert{}, prices, &entity.ColorwayDevelopmentPatch{Name: &other})
+	require.NoError(t, err)
+	t45DeleteProduct(t, draftID)
+	merchSave := func(v int, dev *entity.ColorwayDevelopmentPatch) int {
+		t.Helper()
+		nv, err := s.Products().UpdateColorway(ctx, draftID, v, newColorwayInsert("", "", "DUNK-2", mediaID, langID, prices),
+			[]int{mediaID}, nil, prices, dev)
+		require.NoError(t, err)
+		return nv
+	}
+	hex := "#050505"
+	// UNK and its first main hex, stated in a merchandising save that names no family → nearest.
+	v := merchSave(t45LockVersion(ctx, t, styleID), &entity.ColorwayDevelopmentPatch{DevHex: &hex})
+	draft := t45ReadRow(ctx, t, draftID)
+	require.Equal(t, "BLK", draft.ColorCode, "UNK moves to the family nearest to its first main hex")
+	require.Equal(t, "Night Ink", draft.Color, "a computed family never renames the colourway")
+	require.Equal(t, "NTI", draft.Token)
+
+	// The owner files it by hand under a family that is NOT the nearest one.
+	_, err = testDB.ExecContext(ctx, `UPDATE product SET color_code = 'NAV' WHERE id = ?`, draftID)
+	require.NoError(t, err)
+	v = merchSave(v, &entity.ColorwayDevelopmentPatch{DevHex: &hex}) // the same hex re-sent
+	require.Equal(t, "NAV", t45ReadRow(ctx, t, draftID).ColorCode, "the same hex re-sent keeps the stored family")
+	v = merchSave(v, nil)
+	require.Equal(t, "NAV", t45ReadRow(ctx, t, draftID).ColorCode, "no hex in the write keeps the stored family")
+	white := "#FAFAFA"
+	v, err = s.Products().UpdateColorway(ctx, draftID, v, nil, nil, nil, nil, &entity.ColorwayDevelopmentPatch{DevHex: &white})
+	require.NoError(t, err)
+	require.Equal(t, "NAV", t45ReadRow(ctx, t, draftID).ColorCode, "a development-only write never touches the family")
+	black := "#0B0B0B"
+	merchSave(v, &entity.ColorwayDevelopmentPatch{DevHex: &black})
+	draft = t45ReadRow(ctx, t, draftID)
+	require.Equal(t, "BLK", draft.ColorCode, "a changed main hex files it under the nearest family")
+	require.Equal(t, "Night Ink", draft.Color)
+	require.Equal(t, "NTI", draft.Token, "the token never moves with the family")
+
+	_, err = s.Products().CreateVariant(ctx, id, sizeID)
+	require.NoError(t, err)
+	require.NoError(t, s.Products().PublishColorway(ctx, id), "the UNK family passes the publication gate")
+	var sku string
+	require.NoError(t, testDB.QueryRowContext(ctx, `SELECT sku FROM product WHERE id = ?`, id).Scan(&sku))
+	require.Regexp(t, `^SS26-[0-9]{5}-MDT$`, sku)
+}
+
+// Dictionaries rework: a colourway created with a name and no hex sits under UNK; its first main hex
+// usually arrives through the palette editor's development-only write, and that write files it under
+// the nearest family (UNK is a placeholder, never a hand-picked family). The token and the own name
+// stay. A hand-picked family is still never touched by a development-only palette write.
+// MUTATION: drop the prd == nil family write in UpdateColorway — the colourway stays UNK.
+func TestColourwayDictUnkTakesNearestOnDevelopmentOnlyHex(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	s := t45Store(ctx, t)
+	mediaID, langID, prices := commonWriteTestFixtures(ctx, t, s)
+	styleID := insertSeasonedTestStyle(ctx, t, "DUNH", "SS", "SS26", 2026)
+
+	name := "Coal"
+	id, err := s.Products().CreateColorway(ctx, styleID,
+		newColorwayInsert(entity.ColorCodeUnknown, name, "DUNH", mediaID, langID, prices),
+		[]int{mediaID}, []entity.ColorwayTagInsert{}, prices, &entity.ColorwayDevelopmentPatch{Name: &name})
+	require.NoError(t, err)
+	t45DeleteProduct(t, id)
+	before := t45ReadRow(ctx, t, id)
+	require.Equal(t, entity.ColorCodeUnknown, before.ColorCode)
+	require.False(t, before.DevHx.Valid && before.DevHx.String != "", "created without a hex")
+
+	// The palette editor: development only, the main colour's hex stated for the first time.
+	v, err := s.Products().UpdateColorway(ctx, id, t45LockVersion(ctx, t, styleID), nil, nil, nil, nil,
+		&entity.ColorwayDevelopmentPatch{Colours: []entity.ColorwayColour{{Label: "coal", Hex: "#050505"}}})
+	require.NoError(t, err)
+	row := t45ReadRow(ctx, t, id)
+	require.Equal(t, "BLK", row.ColorCode, "UNK moves to the family nearest to its first main hex")
+	require.Equal(t, before.Token, row.Token, "the token never moves with the family")
+	require.Equal(t, "Coal", row.Color, "the display name stays the colourway's own name")
+	require.Equal(t, "#050505", row.DevHx.String)
+
+	// Filed by hand under a family that is not the nearest: a development-only palette write that
+	// changes the main hex leaves it alone.
+	_, err = testDB.ExecContext(ctx, `UPDATE product SET color_code = 'NAV' WHERE id = ?`, id)
+	require.NoError(t, err)
+	_, err = s.Products().UpdateColorway(ctx, id, v, nil, nil, nil, nil,
+		&entity.ColorwayDevelopmentPatch{Colours: []entity.ColorwayColour{{Label: "chalk", Hex: "#FAFAFA"}}})
+	require.NoError(t, err)
+	row = t45ReadRow(ctx, t, id)
+	require.Equal(t, "NAV", row.ColorCode, "a development-only write never touches a hand-picked family")
+	require.Equal(t, before.Token, row.Token)
+	require.Equal(t, "Coal", row.Color)
+}
+
+// Dictionaries rework (review of 9b29a33): the cached dictionary is the one the family is computed
+// from, so its projection must carry archived_at — an ARCHIVED family whose hex is the closest one is
+// never chosen. MUTATION: drop archived_at from getColors — the archived colour reads as live and wins.
+func TestColourwayDictArchivedFamilyIsNeverNearest(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	s := t45Store(ctx, t)
+	const code, hex = "ZQ9", "#123456"
+	_, err := testDB.ExecContext(ctx,
+		`INSERT INTO color (code, name, hex, archived_at) VALUES (?, 'archived probe', ?, NOW())`, code, hex)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = testDB.ExecContext(context.Background(), `DELETE FROM color WHERE code = ?`, code) })
+
+	di, err := s.Cache().GetDictionaryInfo(ctx)
+	require.NoError(t, err)
+	var found bool
+	for _, c := range di.Colors {
+		if c.Code == code {
+			found = true
+			require.True(t, c.ArchivedAt.Valid, "the cached projection carries archived_at")
+		}
+	}
+	require.True(t, found, "archived colours stay in the cached dictionary (the wire shows them as archived)")
+	nearest, ok := entity.NearestColourFamily(hex, di.Colors)
+	require.True(t, ok)
+	require.NotEqual(t, code, nearest.Code, "an archived family is never the nearest, even at distance zero")
 }

@@ -108,6 +108,10 @@ func (e *oauthE2E) serve(req *http.Request) *httptest.ResponseRecorder {
 
 // start posts the start form from origin: the response and the binder cookie it set (nil = none).
 func (e *oauthE2E) start(provider string, form url.Values, origin string) (*httptest.ResponseRecorder, *http.Cookie) {
+	if form.Get("target") != "link" && !form.Has("challenge") {
+		form = cloneValues(form)
+		form.Set("challenge", hsChallenge) // the page's challenge; exchange sends hsVerifier
+	}
 	req := httptest.NewRequest(http.MethodPost, "/"+provider+"/start", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Origin", origin)
@@ -178,7 +182,7 @@ func (e *oauthE2E) run(provider string, form url.Values, origin string) (code, k
 
 func (e *oauthE2E) exchange(code string) *auth.ExchangeSignInCodeResponse {
 	e.t.Helper()
-	ex, err := e.f.svc.ExchangeSignInCode(ctxFrom(e.ip, ""), &auth.ExchangeSignInCodeRequest{Code: code})
+	ex, err := e.f.svc.ExchangeSignInCode(ctxFrom(e.ip, ""), &auth.ExchangeSignInCodeRequest{Code: code, Verifier: hsVerifier})
 	if err != nil || ex.GetToken() == "" {
 		e.t.Fatalf("exchange of the sign-in code: %v", err)
 	}
@@ -299,12 +303,12 @@ WHERE u.email = ? AND i.provider = 'google' AND i.subject = 'g-o3-new'`, newEmai
 	if my, err := j.svc.ListMyTeams(ctx, root, &auth.ListMyTeamsRequest{}); err != nil || len(my.GetTeams()) != 1 || my.GetTeams()[0].GetSlug() != slug {
 		t.Fatalf("owner's teams = %v, %v", my, err)
 	}
-	ih, err := j.svc.IssueHandoff(ctx, root, &auth.IssueHandoffRequest{TeamSlug: slug})
+	ih, err := j.svc.IssueHandoff(ctx, root, &auth.IssueHandoffRequest{TeamSlug: slug, Challenge: hsChallenge})
 	if err != nil || ih.GetCode() == "" {
 		t.Fatalf("hand-off: %v", err)
 	}
 	tctx := ctxFrom("10.9.0.1", slug)
-	hx, err := j.svc.ExchangeHandoff(tctx, &auth.ExchangeHandoffRequest{Code: ih.GetCode()})
+	hx, err := j.svc.ExchangeHandoff(tctx, &auth.ExchangeHandoffRequest{Code: ih.GetCode(), Verifier: hsVerifier})
 	if err != nil || hx.GetToken() == "" {
 		t.Fatalf("hand-off exchange: %v", err)
 	}
@@ -530,6 +534,22 @@ WHERE m.team_id = ? AND u.email = ?`, j.teamID, email)
 	}
 	_, err = j.svc.SignIn(ctxFrom("10.9.1.3", ""), &auth.SignInRequest{Login: fresh, Password: "Any-Pass-7715", Target: auth.SignInTarget_SIGN_IN_TARGET_ROOT})
 	wantCode(t, err, codes.Unauthenticated, "password sign-in of a provider-made account")
+
+	// A suspended team: the password form's word, team_read_only; no account, no membership, the
+	// invite still open.
+	const late = "delivered+o3susp@resend.dev"
+	tok3, inviteID3 := j.invite(late, writeProducts)
+	j.setStatus("suspended")
+	e.idp.SetClaims(googleID("g-o3-susp", late, "resend.dev"))
+	if code, key := e.run("google", url.Values{"target": {"invite"}, "invite_token": {tok3}, "terms_accepted": {"true"}},
+		teamOrigin); code != "" || key != oauthflow.KeyTeamReadOnly {
+		t.Fatalf("invite to a suspended team: code %t, key %q", code != "", key)
+	}
+	if n := j.oauthCount(`SELECT COUNT(*) FROM platform_user WHERE email = ?`, late) + joined(late) +
+		j.oauthCount(`SELECT COUNT(*) FROM team_invite WHERE id = ? AND accepted_at IS NOT NULL`, inviteID3); n != 0 {
+		t.Fatalf("an invite to a suspended team wrote %d rows", n)
+	}
+	j.setStatus("active")
 }
 
 // An invite whose provider identity is already another account's (teams O3): the subject is linked
@@ -602,4 +622,12 @@ VALUES (?, 'o3xb', ?, 'active', UTC_TIMESTAMP(3))`, accB, hash); err != nil {
 		j.oauthCount(`SELECT COUNT(*) FROM team_invite WHERE id = ? AND accepted_at IS NOT NULL`, inviteID); n != 0 {
 		t.Fatal("account B joined or the invite was spent")
 	}
+}
+
+func cloneValues(v url.Values) url.Values {
+	out := make(url.Values, len(v))
+	for k, vs := range v {
+		out[k] = append([]string(nil), vs...)
+	}
+	return out
 }

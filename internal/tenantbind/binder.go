@@ -408,8 +408,8 @@ func (b *Binder) InvalidateSession(sid string) {
 // this instance by InvalidateCredentials). Legacy tokens carry no session id, so this is how a
 // password change reaches them. atLeast is the generation the token carries: a cached value below
 // it is read again (generations only grow, so the cache can only be behind, and a token minted
-// after a change on another instance must not wait out the TTL). 0 = teams mode off or no linked
-// platform user.
+// after a change on another instance must not wait out the TTL). 0 = teams mode off;
+// platformstore.LegacyGenGone = no live team #1 member behind the handle.
 func (b *Binder) LegacyCredGen(ctx context.Context, handle string, atLeast int64) (int64, error) {
 	p, _ := b.state()
 	key := strings.ToLower(strings.TrimSpace(handle))

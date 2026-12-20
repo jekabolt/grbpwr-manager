@@ -69,7 +69,8 @@ func (s *Service) ConsumeOAuthState(ctx context.Context, stateHash string) (plat
 // password. Exactly one of code (a sign-in code whose exchange names the team as enter_team_slug)
 // and key is non-empty: KeyInviteMismatch (the provider does not vouch for the invited email, or
 // its identity is another account's), KeyExpired (the invite is gone), KeyUsePassword (an
-// operator's account), KeyDisabled, KeyTryAgain. termsVersion is what the start recorded ("" = the
+// operator's account), KeyDisabled, KeyTeamReadOnly (the team is suspended: the password form's
+// word), KeyTryAgain. termsVersion is what the start recorded ("" = the
 // box was not ticked); only a new account needs it. A person who already is an active member of
 // the team is signed in as a provider sign-in (no team named).
 func (s *Service) AcceptInviteWithProvider(ctx context.Context, inviteHash, termsVersion string, in platformstore.ProviderSignIn) (code, key string) {
@@ -123,11 +124,15 @@ func (s *Service) AcceptInviteWithProvider(ctx context.Context, inviteHash, term
 		return "", KeyDisabled
 	case errors.Is(err, platformstore.ErrAccountDeleted):
 		return "", KeyAccountDeleted
+	case errors.Is(err, platformstore.ErrResetPasswordFirst):
+		return "", KeyResetPasswordFirst
 	case errors.Is(err, platformstore.ErrAlreadyMember):
 		return s.CompleteProviderSignIn(ctx, in)
 	case errors.Is(err, platformstore.ErrTokenInvalid):
 		return "", KeyExpired
-	case errors.Is(err, platformstore.ErrTeamReadOnly), errors.Is(err, platformstore.ErrTermsRequired):
+	case errors.Is(err, platformstore.ErrTeamReadOnly):
+		return "", KeyTeamReadOnly
+	case errors.Is(err, platformstore.ErrTermsRequired):
 		return "", KeyTryAgain
 	case err != nil:
 		s.log(ctx, "accept invite with a provider", err)

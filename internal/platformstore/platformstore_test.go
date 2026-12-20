@@ -106,8 +106,13 @@ func openFresh(t *testing.T) *platformstore.Store {
 	// + 0016 team join link (X6: team_join_link, team_join_request, platform_join_intent)
 	// + 0017 team wipe (D3: team_wipe + two keys) + 0018 shops (X18: shop_host, team_shop, team_stripe)
 	// + 0019 shop mail owner (X18-L7, one table) + 0020 persistent auth attempts (one table)
-	// + 0021 team ai cap (teams-guard L3, one table) + 0022 task letters (ENUM members).
-	if err := st.DB().Get(&n, `SELECT COUNT(*) FROM platform_migrations`); err != nil || n != 21 {
+	// + 0021 team ai cap (teams-guard L3, one table) + 0022 task letters (ENUM members)
+	// + 0023 password set letter (accounts-flow S2, one ENUM member) + 0024 link session (two columns)
+	// + 0025 password set mark (three platform_user columns) + 0026 oauth join link (S4: an ENUM member
+	// and a column) + 0027 join link enabled (one column) + 0028 account email (P: ENUM members and a
+	// column) + 0029 oauth code challenge (one column) + 0030 open invites narrowed to workshop (data only)
+	// + 0031 session rights refresh (D1, one column).
+	if err := st.DB().Get(&n, `SELECT COUNT(*) FROM platform_migrations`); err != nil || n != 30 {
 		t.Fatalf("platform_migrations rows = %d, %v", n, err)
 	}
 	if err := st.DB().Get(&n, `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()`); err != nil || n != 37 {

@@ -27,6 +27,9 @@ const (
 	OAuthTargetInvite = "invite"
 	// OAuthTargetLink connects Google to the signed-in account a link ticket names (P0 §3.7).
 	OAuthTargetLink = "link"
+	// OAuthTargetJoinLink signs in (or up) with a provider on a team's join link and joins by it
+	// (accounts-flow S4).
+	OAuthTargetJoinLink = "join_link"
 )
 
 // Provider sign-in refusals. The caller maps each to its fixed key; nothing reaches a client as text.
@@ -57,11 +60,19 @@ type OAuthState struct {
 	Nonce        string
 	InviteHash   string // the invite token's hash, target invite only
 	TermsVersion string // the terms version accepted on the invite sheet, "" = none
-	// LinkUserID is the account a Google connect goes to and ReturnSlug the team host it returns
-	// to, target link only.
+	// LinkUserID is the account a Google connect goes to, LinkSID the session that started it (the
+	// connect completes only while it is live) and ReturnSlug the team host it returns to, target
+	// link only.
+	// A sign-in started on a team's address (target signin) and a join link (target join_link)
+	// carry that team's slug in ReturnSlug too; JoinLink is the join link's token, join_link only.
 	LinkUserID int64
+	LinkSID    string
 	ReturnSlug string
-	ExpiresAt  time.Time
+	JoinLink   string
+	// Challenge is the starting page's challenge (64 hex, ValidChallenge): the sign-in code the
+	// callback mints is bound to it (BindSignInCode). Every target but link carries one.
+	Challenge string
+	ExpiresAt time.Time
 }
 
 type oauthStateRow struct {
@@ -74,7 +85,10 @@ type oauthStateRow struct {
 	InviteHash   sql.NullString `db:"invite_hash"`
 	TermsVersion sql.NullString `db:"terms_version"`
 	LinkUserID   sql.NullInt64  `db:"link_user_id"`
+	LinkSID      sql.NullString `db:"link_sid"`
 	ReturnSlug   sql.NullString `db:"return_slug"`
+	JoinLink     sql.NullString `db:"join_link"`
+	Challenge    sql.NullString `db:"code_challenge"`
 	ExpiresAt    time.Time      `db:"expires_at"`
 }
 
@@ -87,23 +101,34 @@ func (s *Store) CreateOAuthState(ctx context.Context, st OAuthState, now time.Ti
 		return errors.New("platformstore: oauth state needs state and binder hashes")
 	case st.Provider != ProviderGoogle && st.Provider != ProviderApple:
 		return fmt.Errorf("platformstore: unknown provider %q", st.Provider)
-	case st.Target != OAuthTargetSignIn && st.Target != OAuthTargetInvite && st.Target != OAuthTargetLink:
+	case st.Target != OAuthTargetSignIn && st.Target != OAuthTargetInvite && st.Target != OAuthTargetLink &&
+		st.Target != OAuthTargetJoinLink:
 		return fmt.Errorf("platformstore: unknown oauth target %q", st.Target)
 	case (st.Target == OAuthTargetInvite) != (st.InviteHash != ""):
 		return errors.New("platformstore: an invite hash goes with the invite target only")
-	case (st.Target == OAuthTargetLink) != (st.LinkUserID > 0) || (st.Target != OAuthTargetLink && st.ReturnSlug != ""):
-		return errors.New("platformstore: an account and its return go with the link target only")
+	case (st.Target == OAuthTargetLink) != (st.LinkUserID > 0) || (st.Target == OAuthTargetLink) != (st.LinkSID != "") ||
+		(st.Target == OAuthTargetInvite && st.ReturnSlug != ""):
+		return errors.New("platformstore: an account, its session and its return go with the link target only")
+	case len(st.LinkSID) > 32:
+		return errors.New("platformstore: link session too long")
+	case (st.Target == OAuthTargetJoinLink) != (st.JoinLink != "") || len(st.JoinLink) > 128 ||
+		(st.Target == OAuthTargetJoinLink && st.ReturnSlug == ""):
+		return errors.New("platformstore: a join link and its team go with the join_link target only")
 	case st.Target == OAuthTargetLink && st.Provider != ProviderGoogle:
 		return errors.New("platformstore: only google connects to an account")
 	case len(st.ReturnSlug) > 63:
 		return errors.New("platformstore: return slug too long")
 	case st.PKCEVerifier == "" || len(st.PKCEVerifier) > 128 || st.Nonce == "" || len(st.Nonce) > 64:
 		return errors.New("platformstore: oauth state needs a verifier and a nonce")
+	case st.Target == OAuthTargetLink && st.Challenge != "":
+		return errors.New("platformstore: a google connect mints no sign-in code, so it takes no challenge")
+	case st.Target != OAuthTargetLink && !ValidChallenge(st.Challenge):
+		return errors.New("platformstore: a provider sign-in needs the browser's challenge (64 hex)")
 	}
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM oauth_state WHERE expires_at < ? LIMIT 500`, now.Add(-time.Hour)); err != nil {
 		return fmt.Errorf("platformstore: clear old oauth states: %w", err)
 	}
-	var invite, terms, linkUser, returnSlug any
+	var invite, terms, linkUser, linkSID, returnSlug, joinLink, challenge any
 	if st.InviteHash != "" {
 		invite = st.InviteHash
 	}
@@ -111,13 +136,22 @@ func (s *Store) CreateOAuthState(ctx context.Context, st OAuthState, now time.Ti
 		terms = st.TermsVersion
 	}
 	if st.LinkUserID > 0 {
-		linkUser, returnSlug = st.LinkUserID, st.ReturnSlug
+		linkUser, linkSID = st.LinkUserID, st.LinkSID
+	}
+	if st.ReturnSlug != "" {
+		returnSlug = st.ReturnSlug
+	}
+	if st.JoinLink != "" {
+		joinLink = st.JoinLink
+	}
+	if st.Challenge != "" {
+		challenge = st.Challenge
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO oauth_state
-(state_hash, binder_hash, provider, target, pkce_verifier, nonce, invite_hash, terms_version, link_user_id, return_slug,
-created_at, expires_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, st.StateHash, st.BinderHash, st.Provider, st.Target, st.PKCEVerifier, st.Nonce,
-		invite, terms, linkUser, returnSlug, now, now.Add(OAuthStateTTL)); err != nil {
+(state_hash, binder_hash, provider, target, pkce_verifier, nonce, invite_hash, terms_version, link_user_id, link_sid, return_slug,
+join_link, code_challenge, created_at, expires_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, st.StateHash, st.BinderHash, st.Provider, st.Target, st.PKCEVerifier, st.Nonce,
+		invite, terms, linkUser, linkSID, returnSlug, joinLink, challenge, now, now.Add(OAuthStateTTL)); err != nil {
 		return fmt.Errorf("platformstore: create oauth state: %w", err)
 	}
 	return nil
@@ -144,7 +178,7 @@ WHERE state_hash = ? AND used_at IS NULL AND expires_at > ?`, now, stateHash, no
 	}
 	var row oauthStateRow
 	if err := s.db.GetContext(ctx, &row, `SELECT state_hash, binder_hash, provider, target, pkce_verifier, nonce,
-invite_hash, terms_version, link_user_id, return_slug, expires_at FROM oauth_state WHERE state_hash = ?`, stateHash); err != nil {
+invite_hash, terms_version, link_user_id, link_sid, return_slug, join_link, code_challenge, expires_at FROM oauth_state WHERE state_hash = ?`, stateHash); err != nil {
 		if isNoRows(err) {
 			return OAuthState{}, ErrOAuthStateInvalid
 		}
@@ -153,8 +187,8 @@ invite_hash, terms_version, link_user_id, return_slug, expires_at FROM oauth_sta
 	return OAuthState{
 		StateHash: row.StateHash, BinderHash: row.BinderHash, Provider: row.Provider, Target: row.Target,
 		PKCEVerifier: row.PKCEVerifier, Nonce: row.Nonce, InviteHash: row.InviteHash.String,
-		TermsVersion: row.TermsVersion.String, LinkUserID: row.LinkUserID.Int64, ReturnSlug: row.ReturnSlug.String,
-		ExpiresAt: row.ExpiresAt,
+		TermsVersion: row.TermsVersion.String, LinkUserID: row.LinkUserID.Int64, LinkSID: row.LinkSID.String,
+		ReturnSlug: row.ReturnSlug.String, JoinLink: row.JoinLink.String, Challenge: row.Challenge.String, ExpiresAt: row.ExpiresAt,
 	}, nil
 }
 
@@ -186,6 +220,9 @@ type ProviderParams struct {
 	UnusableHash func() (string, error)
 	// Code is the sign-in code row (purpose signin, hashed, 60 s) inserted when the person gets in.
 	Code NewToken
+	// TermsVersion is the terms version the person accepted before the provider (a join link's
+	// button); stored on a new account only. "" = none, as a plain provider sign-in.
+	TermsVersion string
 }
 
 // ProviderResult is a completed provider sign-in: the account and what happened to it.
@@ -207,7 +244,8 @@ type ProviderResult struct {
 //   - no identity yet: an empty email, or one not verified or not authoritative → ErrProviderUnverified
 //     before any lookup; else the account by email: none → a new one (active, verified now,
 //     unusable hash, no team, no terms) with the identity; an operator's → ErrProviderOperator;
-//     disabled → ErrProviderDisabled; active → the identity is added, the password untouched;
+//     disabled → ErrProviderDisabled; active → the identity is added, the password untouched, a
+//     team-set password's mark and trail too (the address is proved; they guard CompleteGoogleLink);
 //     pending → the pre-hijack claim: its pending teams deleted with their logos, the password
 //     made unusable through changeCredentialsTx (sessions revoked, hand-off and sign-in codes
 //     expired), live verify / reset letters expired, status active, email verified now, the
@@ -265,7 +303,7 @@ func (s *Store) completeProvider(ctx context.Context, in ProviderSignIn, p Provi
 				return err
 			}
 			now := p.Now
-			uid, _, err := insertUserTx(ctx, tx, p.Email, hash, UserActive, &now, false, p.HandleBase, false, "", "", "", p.Now)
+			uid, _, err := insertUserTx(ctx, tx, p.Email, hash, UserActive, &now, false, p.HandleBase, false, p.TermsVersion, "", "", p.Now)
 			if errors.Is(err, ErrTokenInvalid) {
 				return errIdentityRace // the same email was created a moment ago: start over
 			}
@@ -282,6 +320,12 @@ func (s *Store) completeProvider(ctx context.Context, in ProviderSignIn, p Provi
 		case u.Status == UserDeleted:
 			return deletedAccountErr(u, p.Now)
 		case u.Status == UserActive:
+			// The mark and the trail (password_set_team, password_set_at) are not checked here, on
+			// purpose, and stay as they are. This branch needs the provider's verified, authoritative
+			// word for the account's own address: proof of the inbox, the same a reset letter asks.
+			// They close something else: a Google linked from inside a session by whoever knows the
+			// set password (CompleteGoogleLink, still refused). An account with no email never gets
+			// here: the account is found by its address.
 			res = ProviderResult{UserID: u.ID, Linked: true}
 		case u.Status == UserPending:
 			var cerr error
@@ -400,11 +444,15 @@ VALUES (?, NULL, 'oauth_claimed_pending', ?, UTC_TIMESTAMP(3))`, userID, string(
 // IssueSignInCode inserts a sign-in code for an active account outside a provider completion (the
 // invite path of lane O3, after it accepted the invite): enterTeamID > 0 makes the exchange answer
 // that team's address as enter_team_slug. ErrTokenInvalid when the account is not active.
+// t.CodeHash is the asking browser's challenge (64 hex, required): the exchange needs its verifier.
 func (s *Store) IssueSignInCode(ctx context.Context, userID, enterTeamID int64, t NewToken, now time.Time) error {
-	t.Purpose, t.CodeHash, t.ParentSID, t.TeamID = "signin", "", "", enterTeamID
+	t.Purpose, t.ParentSID, t.TeamID = "signin", "", enterTeamID
 	now = now.UTC()
 	if t.TokenHash == "" || !t.ExpiresAt.After(now) {
 		return errors.New("platformstore: a sign-in code needs a live hash")
+	}
+	if !ValidChallenge(t.CodeHash) {
+		return errors.New("platformstore: a sign-in code needs the browser's challenge (64 hex)")
 	}
 	return s.inTx(ctx, func(tx *sqlx.Tx) error {
 		if enterTeamID > 0 {
@@ -426,18 +474,58 @@ func (s *Store) IssueSignInCode(ctx context.Context, userID, enterTeamID int64, 
 	})
 }
 
+// BindSignInCode binds a provider sign-in code the callback just minted (no challenge yet, no
+// parent: CompleteProviderSignIn and the invite and join-link completions) to the challenge of the
+// page that started the flow (OAuthState.Challenge), before the code leaves the server. Anything
+// else — unknown, spent, already bound, a bridge code, a malformed challenge — is ErrTokenInvalid,
+// and the caller burns the code.
+func (s *Store) BindSignInCode(ctx context.Context, tokenHash, challenge string, now time.Time) error {
+	if !ValidChallenge(challenge) {
+		return ErrTokenInvalid
+	}
+	r, err := s.db.ExecContext(ctx, `UPDATE email_token SET code_hash = ?
+WHERE token_hash = ? AND purpose = 'signin' AND used_at IS NULL AND expires_at > ? AND code_hash IS NULL AND parent_sid IS NULL`,
+		challenge, tokenHash, now.UTC())
+	if err != nil {
+		return fmt.Errorf("platformstore: bind sign-in code: %w", err)
+	}
+	if n, err := r.RowsAffected(); err != nil {
+		return fmt.Errorf("platformstore: bind sign-in code: %w", err)
+	} else if n != 1 {
+		return ErrTokenInvalid
+	}
+	return nil
+}
+
+// BurnSignInCode spends an unused sign-in code without opening anything: the provider flow that
+// made it was refused afterwards (a join link's join). Unknown or already spent: nothing changes.
+func (s *Store) BurnSignInCode(ctx context.Context, tokenHash string, now time.Time) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE email_token SET used_at = ?
+WHERE token_hash = ? AND purpose = 'signin' AND used_at IS NULL`, now.UTC(), tokenHash); err != nil {
+		return fmt.Errorf("platformstore: burn sign-in code: %w", err)
+	}
+	return nil
+}
+
 // SignInExchange is an exchanged sign-in code: the account (its root session is open) and, when the
-// code was issued after an invite, the team to enter (0 = none).
+// code was issued after an invite, the team to enter (0 = none). Bridge is set when the code came
+// from a team session (IssueRootCode): the head of the device chain the root session joined.
 type SignInExchange struct {
 	User        User
 	EnterTeamID int64
+	Bridge      *BridgeHead
 }
 
 // ExchangeSignInCode spends a sign-in code once, within its lifetime, and opens the root session
 // sid in the same transaction: the account (FOR SHARE) before the code (FOR UPDATE), the session
 // only on the credential generation read there. Unknown, used, expired, an account that is not
-// active or is an operator's: ErrTokenInvalid.
-func (s *Store) ExchangeSignInCode(ctx context.Context, tokenHash, sid string, now time.Time) (SignInExchange, error) {
+// active or is an operator's: ErrTokenInvalid. Every code is spent only with the verifier of the
+// challenge it was issued for (a wrong one, or none, leaves it for its own browser; a code with no
+// challenge is never spent): a provider's is bound to the page that started the flow
+// (BindSignInCode), a bridge code to the team page that asked. A code with a parent_sid came from a
+// team session (IssueRootCode): that session must still be an unrevoked team session live within l,
+// and so must the head of its chain; the root session joins the chain (see bridge.go).
+func (s *Store) ExchangeSignInCode(ctx context.Context, tokenHash, sid, verifier string, l SessionLiveness, now time.Time) (SignInExchange, error) {
 	now = now.UTC()
 	var uids []int64
 	if err := s.db.SelectContext(ctx, &uids, `SELECT user_id FROM email_token WHERE token_hash = ? AND purpose = 'signin'`,
@@ -449,7 +537,7 @@ func (s *Store) ExchangeSignInCode(ctx context.Context, tokenHash, sid string, n
 	}
 	var res SignInExchange
 	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
-		u, err := shareUserByID(ctx, tx, uids[0])
+		u, err := lockUserByID(ctx, tx, uids[0]) // FOR UPDATE: the session is opened below (lockSessionOwnerTx)
 		if errors.Is(err, ErrUserNotFound) {
 			return ErrTokenInvalid
 		}
@@ -467,16 +555,31 @@ WHERE token_hash = ? AND purpose = 'signin' FOR UPDATE`, tokenHash); err != nil 
 		if t.UsedAt.Valid || !t.ExpiresAt.After(now) || t.UserID != u.ID || u.Status != UserActive || u.IsOperator {
 			return ErrTokenInvalid
 		}
+		if !t.CodeHash.Valid || !VerifierMatches(t.CodeHash.String, verifier) {
+			return ErrTokenInvalid // not the browser that asked: left for its own
+		}
+		var parent string
+		var bridge *BridgeHead
+		if t.ParentSID.Valid {
+			o, head, ok, err := bridgeChainTx(ctx, tx, t.ParentSID.String, u.ID, l)
+			if err != nil {
+				return err
+			}
+			if !ok || o.Aud != SessionTeam {
+				return ErrTokenInvalid
+			}
+			parent, bridge = o.Chain, &head
+		}
 		if err := consumeTx(ctx, tx, t.ID, now); err != nil {
 			return err
 		}
-		if err := createSessionTx(ctx, tx, sid, u.ID, 0, SessionRoot, "", u.CredGen, now); err != nil {
+		if err := createSessionTx(ctx, tx, sid, u.ID, 0, SessionRoot, parent, u.CredGen, now); err != nil {
 			if errors.Is(err, ErrCredentialsChanged) {
 				return ErrTokenInvalid
 			}
 			return err
 		}
-		res = SignInExchange{User: u, EnterTeamID: t.TeamID.Int64}
+		res = SignInExchange{User: u, EnterTeamID: t.TeamID.Int64, Bridge: bridge}
 		return nil
 	})
 	if err != nil {
@@ -485,25 +588,54 @@ WHERE token_hash = ? AND purpose = 'signin' FOR UPDATE`, tokenHash); err != nil 
 	return res, nil
 }
 
-// RootSessionLive reports whether sid is a live root session of the user opened after notBefore
-// (now minus the root session's absolute lifetime): a root session is never renewed.
-func (s *Store) RootSessionLive(ctx context.Context, sid string, userID int64, notBefore time.Time) (bool, error) {
+// RootSession is a live root session: its device chain, COALESCE(parent_sid, sid), and whether it
+// was opened by the bridge from a team session (the only root sessions with a parent_sid).
+type RootSession struct {
+	Chain   string
+	Bridged bool
+}
+
+type rootSessionRow struct {
+	Chain       string         `db:"chain"`
+	Bridged     bool           `db:"bridged"`
+	HeadAud     sql.NullString `db:"head_aud"`
+	HeadCreated sql.NullTime   `db:"head_created"`
+	HeadRevoked sql.NullTime   `db:"head_revoked"`
+}
+
+// RootSessionChain reports whether sid is a live root session of the user: unrevoked and live within
+// l (opened less than the root session's absolute lifetime ago: a root session is never renewed).
+// A bridged one also needs the head of its chain present, unrevoked and live within l: ending the
+// device's first session ends the root the bridge opened from it.
+func (s *Store) RootSessionChain(ctx context.Context, sid string, userID int64, l SessionLiveness) (RootSession, bool, error) {
 	if sid == "" || userID <= 0 {
-		return false, nil
+		return RootSession{}, false, nil
 	}
-	var n int
-	if err := s.db.GetContext(ctx, &n, `SELECT COUNT(*) FROM user_session
-WHERE sid = ? AND user_id = ? AND aud = 'root' AND revoked_at IS NULL AND created_at > ?`, sid, userID, notBefore.UTC()); err != nil {
-		return false, fmt.Errorf("platformstore: root session: %w", err)
+	var rows []rootSessionRow
+	if err := s.db.SelectContext(ctx, &rows, `SELECT COALESCE(s.parent_sid, s.sid) AS chain, s.parent_sid IS NOT NULL AS bridged,
+  h.aud AS head_aud, h.created_at AS head_created, h.revoked_at AS head_revoked
+FROM user_session s
+LEFT JOIN user_session h ON h.sid = s.parent_sid AND h.user_id = s.user_id
+WHERE s.sid = ? AND s.user_id = ? AND s.aud = 'root' AND s.revoked_at IS NULL AND s.created_at > ?`,
+		sid, userID, l.RootNotBefore.UTC()); err != nil {
+		return RootSession{}, false, fmt.Errorf("platformstore: root session: %w", err)
 	}
-	return n > 0, nil
+	if len(rows) == 0 {
+		return RootSession{}, false, nil
+	}
+	r := rows[0]
+	if r.Bridged && (!r.HeadAud.Valid || r.HeadRevoked.Valid || !l.live(r.HeadAud.String, r.HeadCreated.Time)) {
+		return RootSession{}, false, nil
+	}
+	return RootSession{Chain: r.Chain, Bridged: r.Bridged}, true, nil
 }
 
 // SignOutRoot ends a root session and everything opened from it, in one transaction: the account
 // FOR UPDATE first (so a hand-off or sign-in exchange of the same account, which holds it FOR
 // SHARE, either commits before and its session is found here, or starts after and finds its code
 // spent), then the root session and every session whose parent_sid is it (revoked), then its unused
-// hand-off and sign-in codes (expired). Returns the revoked sids for the edge cache.
+// hand-off and sign-in codes and the Google connects its sessions started (expired). Returns the
+// revoked sids for the edge cache.
 func (s *Store) SignOutRoot(ctx context.Context, sid string, userID int64, now time.Time) ([]string, error) {
 	now = now.UTC()
 	if sid == "" || userID <= 0 {
@@ -511,30 +643,50 @@ func (s *Store) SignOutRoot(ctx context.Context, sid string, userID int64, now t
 	}
 	var sids []string
 	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+		sids = nil
 		if _, err := lockUserByID(ctx, tx, userID); err != nil {
 			if errors.Is(err, ErrUserNotFound) {
 				return nil
 			}
 			return err
 		}
-		sids = nil
-		if err := tx.SelectContext(ctx, &sids, `SELECT sid FROM user_session
-WHERE user_id = ? AND (sid = ? OR parent_sid = ?) AND revoked_at IS NULL FOR UPDATE`, userID, sid, sid); err != nil {
-			return fmt.Errorf("platformstore: root sign-out: sessions: %w", err)
-		}
-		if len(sids) > 0 {
-			if _, err := tx.ExecContext(ctx, `UPDATE user_session SET revoked_at = ?
-WHERE user_id = ? AND (sid = ? OR parent_sid = ?) AND revoked_at IS NULL`, now, userID, sid, sid); err != nil {
-				return fmt.Errorf("platformstore: root sign-out: revoke: %w", err)
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE email_token SET used_at = ?
-WHERE user_id = ? AND parent_sid = ? AND purpose IN ('handoff', 'signin') AND used_at IS NULL`, now, userID, sid); err != nil {
-			return fmt.Errorf("platformstore: root sign-out: codes: %w", err)
-		}
-		return nil
+		var err error
+		sids, err = revokeChainTx(ctx, tx, userID, sid, now)
+		return err
 	})
 	if err != nil {
+		return nil, err
+	}
+	return sids, nil
+}
+
+// revokeChainTx ends the device chain whose root is sid: the session sid and every session whose
+// parent_sid is it (revoked), then the unused hand-off and sign-in codes it issued and the Google
+// connects in flight its sessions started (expired; another device's connect is left alone). Returns
+// the revoked sids for the edge cache. Inside the caller's transaction, which holds the account FOR
+// UPDATE.
+func revokeChainTx(ctx context.Context, tx *sqlx.Tx, userID int64, sid string, now time.Time) ([]string, error) {
+	now = now.UTC()
+	if _, err := tx.ExecContext(ctx, `UPDATE user_session SET rights_revoked_at = NULL
+WHERE user_id = ? AND (sid = ? OR parent_sid = ?) AND rights_revoked_at IS NOT NULL`, userID, sid, sid); err != nil {
+		return nil, fmt.Errorf("platformstore: device sign-out: rights marks: %w", err)
+	}
+	var sids []string
+	if err := tx.SelectContext(ctx, &sids, `SELECT sid FROM user_session
+WHERE user_id = ? AND (sid = ? OR parent_sid = ?) AND revoked_at IS NULL FOR UPDATE`, userID, sid, sid); err != nil {
+		return nil, fmt.Errorf("platformstore: device sign-out: sessions: %w", err)
+	}
+	if len(sids) > 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE user_session SET revoked_at = ?
+WHERE user_id = ? AND (sid = ? OR parent_sid = ?) AND revoked_at IS NULL`, now, userID, sid, sid); err != nil {
+			return nil, fmt.Errorf("platformstore: device sign-out: revoke: %w", err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE email_token SET used_at = ?
+WHERE user_id = ? AND parent_sid = ? AND purpose IN ('handoff', 'signin') AND used_at IS NULL`, now, userID, sid); err != nil {
+		return nil, fmt.Errorf("platformstore: device sign-out: codes: %w", err)
+	}
+	if err := expireChainLinkFlowsTx(ctx, tx, userID, sid, false, now); err != nil {
 		return nil, err
 	}
 	return sids, nil

@@ -25,7 +25,7 @@ func TestProviderSignInToNewTeam(t *testing.T) {
 	}
 	exchange := func(code string) string {
 		t.Helper()
-		ex, err := f.svc.ExchangeSignInCode(ctx, &auth.ExchangeSignInCodeRequest{Code: code})
+		ex, err := f.svc.ExchangeSignInCode(ctx, f.boundSignIn(t, code))
 		if err != nil || ex.GetToken() == "" {
 			t.Fatalf("exchange = %v, %v", ex, err)
 		}
@@ -45,11 +45,11 @@ func TestProviderSignInToNewTeam(t *testing.T) {
 	if code == "" || key != "" {
 		t.Fatalf("new account: key %q", key)
 	}
-	ex, err := f.svc.ExchangeSignInCode(ctx, &auth.ExchangeSignInCodeRequest{Code: code})
+	ex, err := f.svc.ExchangeSignInCode(ctx, f.boundSignIn(t, code))
 	if err != nil || ex.GetToken() == "" || len(ex.GetTeams()) != 0 || ex.GetEnterTeamSlug() != "" {
 		t.Fatalf("exchange = %v, %v", ex, err)
 	}
-	_, err = f.svc.ExchangeSignInCode(ctx, &auth.ExchangeSignInCodeRequest{Code: code})
+	_, err = f.svc.ExchangeSignInCode(ctx, &auth.ExchangeSignInCodeRequest{Code: code, Verifier: hsVerifier})
 	wantCode(t, err, codes.InvalidArgument, "code exchanged twice")
 	root := ex.GetToken()
 
@@ -60,6 +60,7 @@ func TestProviderSignInToNewTeam(t *testing.T) {
 	}
 	second := exchange(again)
 	late, _ := f.svc.CompleteProviderSignIn(ctx, google("g-o1", email, true)) // exchanged after 60 s below
+	lateReq := f.boundSignIn(t, late)
 
 	my, err := f.svc.ListMyTeams(ctx, root, &auth.ListMyTeamsRequest{})
 	if err != nil || my.GetEmail() != email || !my.GetCanCreateTeam() || !my.GetTermsNeeded() || len(my.GetTeams()) != 0 {
@@ -94,18 +95,19 @@ func TestProviderSignInToNewTeam(t *testing.T) {
 		}
 	}
 
-	// Sign-out is account-wide, including the other root session.
+	// Log out ends this device only: the other root session stays.
 	if _, err := f.svc.SignOut(ctx, second, false); err != nil {
 		t.Fatal(err)
 	}
 	_, err = f.svc.ListMyTeams(ctx, second, &auth.ListMyTeamsRequest{})
 	wantCode(t, err, codes.Unauthenticated, "your teams after the root sign-out")
-	_, err = f.svc.ListMyTeams(ctx, root, &auth.ListMyTeamsRequest{})
-	wantCode(t, err, codes.Unauthenticated, "other root after account sign-out")
+	if _, err = f.svc.ListMyTeams(ctx, root, &auth.ListMyTeamsRequest{}); err != nil {
+		t.Fatalf("other root after this device's log out: %v", err)
+	}
 
 	// A code dies after 60 s.
 	f.clock = f.clock.Add(SignInCodeTTL + time.Second)
-	_, err = f.svc.ExchangeSignInCode(ctx, &auth.ExchangeSignInCodeRequest{Code: late})
+	_, err = f.svc.ExchangeSignInCode(ctx, lateReq)
 	wantCode(t, err, codes.InvalidArgument, "code after 60 s")
 
 	// 30 days after the sign-in the root session is over, though the token itself is still valid.
@@ -114,7 +116,7 @@ func TestProviderSignInToNewTeam(t *testing.T) {
 	wantCode(t, err, codes.Unauthenticated, "your teams after 30 days")
 	_, err = f.svc.CreateTeam(ctx, root, &auth.CreateTeamRequest{TeamName: "Late", TeamSlug: "late-o1", TermsAccepted: true})
 	wantCode(t, err, codes.Unauthenticated, "new team after 30 days")
-	_, err = f.svc.IssueHandoff(ctx, root, &auth.IssueHandoffRequest{TeamSlug: "studio-o1"})
+	_, err = f.svc.IssueHandoff(ctx, root, &auth.IssueHandoffRequest{TeamSlug: "studio-o1", Challenge: hsChallenge})
 	wantCode(t, err, codes.Unauthenticated, "hand-off after 30 days")
 }
 
@@ -131,7 +133,7 @@ func TestRevokedTokenCannotSignOutFreshSessions(t *testing.T) {
 		if code == "" || key != "" {
 			t.Fatalf("provider completion = code %d bytes, key %q", len(code), key)
 		}
-		ex, err := f.svc.ExchangeSignInCode(ctx, &auth.ExchangeSignInCodeRequest{Code: code})
+		ex, err := f.svc.ExchangeSignInCode(ctx, f.boundSignIn(t, code))
 		if err != nil || ex.GetToken() == "" {
 			t.Fatalf("provider exchange = %v, %v", ex, err)
 		}
@@ -165,7 +167,7 @@ VALUES ('delivered+b3op@resend.dev', 'o1op', '!x', 'active', 1, UTC_TIMESTAMP(3)
 	if key != "" {
 		t.Fatalf("apple sign-in: %q", key)
 	}
-	ex, err := f.svc.ExchangeSignInCode(ctx, &auth.ExchangeSignInCodeRequest{Code: code})
+	ex, err := f.svc.ExchangeSignInCode(ctx, f.boundSignIn(t, code))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,4 +188,49 @@ VALUES ('delivered+b3op@resend.dev', 'o1op', '!x', 'active', 1, UTC_TIMESTAMP(3)
 		Email: "delivered+b3op@resend.dev", EmailVerified: true, EmailAuthoritative: true}); code != "" || key != KeyUsePassword {
 		t.Fatalf("operator: code %d bytes, key %q", len(code), key)
 	}
+}
+
+// boundSignIn binds a provider completion's code to this test's browser, as the callback does
+// before the code leaves the server, and answers the exchange request that browser sends.
+func (f *flow) boundSignIn(t *testing.T, code string) *auth.ExchangeSignInCodeRequest {
+	t.Helper()
+	if err := f.svc.BindSignInCode(ctxFrom("10.7.0.250", ""), code, hsChallenge); err != nil {
+		t.Fatalf("bind the sign-in code: %v", err)
+	}
+	return &auth.ExchangeSignInCodeRequest{Code: code, Verifier: hsVerifier}
+}
+
+// A provider code is spent only by the browser that started the flow: unbound it never is (with or
+// without a verifier), bound it is not without the verifier or with another browser's, and stays
+// for its own; a bind that cannot happen spends it.
+func TestProviderCodeNeedsItsBrowser(t *testing.T) {
+	f := newFlow(t)
+	ctx := ctxFrom("10.7.0.3", "")
+	in := platformstore.ProviderSignIn{Provider: platformstore.ProviderGoogle, Subject: "g-bound",
+		Email: "delivered+bound@resend.dev", EmailVerified: true, EmailAuthoritative: true}
+	code, key := f.svc.CompleteProviderSignIn(ctx, in)
+	if code == "" || key != "" {
+		t.Fatalf("completion: key %q", key)
+	}
+	other, _ := pkce(t)
+	for _, v := range []string{"", hsVerifier} {
+		_, err := f.svc.ExchangeSignInCode(ctx, &auth.ExchangeSignInCodeRequest{Code: code, Verifier: v})
+		wantCode(t, err, codes.InvalidArgument, "an unbound code")
+	}
+	req := f.boundSignIn(t, code)
+	for _, v := range []string{"", other} {
+		_, err := f.svc.ExchangeSignInCode(ctx, &auth.ExchangeSignInCodeRequest{Code: code, Verifier: v})
+		wantCode(t, err, codes.InvalidArgument, "a bound code without its verifier")
+	}
+	if ex, err := f.svc.ExchangeSignInCode(ctx, req); err != nil || ex.GetToken() == "" {
+		t.Fatalf("its own browser: %v, %v", ex, err)
+	}
+	// A second bind of a fresh code (another flow's) fails and spends it.
+	again, _ := f.svc.CompleteProviderSignIn(ctx, in)
+	f.boundSignIn(t, again)
+	if err := f.svc.BindSignInCode(ctx, again, hsChallenge); err == nil {
+		t.Fatal("a code bound twice")
+	}
+	_, err := f.svc.ExchangeSignInCode(ctx, &auth.ExchangeSignInCodeRequest{Code: again, Verifier: hsVerifier})
+	wantCode(t, err, codes.InvalidArgument, "a code whose second bind failed")
 }

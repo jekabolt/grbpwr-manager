@@ -2219,6 +2219,10 @@ type (
 		SetAccountPermissions(ctx context.Context, username string, isSuper bool, perms []entity.AdminPermission) error
 		// SetAccountDisabled toggles whether an account may authenticate or use existing tokens.
 		SetAccountDisabled(ctx context.Context, username string, disabled bool) error
+		// SetAccountRole writes a team member's role (the super flag) under the row's lock: a promotion
+		// keeps the per-section rows behind the flag, a step down gives them back, or writes fallback
+		// when there are none; disabled and join_pending stay. false = no such account.
+		SetAccountRole(ctx context.Context, username string, isSuper bool, fallback []entity.AdminPermission) (bool, error)
 		DeleteAdmin(ctx context.Context, username string) error
 		ChangePassword(ctx context.Context, un, newHash string) error
 		PasswordHashByUsername(ctx context.Context, un string) (string, error)
@@ -2720,6 +2724,15 @@ type (
 
 		ListCountries(ctx context.Context, activeOnly bool) ([]entity.Country, error)
 		SetCountryActive(ctx context.Context, code string, active bool, expectedVersion int64) (int64, error)
+
+		// Already-used values of a free-text column group, folded by normalisation key and ranked
+		// against query (entity.RankUsedValues); limit is clamped to [1, 50], 0 = 20.
+		ListUsedValues(ctx context.Context, group entity.UsedValueGroup, query string, limit int) ([]entity.UsedValue, error)
+		// RenameUsedValue rewrites every spelling of key(from) to `to` across the group's columns in
+		// one transaction; frozen places are skipped and counted.
+		RenameUsedValue(ctx context.Context, group entity.UsedValueGroup, from, to, actor string) (entity.UsedValueRenameResult, error)
+		// Colourway display name + main hex (entity.ColorwayMainHex) for read-only labels.
+		ColorwayFacesByID(ctx context.Context, ids []int) (map[int]entity.ColorwayFace, error)
 	}
 
 	// DB represents database interface.

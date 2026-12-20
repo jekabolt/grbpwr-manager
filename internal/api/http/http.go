@@ -1130,24 +1130,47 @@ func newAdminServeMux() *runtime.ServeMux {
 			}
 		}),
 		runtime.WithMarshalerOption(runtime.MIMEWildcard, newAdminJSONMarshaler()),
-		runtime.WithErrorHandler(redactVoiceDecodeError),
+		runtime.WithErrorHandler(redactBodyDecodeError),
 	)
 }
 
 // voiceGatewayPath is TranscribeVoice's REST path (admin.proto). Its body is a whole recording.
 const voiceGatewayPath = "/api/admin/ai/voice"
 
-// redactVoiceDecodeError keeps a recording out of the error body: protojson quotes the offending
-// token when a `bytes` field is not valid base64, and for TranscribeVoice that token is the audio.
-// Only the gateway's own decode failure (its text starts "proto:") on that one path is replaced;
-// every other error goes to the default handler unchanged.
-func redactVoiceDecodeError(ctx context.Context, mux *runtime.ServeMux, m runtime.Marshaler, w http.ResponseWriter, r *http.Request, err error) {
-	if r != nil && r.URL != nil && r.URL.Path == voiceGatewayPath {
-		if st, ok := status.FromError(err); ok && st.Code() == codes.InvalidArgument && strings.HasPrefix(st.Message(), "proto:") {
+// setAiProviderKeyMethod is the gRPC method whose body is a provider key (write-only, admin.proto).
+const setAiProviderKeyMethod = "/admin.AdminService/SetAiProviderKey"
+
+// errKeyBodyUnreadable is the one text a provider key body that does not decode answers with.
+const errKeyBodyUnreadable = "key could not be read"
+
+// redactBodyDecodeError keeps a secret body out of the error answer. The gateway decodes a body
+// before the call ever reaches the server (and its guard), and on a failure answers with the
+// decoder's own text, which quotes the offending token: for TranscribeVoice that token is the audio,
+// for SetAiProviderKey (a JSON string sent in place of the object, say) it is the key itself.
+//   - TranscribeVoice, by its path: the gateway's own decode failure (text "proto:…") is replaced.
+//   - SetAiProviderKey, by the method the gateway resolved (runtime.RPCMethod, so no spelling of
+//     the path gets past it) and whoever calls it (a console token, a team's super before AI was
+//     console-only): every InvalidArgument without the server's field detail is the gateway's own
+//     (a body or path decode) and is replaced. The server's refusals carry a field detail and pass
+//     as they are (none quotes the value); a field-less one, should a store check ever raise it,
+//     gets the constant too: a 400 that says less, never one that says the key.
+//
+// Every other error goes to the default handler unchanged.
+func redactBodyDecodeError(ctx context.Context, mux *runtime.ServeMux, m runtime.Marshaler, w http.ResponseWriter, r *http.Request, err error) {
+	if st, ok := status.FromError(err); ok && st.Code() == codes.InvalidArgument {
+		switch {
+		case r != nil && r.URL != nil && r.URL.Path == voiceGatewayPath && strings.HasPrefix(st.Message(), "proto:"):
 			err = status.Error(codes.InvalidArgument, "recording could not be read")
+		case isSetAiProviderKey(ctx) && len(st.Details()) == 0:
+			err = status.Error(codes.InvalidArgument, errKeyBodyUnreadable)
 		}
 	}
 	runtime.DefaultHTTPErrorHandler(ctx, mux, m, w, r, err)
+}
+
+func isSetAiProviderKey(ctx context.Context) bool {
+	method, ok := runtime.RPCMethod(ctx)
+	return ok && method == setAiProviderKeyMethod
 }
 
 // forwardRequestID hands the HTTP request id to the gRPC call as metadata, so a panic or error
@@ -1398,6 +1421,8 @@ func (s *Server) Start(ctx context.Context,
 			b.UsePlatform(st, cfg)
 			// A member removed or re-roled is refused on the next call, not after the cache TTL.
 			adminServer.SetSessionInvalidator(b.InvalidateSession)
+			// A team #1 member's legacy tokens (no session) die with the same change.
+			adminServer.SetCredentialsInvalidator(b.InvalidateCredentials)
 		}
 		authServer.SetEdge(b)
 	}
@@ -1451,6 +1476,9 @@ func (s *Server) Start(ctx context.Context,
 				// After auth (the caller is resolved): GetTechCard and tech-card writes stamp the
 				// caller's «recent techcards» row, best-effort, once the handler has succeeded.
 				adminServer.RecentTechCardsUnary(),
+				// After auth (the team's DB is bound): the read-only colourway display name + main hex
+				// on production / packing / storefront messages that carry only the id or SKU.
+				adminServer.ColorwayFacesUnary(),
 				// Private team files (X13): signed urls out, the signature cut off what comes back in.
 				s.fileURLUnary(),
 				// Innermost: an upload over the team's storage cap is one code, not a 500.

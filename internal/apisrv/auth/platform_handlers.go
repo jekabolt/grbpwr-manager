@@ -152,6 +152,35 @@ func (s *Server) SignOut(ctx context.Context, req *auth.SignOutRequest) (*auth.S
 	return svc.SignOut(ctx, bearer(ctx), req.GetDevice())
 }
 
+func (s *Server) RefreshTeamSession(ctx context.Context, _ *auth.RefreshTeamSessionRequest) (*auth.RefreshTeamSessionResponse, error) {
+	svc, err := s.identity()
+	if err != nil {
+		return nil, err
+	}
+	requested, err := s.requestedTeamID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return svc.RefreshTeamSession(ctx, bearer(ctx), requested)
+}
+
+// requestedTeamID is the team the request names (Host / X-Team, as every team call resolves it), 0
+// for none; RefreshTeamSession refuses a token of any other team, and a request that names none. A
+// refused address is unauthenticated, like a dead token.
+func (s *Server) requestedTeamID(ctx context.Context) (int64, error) {
+	if s.edge == nil {
+		return 0, nil
+	}
+	team, named, err := s.edge.RequestedTeam(ctx, grpcHost(ctx), tenant.HeaderSlug(ctx))
+	if err != nil {
+		return 0, status.Error(codes.Unauthenticated, "unauthorized")
+	}
+	if !named {
+		return 0, nil
+	}
+	return team.ID, nil
+}
+
 func (s *Server) RequestPasswordReset(ctx context.Context, req *auth.RequestPasswordResetRequest) (*auth.RequestPasswordResetResponse, error) {
 	svc, err := s.identity()
 	if err != nil {
@@ -216,6 +245,14 @@ func (s *Server) ExchangeSignInCode(ctx context.Context, req *auth.ExchangeSignI
 	return svc.ExchangeSignInCode(ctx, req)
 }
 
+func (s *Server) IssueRootSignInCode(ctx context.Context, req *auth.IssueRootSignInCodeRequest) (*auth.IssueRootSignInCodeResponse, error) {
+	svc, err := s.identity()
+	if err != nil {
+		return nil, err
+	}
+	return svc.IssueRootSignInCode(ctx, bearer(ctx), req)
+}
+
 func (s *Server) SetTeamLogo(ctx context.Context, req *auth.SetTeamLogoRequest) (*auth.SetTeamLogoResponse, error) {
 	svc, err := s.identity()
 	if err != nil {
@@ -256,6 +293,22 @@ func (s *Server) ChangeMyPassword(ctx context.Context, req *auth.ChangeMyPasswor
 		return nil, err
 	}
 	return svc.ChangeMyPassword(ctx, bearer(ctx), req)
+}
+
+func (s *Server) AddMyEmail(ctx context.Context, req *auth.AddMyEmailRequest) (*auth.AddMyEmailResponse, error) {
+	svc, err := s.identity()
+	if err != nil {
+		return nil, err
+	}
+	return svc.AddMyEmail(ctx, bearer(ctx), req)
+}
+
+func (s *Server) ConfirmMyEmail(ctx context.Context, req *auth.ConfirmMyEmailRequest) (*auth.ConfirmMyEmailResponse, error) {
+	svc, err := s.identity()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ConfirmMyEmail(ctx, bearer(ctx), req)
 }
 
 func (s *Server) ListMySessions(ctx context.Context, req *auth.ListMySessionsRequest) (*auth.ListMySessionsResponse, error) {
@@ -356,4 +409,12 @@ func (s *Server) OperatorVerify(ctx context.Context, req *auth.OperatorVerifyReq
 		return nil, err
 	}
 	return svc.OperatorVerify(ctx, req)
+}
+
+func (s *Server) AcceptMyInvite(ctx context.Context, req *auth.AcceptMyInviteRequest) (*auth.AcceptMyInviteResponse, error) {
+	svc, err := s.identity()
+	if err != nil {
+		return nil, err
+	}
+	return svc.AcceptMyInvite(ctx, bearer(ctx), req)
 }

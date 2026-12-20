@@ -11,7 +11,7 @@ import (
 
 var _ = context.Background
 
-// ---- admin (529 rpc) ----
+// ---- admin (536 rpc) ----
 
 func (c *Client) AccrueCorporationTax(ctx context.Context, in *admin.AccrueCorporationTaxRequest) (*admin.AccrueCorporationTaxResponse, error) {
 	out := new(admin.AccrueCorporationTaxResponse)
@@ -2021,6 +2021,14 @@ func (c *Client) LabelLibraryItems(ctx context.Context, in *admin.LabelLibraryIt
 	return out, nil
 }
 
+func (c *Client) LeaveTeam(ctx context.Context, in *admin.LeaveTeamRequest) (*admin.LeaveTeamResponse, error) {
+	out := new(admin.LeaveTeamResponse)
+	if err := c.call(ctx, "POST", "/api/admin/team/leave", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *Client) LinkFileTopicStyle(ctx context.Context, in *admin.LinkFileTopicStyleRequest) (*admin.LinkFileTopicStyleResponse, error) {
 	out := new(admin.LinkFileTopicStyleResponse)
 	if err := c.call(ctx, "POST", "/api/admin/files/projects/styles/link", in, out); err != nil {
@@ -2669,6 +2677,14 @@ func (c *Client) ListTechCards(ctx context.Context, in *admin.ListTechCardsReque
 	return out, nil
 }
 
+func (c *Client) ListUsedValues(ctx context.Context, in *admin.ListUsedValuesRequest) (*admin.ListUsedValuesResponse, error) {
+	out := new(admin.ListUsedValuesResponse)
+	if err := c.call(ctx, "GET", "/api/admin/used-values", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *Client) ListVariantSeconds(ctx context.Context, in *admin.ListVariantSecondsRequest) (*admin.ListVariantSecondsResponse, error) {
 	out := new(admin.ListVariantSecondsResponse)
 	if err := c.call(ctx, "GET", "/api/admin/colorways/{colorway_id}/seconds", in, out); err != nil {
@@ -2936,6 +2952,14 @@ func (c *Client) RenameFileTopic(ctx context.Context, in *admin.RenameFileTopicR
 func (c *Client) RenameLibraryFolder(ctx context.Context, in *admin.RenameLibraryFolderRequest) (*admin.RenameLibraryFolderResponse, error) {
 	out := new(admin.RenameLibraryFolderResponse)
 	if err := c.call(ctx, "POST", "/api/admin/library/folders/rename", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) RenameUsedValue(ctx context.Context, in *admin.RenameUsedValueRequest) (*admin.RenameUsedValueResponse, error) {
+	out := new(admin.RenameUsedValueResponse)
+	if err := c.call(ctx, "POST", "/api/admin/used-values/rename", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -3232,6 +3256,14 @@ func (c *Client) SendCampaignNow(ctx context.Context, in *admin.SendCampaignNowR
 func (c *Client) SendMemberEmail(ctx context.Context, in *admin.SendMemberEmailRequest) (*admin.SendMemberEmailResponse, error) {
 	out := new(admin.SendMemberEmailResponse)
 	if err := c.call(ctx, "POST", "/api/admin/members/{user_id}/email", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) SendTeamMemberPasswordReset(ctx context.Context, in *admin.SendTeamMemberPasswordResetRequest) (*admin.SendTeamMemberPasswordResetResponse, error) {
+	out := new(admin.SendTeamMemberPasswordResetResponse)
+	if err := c.call(ctx, "POST", "/api/admin/team/members/{username}/password-reset", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -3549,9 +3581,33 @@ func (c *Client) SetTeamBrand(ctx context.Context, in *admin.SetTeamBrandRequest
 	return out, nil
 }
 
+func (c *Client) SetTeamInviteAccess(ctx context.Context, in *admin.SetTeamInviteAccessRequest) (*admin.SetTeamInviteAccessResponse, error) {
+	out := new(admin.SetTeamInviteAccessResponse)
+	if err := c.call(ctx, "POST", "/api/admin/team/invites/{invite_ref}/access", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) SetTeamJoinLinkEnabled(ctx context.Context, in *admin.SetTeamJoinLinkEnabledRequest) (*admin.SetTeamJoinLinkEnabledResponse, error) {
+	out := new(admin.SetTeamJoinLinkEnabledResponse)
+	if err := c.call(ctx, "POST", "/api/admin/team/join-link/enabled", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *Client) SetTeamMemberAccess(ctx context.Context, in *admin.SetTeamMemberAccessRequest) (*admin.SetTeamMemberAccessResponse, error) {
 	out := new(admin.SetTeamMemberAccessResponse)
 	if err := c.call(ctx, "POST", "/api/admin/team/members/{username}/access", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) SetTeamMemberPassword(ctx context.Context, in *admin.SetTeamMemberPasswordRequest) (*admin.SetTeamMemberPasswordResponse, error) {
+	out := new(admin.SetTeamMemberPasswordResponse)
+	if err := c.call(ctx, "POST", "/api/admin/team/members/{username}/password", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -4245,11 +4301,27 @@ func (c *Client) VoidShippingLabel(ctx context.Context, in *admin.VoidShippingLa
 	return out, nil
 }
 
-// ---- auth (40 rpc) ----
+// ---- auth (45 rpc) ----
 
 func (c *Client) AuthAcceptInvite(ctx context.Context, in *auth.AcceptInviteRequest) (*auth.AcceptInviteResponse, error) {
 	out := new(auth.AcceptInviteResponse)
 	if err := c.call(ctx, "POST", "/api/auth/accept-invite", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) AuthAcceptMyInvite(ctx context.Context, in *auth.AcceptMyInviteRequest) (*auth.AcceptMyInviteResponse, error) {
+	out := new(auth.AcceptMyInviteResponse)
+	if err := c.call(ctx, "POST", "/api/auth/accept-my-invite", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) AuthAddMyEmail(ctx context.Context, in *auth.AddMyEmailRequest) (*auth.AddMyEmailResponse, error) {
+	out := new(auth.AddMyEmailResponse)
+	if err := c.call(ctx, "POST", "/api/auth/add-my-email", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -4282,6 +4354,14 @@ func (c *Client) AuthCheckTeamSlug(ctx context.Context, in *auth.CheckTeamSlugRe
 func (c *Client) AuthConfirmJoinCode(ctx context.Context, in *auth.ConfirmJoinCodeRequest) (*auth.ConfirmJoinCodeResponse, error) {
 	out := new(auth.ConfirmJoinCodeResponse)
 	if err := c.call(ctx, "POST", "/api/auth/confirm-join-code", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) AuthConfirmMyEmail(ctx context.Context, in *auth.ConfirmMyEmailRequest) (*auth.ConfirmMyEmailResponse, error) {
+	out := new(auth.ConfirmMyEmailResponse)
+	if err := c.call(ctx, "POST", "/api/auth/confirm-my-email", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -4367,9 +4447,25 @@ func (c *Client) AuthGetSignInOptions(ctx context.Context, in *auth.GetSignInOpt
 	return out, nil
 }
 
+func (c *Client) AuthGetTeamCard(ctx context.Context, in *auth.GetTeamCardRequest) (*auth.GetTeamCardResponse, error) {
+	out := new(auth.GetTeamCardResponse)
+	if err := c.call(ctx, "POST", "/api/auth/get-team-card", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *Client) AuthIssueHandoff(ctx context.Context, in *auth.IssueHandoffRequest) (*auth.IssueHandoffResponse, error) {
 	out := new(auth.IssueHandoffResponse)
 	if err := c.call(ctx, "POST", "/api/auth/issue-handoff", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) AuthIssueRootSignInCode(ctx context.Context, in *auth.IssueRootSignInCodeRequest) (*auth.IssueRootSignInCodeResponse, error) {
+	out := new(auth.IssueRootSignInCodeResponse)
+	if err := c.call(ctx, "POST", "/api/auth/issue-root-sign-in-code", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil

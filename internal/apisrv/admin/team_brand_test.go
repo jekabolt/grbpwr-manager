@@ -203,6 +203,20 @@ func (r *adminRow) wire(adm *mocks.MockAdmin) {
 			r.super, r.perms = super, perms
 			return nil
 		}).Maybe()
+	// As the store: the super flag; the rights stay behind it, a step down of a row with none writes
+	// the fallback; never enabled.
+	adm.EXPECT().SetAccountRole(mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+		func(_ context.Context, _ string, super bool, fallback []entity.AdminPermission) (bool, error) {
+			if !r.exists {
+				return false, nil
+			}
+			r.log = append(r.log, "role")
+			if r.super && !super && len(r.perms) == 0 {
+				r.perms = fallback
+			}
+			r.super = super
+			return true, nil
+		}).Maybe()
 	adm.EXPECT().AddAccount(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
 		func(_ context.Context, _ string, _ string, super bool, perms []entity.AdminPermission) error {
 			r.log = append(r.log, "add")
@@ -211,9 +225,10 @@ func (r *adminRow) wire(adm *mocks.MockAdmin) {
 		}).Maybe()
 }
 
-// TestUnitApplyAccess: the access write is staged fail-closed — disabled with the new rights, sessions
-// revoked, enabled — and a failure anywhere leaves the row disabled; nothing is ever put back from a
-// value read before the write, and a retry ends enabled.
+// TestUnitApplyAccess: the access write is staged fail-closed under the control plane's lock —
+// disabled with the new rights, sessions revoked, enabled. A refusal under the lock writes nothing; a
+// failure after the stage leaves the row disabled; nothing is ever put back from a value read before
+// the write, and a retry ends enabled.
 func TestUnitApplyAccess(t *testing.T) {
 	newRights := []entity.AdminPermission{{Section: rbac.SectionTasks, Access: entity.AccessRead}}
 	broad := []entity.AdminPermission{{Section: rbac.SectionAccounts, Access: entity.AccessWrite}, {Section: rbac.SectionTasks, Access: entity.AccessWrite}}
@@ -222,6 +237,8 @@ func TestUnitApplyAccess(t *testing.T) {
 		row     *adminRow
 		ctx     context.Context
 		dropped []string
+		// creds: handles whose cached legacy credential generation was dropped.
+		creds   []string
 		evicted int
 	}
 	newWorld := func(t *testing.T, row *adminRow) *world {
@@ -231,20 +248,37 @@ func TestUnitApplyAccess(t *testing.T) {
 		row.wire(adm)
 		w := &world{s: &Server{repo: repo}, row: row}
 		w.s.SetSessionInvalidator(func(sid string) { w.dropped = append(w.dropped, sid) })
+		w.s.SetCredentialsInvalidator(func(h string) { w.creds = append(w.creds, h) })
 		w.s.SetAdminAuthInvalidator(func(string) { w.evicted++ })
 		team := tenant.Team{ID: 2, Slug: "acme", DBName: "lk_t_acme0001", Status: tenant.StatusActive}
 		w.ctx = tenant.With(context.Background(), team)
 		return w
 	}
-	revoked := func(log *[]string) func() (platformstore.MemberChange, error) {
-		return func() (platformstore.MemberChange, error) {
+	type revokeFn = func(stage func() error) (platformstore.MemberChange, error)
+	// revoked: every check passed under the lock; the stage runs, then the sessions go.
+	revoked := func(log *[]string) revokeFn {
+		return func(stage func() error) (platformstore.MemberChange, error) {
+			if err := stage(); err != nil {
+				return platformstore.MemberChange{}, err
+			}
 			*log = append(*log, "revoke")
 			return platformstore.MemberChange{Handle: "bob", RevokedSessions: []string{"s1"}}, nil
 		}
 	}
-	refused := func(log *[]string, err error) func() (platformstore.MemberChange, error) {
-		return func() (platformstore.MemberChange, error) {
-			*log = append(*log, "revoke")
+	// refused: a check under the lock refused — no stage.
+	refused := func(log *[]string, err error) revokeFn {
+		return func(func() error) (platformstore.MemberChange, error) {
+			*log = append(*log, "refused")
+			return platformstore.MemberChange{}, err
+		}
+	}
+	// failedAfter: the stage ran, then the transaction failed (a revoke or commit error).
+	failedAfter := func(log *[]string, err error) revokeFn {
+		return func(stage func() error) (platformstore.MemberChange, error) {
+			if serr := stage(); serr != nil {
+				return platformstore.MemberChange{}, serr
+			}
+			*log = append(*log, "failed")
 			return platformstore.MemberChange{}, err
 		}
 	}
@@ -262,14 +296,33 @@ func TestUnitApplyAccess(t *testing.T) {
 		require.False(t, w.row.super)
 		require.Equal(t, newRights, w.row.perms, "no accounts grant survives")
 		require.Equal(t, []string{"s1"}, w.dropped)
+		require.Equal(t, []string{"bob"}, w.creds, "a legacy token of the old rights is refused at once")
 		require.GreaterOrEqual(t, w.evicted, 2, "the staged disable and the enable are seen here at once")
 	})
 
-	t.Run("revoke refused: left disabled, then a retry ends enabled", func(t *testing.T) {
+	t.Run("refused under the lock: nothing written", func(t *testing.T) {
+		for err, want := range map[error]string{
+			platformstore.ErrTeamReadOnly:  "FailedPrecondition team_read_only",
+			platformstore.ErrCreatorTarget: "PermissionDenied creator",
+			platformstore.ErrNotOwner:      "PermissionDenied owner_only",
+			platformstore.ErrNotMember:     "NotFound not_member",
+		} {
+			w := newWorld(t, &adminRow{exists: true, perms: broad})
+			_, rerr := w.s.applyAccess(w.ctx, "bob", newRights, accessPlane{revoke: refused(&w.row.log, err), role: isMember(roleMember)})
+			require.Equal(t, want, refusal(rerr))
+			require.Equal(t, []string{"refused"}, w.row.log, "a guarded target's row is not touched")
+			require.False(t, w.row.disabled, want)
+			require.Equal(t, broad, w.row.perms, want)
+			require.Empty(t, w.dropped)
+			require.Empty(t, w.creds)
+		}
+	})
+
+	t.Run("failed after the stage: left disabled, then a retry ends enabled", func(t *testing.T) {
 		w := newWorld(t, &adminRow{exists: true, perms: broad})
-		_, err := w.s.applyAccess(w.ctx, "bob", newRights, accessPlane{revoke: refused(&w.row.log, platformstore.ErrTeamReadOnly), role: isMember(roleMember)})
-		require.Equal(t, "FailedPrecondition team_read_only", refusal(err))
-		require.Equal(t, []string{"read", "disable", "rights", "revoke"}, w.row.log)
+		_, err := w.s.applyAccess(w.ctx, "bob", newRights, accessPlane{revoke: failedAfter(&w.row.log, errors.New("boom")), role: isMember(roleMember)})
+		require.Equal(t, "Internal internal error", refusal(err))
+		require.Equal(t, []string{"read", "disable", "rights", "failed"}, w.row.log)
 		require.True(t, w.row.disabled, "fail closed: no live token of the old rights")
 		require.Equal(t, newRights, w.row.perms, "never put back")
 		require.Empty(t, w.dropped)
@@ -282,18 +335,11 @@ func TestUnitApplyAccess(t *testing.T) {
 		require.Equal(t, newRights, w.row.perms)
 	})
 
-	t.Run("an internal revoke error is the same", func(t *testing.T) {
-		w := newWorld(t, &adminRow{exists: true, perms: broad})
-		_, err := w.s.applyAccess(w.ctx, "bob", newRights, accessPlane{revoke: refused(&w.row.log, errors.New("boom")), role: isMember(roleMember)})
-		require.Equal(t, "Internal internal error", refusal(err))
-		require.True(t, w.row.disabled)
-	})
-
 	t.Run("stage fails: no revoke, left disabled", func(t *testing.T) {
 		w := newWorld(t, &adminRow{exists: true, perms: broad, failPerms: errors.New("boom")})
 		_, err := w.s.applyAccess(w.ctx, "bob", newRights, accessPlane{revoke: revoked(&w.row.log), role: isMember(roleMember)})
 		require.Equal(t, "Internal internal error", refusal(err))
-		require.Equal(t, []string{"read", "disable", "rights"}, w.row.log)
+		require.Equal(t, []string{"read", "disable", "rights"}, w.row.log, "no revoke after a failed stage")
 		require.True(t, w.row.disabled)
 		require.Equal(t, broad, w.row.perms)
 		require.GreaterOrEqual(t, w.evicted, 1, "the disable that landed is seen at once")
@@ -320,17 +366,14 @@ func TestUnitApplyAccess(t *testing.T) {
 		require.True(t, w2.row.disabled, "membership unconfirmed: fail closed")
 	})
 
-	t.Run("target became an owner: written as an owner from a fresh read", func(t *testing.T) {
+	t.Run("target became an owner: refused before any write, the owner's row kept", func(t *testing.T) {
 		w := newWorld(t, &adminRow{exists: true, super: true})
 		_, err := w.s.applyAccess(w.ctx, "bob", newRights, accessPlane{revoke: refused(&w.row.log, platformstore.ErrOwnerTarget), role: isMember(roleOwner)})
 		require.Equal(t, "FailedPrecondition owner_full", refusal(err))
+		require.Equal(t, []string{"refused"}, w.row.log)
 		require.True(t, w.row.super)
 		require.False(t, w.row.disabled)
-		w2 := newWorld(t, &adminRow{exists: true, super: true})
-		_, err = w2.s.applyAccess(w2.ctx, "bob", newRights, accessPlane{revoke: refused(&w2.row.log, platformstore.ErrOwnerTarget),
-			role: func() (string, bool, error) { return "", false, errors.New("boom") }})
-		require.Equal(t, "FailedPrecondition owner_full", refusal(err))
-		require.True(t, w2.row.disabled, "not confirmed an owner: stays disabled")
+		require.Empty(t, w.row.perms)
 	})
 
 	t.Run("no row: created with the rights, enabled only at the end", func(t *testing.T) {
@@ -344,7 +387,8 @@ func TestUnitApplyAccess(t *testing.T) {
 
 	t.Run("an unfinished join cannot enable the row mid-change", func(t *testing.T) {
 		w := newWorld(t, &adminRow{exists: true, disabled: true, joinPending: true})
-		_, err := w.s.applyAccess(w.ctx, "bob", newRights, accessPlane{revoke: func() (platformstore.MemberChange, error) {
+		_, err := w.s.applyAccess(w.ctx, "bob", newRights, accessPlane{revoke: func(stage func() error) (platformstore.MemberChange, error) {
+			require.NoError(t, stage())
 			require.False(t, w.row.joinPending, "join_pending cleared before the revoke")
 			return platformstore.MemberChange{Handle: "bob"}, nil
 		}, role: isMember(roleMember)})
@@ -355,8 +399,9 @@ func TestUnitApplyAccess(t *testing.T) {
 	t.Run("concurrent edits: last writer wins, no older state restored", func(t *testing.T) {
 		w := newWorld(t, &adminRow{exists: true, perms: broad})
 		narrow := []entity.AdminPermission{}
-		// A stages; B runs whole while A waits on the control plane; then A's revoke fails.
-		_, err := w.s.applyAccess(w.ctx, "bob", newRights, accessPlane{revoke: func() (platformstore.MemberChange, error) {
+		// A stages; B runs whole while A's transaction is still open; then A's revoke fails.
+		_, err := w.s.applyAccess(w.ctx, "bob", newRights, accessPlane{revoke: func(stage func() error) (platformstore.MemberChange, error) {
+			require.NoError(t, stage())
 			_, berr := w.s.applyAccess(w.ctx, "bob", narrow, accessPlane{revoke: revoked(&w.row.log), role: isMember(roleMember)})
 			require.NoError(t, berr)
 			return platformstore.MemberChange{}, errors.New("boom")
@@ -446,4 +491,120 @@ func TestTeamMembersOffGate(t *testing.T) {
 			require.Empty(t, res.Members[1].Permissions)
 		})
 	}
+}
+
+// TestUnitSettleRole: two role writes to one person race — the control plane commits both in one
+// order, the admins row may be written in the other. Whoever writes the row last reads the plane
+// after its write, so the row ends on the plane's role either way.
+func TestUnitSettleRole(t *testing.T) {
+	zones := []entity.AdminPermission{{Section: rbac.SectionModels, Access: entity.AccessWrite}}
+	fb := []entity.AdminPermission{{Section: rbac.SectionTasks, Access: entity.AccessWrite}}
+	newServer := func(t *testing.T, row *adminRow) (*Server, context.Context) {
+		adm := mocks.NewMockAdmin(t)
+		repo := mocks.NewMockRepository(t)
+		repo.EXPECT().Admin().Return(adm).Maybe()
+		row.wire(adm)
+		s := &Server{repo: repo}
+		s.SetAdminAuthInvalidator(func(string) {})
+		team := tenant.Team{ID: 2, Slug: "acme", DBName: "lk_t_acme0001", Status: tenant.StatusActive}
+		return s, tenant.With(context.Background(), team)
+	}
+	// plane: the control plane's current role of the person, read afresh each time.
+	type plane struct {
+		role  string
+		reads int
+		// onRead runs inside a read, before it answers: another request landing between this
+		// request's mirror write and its re-read.
+		onRead func()
+	}
+	reader := func(pl *plane) accessPlane {
+		return accessPlane{role: func() (string, bool, error) {
+			pl.reads++
+			if f := pl.onRead; f != nil {
+				pl.onRead = nil
+				f()
+			}
+			return pl.role, pl.role != "", nil
+		}}
+	}
+
+	t.Run("promotion paused before its mirror loses to a later step down", func(t *testing.T) {
+		row := &adminRow{exists: true, perms: zones}
+		s, ctx := newServer(t, row)
+		pl := &plane{role: roleOwner} // A: the plane took admin, A stops before its mirror
+		pl.role = roleMember          // B: the plane took team
+		require.NoError(t, s.settleRole(ctx, "bob", roleMember, fb, reader(pl)))
+		require.False(t, row.super)
+		// A wakes and writes its stale admin: the re-read turns the row back.
+		require.NoError(t, s.settleRole(ctx, "bob", roleOwner, fb, reader(pl)))
+		require.False(t, row.super, "the row follows the plane: team")
+		require.Equal(t, zones, row.perms, "the sections came back with the step down")
+	})
+
+	t.Run("step down paused before its mirror loses to a later promotion", func(t *testing.T) {
+		row := &adminRow{exists: true, super: true}
+		s, ctx := newServer(t, row)
+		pl := &plane{role: roleMember} // A: the plane took team, A stops before its mirror
+		pl.role = roleOwner            // B: the plane took admin
+		require.NoError(t, s.settleRole(ctx, "bob", roleOwner, fb, reader(pl)))
+		require.True(t, row.super)
+		require.NoError(t, s.settleRole(ctx, "bob", roleMember, fb, reader(pl)))
+		require.True(t, row.super, "the row follows the plane: admin")
+	})
+
+	t.Run("no access: a stale promotion undone leaves no sections", func(t *testing.T) {
+		row := &adminRow{exists: true}
+		s, ctx := newServer(t, row)
+		pl := &plane{role: roleMember} // A promoted, then B stepped down on the plane
+		require.NoError(t, s.settleRole(ctx, "bob", roleMember, fb, reader(pl)))
+		require.NoError(t, s.settleRole(ctx, "bob", roleOwner, fb, reader(pl)))
+		require.False(t, row.super)
+		require.Empty(t, row.perms, "the undo round grants nothing")
+	})
+
+	t.Run("a role change between the mirror write and the re-read", func(t *testing.T) {
+		row := &adminRow{exists: true, perms: zones}
+		s, ctx := newServer(t, row)
+		pl := &plane{role: roleOwner}
+		// A mirrored admin; B steps down on the plane and mirrors before A re-reads.
+		pl.onRead = func() {
+			pl.role = roleMember
+			require.NoError(t, s.settleRole(ctx, "bob", roleMember, fb, reader(pl)))
+		}
+		require.NoError(t, s.settleRole(ctx, "bob", roleOwner, fb, reader(pl)))
+		require.False(t, row.super)
+		require.Equal(t, zones, row.perms)
+	})
+
+	t.Run("no longer a member: the row is disabled", func(t *testing.T) {
+		row := &adminRow{exists: true, perms: zones}
+		s, ctx := newServer(t, row)
+		require.NoError(t, s.settleRole(ctx, "bob", roleOwner, fb, reader(&plane{})))
+		require.True(t, row.disabled)
+	})
+
+	t.Run("a role that never settles is an error", func(t *testing.T) {
+		row := &adminRow{exists: true, perms: zones}
+		s, ctx := newServer(t, row)
+		flip := roleMember
+		err := s.settleRole(ctx, "bob", roleOwner, fb, accessPlane{role: func() (string, bool, error) {
+			if row.super {
+				flip = roleMember
+			} else {
+				flip = roleOwner
+			}
+			return flip, true, nil
+		}})
+		require.Equal(t, codes.Internal, status.Code(err))
+	})
+
+	t.Run("a failed re-read is an error and disables nothing", func(t *testing.T) {
+		row := &adminRow{exists: true, perms: zones}
+		s, ctx := newServer(t, row)
+		err := s.settleRole(ctx, "bob", roleMember, fb, accessPlane{role: func() (string, bool, error) {
+			return "", false, errors.New("boom")
+		}})
+		require.Equal(t, codes.Internal, status.Code(err))
+		require.False(t, row.disabled)
+	})
 }

@@ -14,16 +14,20 @@ type platformHandle struct {
 	cfg   platformstore.Config
 	// invalidateSession drops one revoked sid from the edge's session cache (team_members.go).
 	invalidateSession func(sid string)
-	teamOneCreds      TeamOneCredentials
+	// invalidateCredentials drops a handle's cached legacy credential generation (team_members.go).
+	invalidateCredentials func(handle string)
+	teamOneCreds          TeamOneCredentials
 }
 
 // TeamOneCredentials is the auth server's control-plane side of team #1 admin credentials in teams
 // mode (internal/apisrv/auth.Server): the platform user linked through team #1 membership is the
 // authoritative password, the tenant admins row a mirror.
 type TeamOneCredentials interface {
-	// ResetTeamOnePassword: hash + credential generation + session revoke in the control plane,
-	// then the tenant mirror. FAILED_PRECONDITION for an account with no linked platform user.
-	ResetTeamOnePassword(ctx context.Context, username, hash string) error
+	// ResetTeamOnePassword: under the guard g (the team lock, the actor, an active membership, the
+	// creator guard) hash + credential generation + session revoke in the control plane, then the
+	// tenant mirror. FAILED_PRECONDITION for an account with no linked platform user; a guard refusal
+	// comes back as the platformstore error (peopleErr maps it).
+	ResetTeamOnePassword(ctx context.Context, g platformstore.AccountGuard, hash string) error
 	// LinkTeamOneAccount creates or links the control-plane account of a new team #1 admin;
 	// ALREADY_EXISTS when the handle belongs to a platform user outside team #1.
 	LinkTeamOneAccount(ctx context.Context, username, hash string, super bool) (int64, error)

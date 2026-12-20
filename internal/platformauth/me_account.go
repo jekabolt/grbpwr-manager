@@ -26,6 +26,7 @@ func errBadConfirm() error     { return status.Error(codes.InvalidArgument, "bad
 func errSoleOwner() error      { return status.Error(codes.FailedPrecondition, "sole_owner") }
 func errOperatorDelete() error { return status.Error(codes.FailedPrecondition, "operator") }
 func errAccountDeleted() error { return status.Error(codes.FailedPrecondition, "account_deleted") }
+func errEmailRequired() error  { return status.Error(codes.FailedPrecondition, "email_required") }
 
 // FinishTeamEntry ends the first-entry screen of the calling team (P0 §4): finished and skipped are
 // the same, and it sticks. A team token only (a root token has no team to enter); idempotent.
@@ -52,6 +53,7 @@ func (s *Service) FinishTeamEntry(ctx context.Context, token string, _ *auth.Fin
 // memberships freeze with their roles, the teams where the person is the only member close with
 // it, and the account_deleted letter names the last day of RestoreAccount's 30 days. Refused:
 // bad_confirm (the typed @username), sole_owner (the only owner of a team with members), operator,
+// email_required (no email: a restore letter could never reach it),
 // try_again (a closing team is still provisioning, or a lock race).
 func (s *Service) DeleteMyAccount(ctx context.Context, token string, req *auth.DeleteMyAccountRequest) (*auth.DeleteMyAccountResponse, error) {
 	c, err := s.me(ctx, token)
@@ -63,11 +65,12 @@ func (s *Service) DeleteMyAccount(ctx context.Context, token string, req *auth.D
 	}
 	now := s.now()
 	del, err := s.d.Store.DeleteAccount(ctx, platformstore.DeleteAccountParams{
-		UserID:      c.UserID,
-		Confirm:     req.GetConfirmUsername(),
-		Now:         now,
-		Retention:   platformstore.DeleteRetention,
-		RestoreLink: "https://" + s.base + "/restore",
+		UserID:        c.UserID,
+		Confirm:       req.GetConfirmUsername(),
+		Now:           now,
+		Retention:     platformstore.DeleteRetention,
+		RestoreLink:   "https://" + s.base + "/restore",
+		WorkingOwners: s.workingOwners(),
 	})
 	switch {
 	case errors.Is(err, platformstore.ErrBadConfirm):
@@ -76,6 +79,8 @@ func (s *Service) DeleteMyAccount(ctx context.Context, token string, req *auth.D
 		return nil, errSoleOwner()
 	case errors.Is(err, platformstore.ErrOperatorAccount):
 		return nil, errOperatorDelete()
+	case errors.Is(err, platformstore.ErrDeleteNoEmail):
+		return nil, errEmailRequired()
 	case errors.Is(err, platformstore.ErrTryAgain):
 		return nil, errTryAgain()
 	case errors.Is(err, platformstore.ErrUserNotFound):
@@ -93,6 +98,35 @@ func (s *Service) DeleteMyAccount(ctx context.Context, token string, req *auth.D
 	s.audit(ctx, c.UserID, c.TeamID, "account_delete", map[string]string{
 		"closed": strconv.Itoa(len(del.Closed)), "frozen": strconv.Itoa(len(del.Frozen))})
 	return &auth.DeleteMyAccountResponse{PurgeAt: timestamppb.New(del.PurgeAt)}, nil
+}
+
+// workingOwners answers, for an account delete, which other owners of a team that stays open have
+// a super, enabled admins row in its database (Hooks.TeamAccount). A team with no database yet has
+// no rows to judge: every live owner counts. A lookup error fails the delete. Nil without the hook.
+func (s *Service) workingOwners() func(context.Context, int64, []string) ([]string, error) {
+	if s.d.Hooks.TeamAccount == nil {
+		return nil
+	}
+	return func(ctx context.Context, teamID int64, handles []string) ([]string, error) {
+		team, err := s.d.Store.Directory().ByID(ctx, teamID)
+		if err != nil {
+			return nil, err
+		}
+		if team.DBName == "" {
+			return handles, nil
+		}
+		var out []string
+		for _, h := range handles {
+			acc, found, err := s.d.Hooks.TeamAccount(ctx, team, h)
+			if err != nil {
+				return nil, err
+			}
+			if found && acc.Super && !acc.Disabled {
+				out = append(out, h)
+			}
+		}
+		return out, nil
+	}
 }
 
 // freezeRows disables the person's admins row in each team whose membership froze (best effort,

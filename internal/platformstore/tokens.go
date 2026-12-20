@@ -259,8 +259,9 @@ type Review struct {
 //
 // Either way, when rootSID is set and the account is not an operator, it opens the root session
 // rootSID (the row the password sign-in opens, on the credential generation read under the
-// account's lock): the person is signed in by the code. An operator signs in with the password
-// only, as on the provider path. Reached only through a letter consumed in this transaction, so a
+// account's lock): the person is signed in by the code, and the hand-off names rootSID as its
+// parent_sid, so it is one device with it. An operator signs in with the password only, as on the
+// provider path. Reached only through a letter consumed in this transaction, so a
 // used, expired or wrong code or link never gets here, nor a letter from before a password change
 // (changeCredentialsTx expires it).
 func verifyTx(ctx context.Context, tx *sqlx.Tx, t tokenRow, u User, handoff NewToken, rootSID string, review Review,
@@ -283,6 +284,11 @@ FROM team WHERE id = ? FOR UPDATE`, t.TeamID.Int64); err != nil {
 	}
 	if team.Status != "pending" || team.CreatedBy != u.ID {
 		return VerifyResult{}, ErrTokenInvalid
+	}
+	// A team registered before an owner of another team set the password: confirming it now would
+	// open it to that owner too.
+	if err := teamSetElsewhere(u, team.ID); err != nil {
+		return VerifyResult{}, err
 	}
 	next := "provisioning"
 	if review.On {
@@ -323,6 +329,12 @@ WHERE is_operator = 1 AND status = 'active' AND email IS NOT NULL ORDER BY id`);
 			RootSession: root}, nil
 	}
 	handoff.TeamID = team.ID
+	// The code belongs to the device the root session was opened on: logging that device out
+	// expires it (and ends the team session it opens), as an IssueHandoff code.
+	handoff.ParentSID = ""
+	if root {
+		handoff.ParentSID = rootSID
+	}
 	if err := insertTokenTx(ctx, tx, u.ID, handoff, now); err != nil {
 		return VerifyResult{}, err
 	}
@@ -439,6 +451,10 @@ type ResetResult struct {
 	SIDs []string
 	// Gen is the account's new credential generation.
 	Gen int64
+	// Unmarked: the reset cleared the mark of a password a team owner set; Email is the account's
+	// (the caller makes a listed operator an operator again: PromoteListedOperator).
+	Unmarked bool
+	Email    string
 }
 
 func resetTx(ctx context.Context, tx *sqlx.Tx, u User, newHash string, now time.Time) (ResetResult, error) {
@@ -457,12 +473,19 @@ func resetTx(ctx context.Context, tx *sqlx.Tx, u User, newHash string, now time.
 	if err != nil {
 		return ResetResult{}, err
 	}
+	// The reset proves the inbox: a password a team owner set is no longer the account's. The mark
+	// goes and so does the trail an own change without an email leaves (ChangePassword).
+	if _, err := tx.ExecContext(ctx, `UPDATE platform_user SET password_set_team = NULL, password_set_by = NULL, password_set_at = NULL
+WHERE id = ? AND (password_set_team IS NOT NULL OR password_set_at IS NOT NULL)`, u.ID); err != nil {
+		return ResetResult{}, fmt.Errorf("platformstore: clear team-set mark: %w", err)
+	}
 	revoked := int64(len(c.SIDs))
 	var n int
 	if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) FROM team_member WHERE team_id = 1 AND user_id = ? AND status = 'active'`, u.ID); err != nil {
 		return ResetResult{}, fmt.Errorf("platformstore: team one membership: %w", err)
 	}
-	return ResetResult{UserID: u.ID, Handle: u.Handle, TeamOneMem: n > 0, Revoked: revoked, SIDs: c.SIDs, Gen: c.Gen}, nil
+	return ResetResult{UserID: u.ID, Handle: u.Handle, TeamOneMem: n > 0, Revoked: revoked, SIDs: c.SIDs, Gen: c.Gen,
+		Unmarked: u.PasswordSetTeam.Valid, Email: u.Email.String}, nil
 }
 
 // ResetLinkLive is a read-only check that tokenHash is a live reset link of an account that is not

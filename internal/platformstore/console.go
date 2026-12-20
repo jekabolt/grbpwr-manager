@@ -229,10 +229,23 @@ type ConsoleMember struct {
 	LastName       string         `db:"last_name"`
 	PublicUsername sql.NullString `db:"public_username"`
 	AvatarSHA      sql.NullString `db:"avatar_sha"`
+	// Creator: the member created the team. Other owners do not change their role, rights or
+	// membership (the owner's rule, 19.12).
+	Creator bool `db:"creator"`
+	// NoCreator: the team's recorded creator is no longer live (no longer an active member with an
+	// active account). An empty record is not NoCreator: it guards nobody.
+	NoCreator bool `db:"no_creator"`
+	// Live: the member's platform account is active. A person disabled on the platform is never
+	// counted as an owner who can work (Codex on #183, finding 7), whatever their admins row says.
+	Live bool `db:"live"`
 }
 
 // Username is the member's effective @username: the public one, else the handle.
 func (m ConsoleMember) Username() string { return effectiveUsername(m.Handle, m.PublicUsername) }
+
+// Guarded: other owners do not change this member's role, rights or password or remove them — the
+// team's creator, and every owner while the recorded creator is not live (checkCreatorTx).
+func (m ConsoleMember) Guarded() bool { return m.Creator || (m.NoCreator && m.Role == "owner") }
 
 // TeamMembers lists the team's active members, owners first, with the last time any of their
 // sessions in this team was seen.
@@ -240,8 +253,11 @@ func (s *Store) TeamMembers(ctx context.Context, teamID int64) ([]ConsoleMember,
 	var out []ConsoleMember
 	if err := s.db.SelectContext(ctx, &out, `SELECT m.user_id, u.handle, u.email, m.role,
  (SELECT MAX(us.last_seen_at) FROM user_session us WHERE us.user_id = m.user_id AND us.team_id = m.team_id) AS last_seen_at,
- u.first_name, u.last_name, u.public_username, a.sha256 AS avatar_sha
+ u.first_name, u.last_name, u.public_username, a.sha256 AS avatar_sha,
+ COALESCE(t.created_by = m.user_id, FALSE) AS creator, (t.created_by IS NOT NULL AND `+liveCreatorSQL+` IS NULL) AS no_creator,
+ u.status = 'active' AS live
 FROM team_member m JOIN platform_user u ON u.id = m.user_id
+JOIN team t ON t.id = m.team_id
 LEFT JOIN account_avatar a ON a.user_id = u.id
 WHERE m.team_id = ? AND m.status = 'active'
 ORDER BY m.role = 'owner' DESC, u.handle`, teamID); err != nil {
@@ -392,14 +408,20 @@ func (s *Store) DeclineTeam(ctx context.Context, teamID int64) error {
 type OperatorHandoff struct {
 	User User
 	Team tenant.Team
+	// Console is the console session the code was issued from: the operator's token never
+	// outlives it.
+	Console BridgeHead
 }
 
 // ExchangeOperatorHandoff consumes an operator-entry hand-off for teamID and opens a team session
-// sid with no membership: the code's user must still be an active operator and the team active or
-// suspended. The team row (FOR SHARE) and the account are locked before the code (lock order at
+// sid with no membership, on the device of the console session that issued the code (its
+// parent_sid: logging the console out ends it, and the exchange refuses a code whose console
+// session is gone or signed out): the code's user must still be an active operator
+// and the team active or suspended. The team row (FOR SHARE) and the account are locked before the code (lock order at
 // DeleteTeam): a delete either commits first (refused) or waits and revokes the session.
 // Everything wrong is ErrTokenInvalid (a provisioning team: ErrTeamNotReady, the code stays alive).
-func (s *Store) ExchangeOperatorHandoff(ctx context.Context, tokenHash string, teamID int64, sid string, now time.Time) (OperatorHandoff, error) {
+// The code is spent only with the verifier of its challenge (a wrong one leaves it alive).
+func (s *Store) ExchangeOperatorHandoff(ctx context.Context, tokenHash, verifier string, teamID int64, sid string, l SessionLiveness, now time.Time) (OperatorHandoff, error) {
 	uid, err := s.handoffUser(ctx, tokenHash)
 	if err != nil {
 		return OperatorHandoff{}, err
@@ -413,7 +435,7 @@ func (s *Store) ExchangeOperatorHandoff(ctx context.Context, tokenHash string, t
 			}
 			return fmt.Errorf("platformstore: operator hand-off team: %w", err)
 		}
-		u, err := shareUserByID(ctx, tx, uid)
+		u, err := lockUserByID(ctx, tx, uid) // FOR UPDATE: the session is opened below (lockSessionOwnerTx)
 		if errors.Is(err, ErrUserNotFound) {
 			return ErrTokenInvalid
 		}
@@ -431,23 +453,36 @@ WHERE token_hash = ? AND purpose = 'handoff' FOR UPDATE`, tokenHash); err != nil
 		if t.UsedAt.Valid || !t.ExpiresAt.After(now) || !t.TeamID.Valid || t.TeamID.Int64 != teamID || t.UserID != u.ID {
 			return ErrTokenInvalid
 		}
-		switch tr.Status {
-		case "provisioning":
+		if !VerifierMatches(t.CodeHash.String, verifier) {
+			return ErrTokenInvalid // bound to another browser, or to none
+		}
+		if tr.Status == string(tenant.StatusProvisioning) {
 			return ErrTeamNotReady
-		case "active", "suspended":
-		default:
+		}
+		if !tenant.Status(tr.Status).Enterable() {
 			return ErrTokenInvalid
 		}
-		if u.Status != UserActive || !u.IsOperator {
+		if u.Status != UserActive || !u.IsOperator || u.PasswordSetTeam.Valid {
+			return ErrTokenInvalid
+		}
+		// The console session the code was issued from must still be live: a code outlives neither
+		// its sign-out, nor its eviction (the account lock above orders this against capSessionsTx),
+		// nor its lifetime (l.ConsoleNotBefore).
+		var heads []BridgeHead
+		if err := tx.SelectContext(ctx, &heads, `SELECT aud, created_at FROM user_session
+WHERE sid = ? AND user_id = ? AND aud = ? AND revoked_at IS NULL FOR SHARE`, t.ParentSID.String, u.ID, SessionConsole); err != nil {
+			return fmt.Errorf("platformstore: operator hand-off console: %w", err)
+		}
+		if !t.ParentSID.Valid || len(heads) == 0 || !l.headLive(SessionConsole, heads[0].CreatedAt) {
 			return ErrTokenInvalid
 		}
 		if err := consumeTx(ctx, tx, t.ID, now); err != nil {
 			return err
 		}
-		if err := createSession(ctx, tx, sid, u.ID, teamID, SessionTeam, u.CredGen, now); err != nil {
+		if err := createSessionTx(ctx, tx, sid, u.ID, teamID, SessionTeam, t.ParentSID.String, u.CredGen, now); err != nil {
 			return err
 		}
-		res = OperatorHandoff{User: u, Team: tr.team()}
+		res = OperatorHandoff{User: u, Team: tr.team(), Console: heads[0]}
 		return nil
 	})
 	return res, err

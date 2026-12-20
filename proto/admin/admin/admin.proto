@@ -542,6 +542,22 @@ service AdminService {
     };
   }
 
+  // Already-used values of a free-text column group, folded by normalisation key. Needs READ on the
+  // records that hold the group's values — products for colourway colours, tech_cards for material
+  // colours — and that section's feature; the handler decides per group (PERMISSION_DENIED otherwise).
+  rpc ListUsedValues(ListUsedValuesRequest) returns (ListUsedValuesResponse) {
+    option (google.api.http) = {get: "/api/admin/used-values"};
+  }
+  // Rewrite every spelling of one used value across the group's places. Needs WRITE on the records
+  // that hold them (products for colourway colours, tech_cards for material colours) — the same right
+  // as editing one such record; the dictionaries section grants nothing here.
+  rpc RenameUsedValue(RenameUsedValueRequest) returns (RenameUsedValueResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/used-values/rename"
+      body: "*"
+    };
+  }
+
   rpc ListCollections(ListCollectionsRequest) returns (ListCollectionsResponse) {
     option (google.api.http) = {get: "/api/admin/dictionaries/collections"};
   }
@@ -4883,12 +4899,34 @@ service AdminService {
     };
   }
 
-  // GetTeamJoinLink returns the calling team's stable join link.
+  // SetTeamInviteAccess changes a pending invite's role and rights without a letter: the link, its expiry and
+  // sender stay. Owner or entered operator. Accepted or revoked → invite_not_found, expired → invite_expired.
+  // A join under way finishes with the new access.
+  rpc SetTeamInviteAccess(SetTeamInviteAccessRequest) returns (SetTeamInviteAccessResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/team/invites/{invite_ref}/access"
+      body: "*"
+    };
+  }
+
+  // GetTeamJoinLink returns whether the calling team's join link is on and, while it is on, the link.
   rpc GetTeamJoinLink(GetTeamJoinLinkRequest) returns (GetTeamJoinLinkResponse) {
     option (google.api.http) = {get: "/api/admin/team/join-link"};
   }
 
+  // SetTeamJoinLinkEnabled turns the team's join link on or off (team admin only; off by default).
+  // Turning it on issues a new link; a link handed out before never works again. While it is off the
+  // join page and joining answer like an unknown link and no new requests come in; requests already
+  // pending stay listed and decidable.
+  rpc SetTeamJoinLinkEnabled(SetTeamJoinLinkEnabledRequest) returns (SetTeamJoinLinkEnabledResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/team/join-link/enabled"
+      body: "*"
+    };
+  }
+
   // RotateTeamJoinLink invalidates the old link and pending requests made through older generations.
+  // An off link is not rotated (FailedPrecondition join_link_off).
   rpc RotateTeamJoinLink(RotateTeamJoinLinkRequest) returns (RotateTeamJoinLinkResponse) {
     option (google.api.http) = {
       post: "/api/admin/team/join-link/rotate"
@@ -4920,10 +4958,38 @@ service AdminService {
     };
   }
 
+  // LeaveTeam removes the caller's own membership of the calling team (any member; the profile's leave).
+  // Errors: last_owner (the last working owner hands the team over first), not_member.
+  rpc LeaveTeam(LeaveTeamRequest) returns (LeaveTeamResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/team/leave"
+      body: "*"
+    };
+  }
+
   // SetTeamMemberRole sets a member's role (owner or member).
   rpc SetTeamMemberRole(SetTeamMemberRoleRequest) returns (SetTeamMemberRoleResponse) {
     option (google.api.http) = {
       post: "/api/admin/team/members/{username}/role"
+      body: "*"
+    };
+  }
+
+  // SendTeamMemberPasswordReset sends a member of the calling team the reset letter of «forgot
+  // password» (owner only; the member needs an email). Nothing changes until the member uses it.
+  rpc SendTeamMemberPasswordReset(SendTeamMemberPasswordResetRequest) returns (SendTeamMemberPasswordResetResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/team/members/{username}/password-reset"
+      body: "*"
+    };
+  }
+
+  // SetTeamMemberPassword sets a member's password at once (owner only): every session of the
+  // member ends and the member gets a letter naming who changed it. Only for a member who is in no
+  // other team and is not a platform operator; otherwise refused with other_team.
+  rpc SetTeamMemberPassword(SetTeamMemberPasswordRequest) returns (SetTeamMemberPasswordResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/team/members/{username}/password"
       body: "*"
     };
   }
@@ -5860,6 +5926,63 @@ message ArchiveColorRequest {
 }
 message ArchiveColorResponse {
   common.DictionaryRevision revision = 1;
+}
+
+// ==================== Already-used values ====================
+// Free-text columns whose typed values are offered back as suggestions and can be renamed together.
+// Two spellings are one value when they share a key: Unicode NFC, trimmed, inner whitespace collapsed
+// to one space, case-folded. Nothing fuzzier («Black 6 C» is not «Black»).
+
+// UsedValueGroup names a family of free-text columns. The set grows (collections, tags, print colours,
+// suppliers); an unknown group is refused.
+enum UsedValueGroup {
+  USED_VALUE_GROUP_UNKNOWN = 0;
+  // Live colourways: the colourway's NAME — product.dev_name, or product.color when it has no name of
+  // its own; one place per colourway, product.color is otherwise a projection of the name — and each
+  // product_colour.label. A colourway that is archived, or whose style is, is not live.
+  USED_VALUE_GROUP_COLORWAY_COLOUR = 1;
+  // material.color of non-archived catalogue materials.
+  USED_VALUE_GROUP_MATERIAL_COLOUR = 2;
+}
+
+message ListUsedValuesRequest {
+  UsedValueGroup group = 1;
+  // Optional. With a query: exact key match, then keys (or a word of them) starting with it, then
+  // near spellings (1 edit up to five letters, 2 beyond), nothing else. Without: by count.
+  string query = 2;
+  // Default 20, capped at 50.
+  int32 limit = 3;
+}
+
+message UsedValue {
+  // The most frequent spelling under key; a tie goes to the earliest stored one.
+  string value = 1;
+  // Places (column cells) holding any spelling of key.
+  int32 count = 2;
+  // The normalisation key.
+  string key = 3;
+}
+
+message ListUsedValuesResponse {
+  repeated UsedValue values = 1;
+}
+
+// RenameUsedValueRequest rewrites every stored spelling whose key equals key(from) to `to` across all
+// columns of the group, in one transaction. Same-key fixes (capitalisation) and merges into another
+// existing value are both allowed. Frozen places (a released style's colourways) are left as they are
+// and counted in skipped.
+message RenameUsedValueRequest {
+  UsedValueGroup group = 1;
+  string from = 2;
+  // Trimmed, inner whitespace collapsed, NFC; must not be empty; at most 64 characters.
+  string to = 3;
+}
+
+message RenameUsedValueResponse {
+  // Places rewritten; 0 when nothing matched.
+  int32 changed = 1;
+  // Places holding a matching spelling that are frozen and were not rewritten.
+  int32 skipped = 2;
 }
 
 message ListCollectionsRequest {
@@ -12490,6 +12613,11 @@ message MaterialPlanContribution {
   // физических факта: ткань под лекалами и ткань, потерянная на концах каждого слоя.
   google.type.Decimal lay_cloth_length_cm = 15; // Σ(длина маркера × слои)
   google.type.Decimal lay_end_loss_cm = 16; // 2 × end_loss_cm × Σ слоёв
+  // OUTPUT-ONLY, ignored on write. The colourway's display name (product.color) and main hex (palette
+  // main colour, else its color_hex override, else the dictionary family's hex; empty when none),
+  // read live — a label beside colorway_id, never part of what was planned or signed.
+  string colorway_display_name = 17;
+  string colorway_main_hex = 18;
 }
 
 // MaterialPlanBlocker is a slot × colourway the plan could NOT count — a missing article (no pin,
@@ -12507,6 +12635,11 @@ message MaterialPlanBlocker {
   // The readiness gate (Ф6) computes these two facts from THIS list rather than recomputing them,
   // so the key is what keeps one fact from acquiring a second definition.
   string key = 7;
+  // OUTPUT-ONLY, ignored on write. The colourway's display name (product.color) and main hex (palette
+  // main colour, else its color_hex override, else the dictionary family's hex; empty when none),
+  // read live — a label beside colorway_id, never part of what was planned or signed.
+  string colorway_display_name = 8;
+  string colorway_main_hex = 9;
 }
 
 message GetProductionRunMaterialPlanResponse {
@@ -12604,6 +12737,11 @@ message CutPlanRow {
   // колорвея». Двусмысленный случай (слотов несколько, привязки нет) сюда не попадает вовсе — он
   // уходит в blockers.
   bool slot_inferred = 23;
+  // OUTPUT-ONLY, ignored on write. The colourway's display name (product.color) and main hex (palette
+  // main colour, else its color_hex override, else the dictionary family's hex; empty when none),
+  // read live — a label beside colorway_id, never part of what was planned or signed.
+  string colorway_display_name = 27;
+  string colorway_main_hex = 28;
 }
 
 // CutPlanBlocker — деталь × колорвей, которую наряд НЕ смог привязать к артикулу. Отдельным
@@ -12617,6 +12755,11 @@ message CutPlanBlocker {
   string colorway_name = 4;
   int32 garments = 5; // изделий, чей крой этой детали не попал в наряд
   string reason = 6; // «рецепт колорвея не называет ткань для этой детали» / «в слоте нет артикула»
+  // OUTPUT-ONLY, ignored on write. The colourway's display name (product.color) and main hex (palette
+  // main colour, else its color_hex override, else the dictionary family's hex; empty when none),
+  // read live — a label beside colorway_id, never part of what was planned or signed.
+  string colorway_display_name = 7;
+  string colorway_main_hex = 8;
 }
 
 message GetProductionRunCutPlanResponse {
@@ -12809,6 +12952,11 @@ message ProductionRunReadinessColorway {
   string colorway_name = 2;
   bool ready = 3; // no BLOCKER on this colourway — THIS is what greys the modal's checkbox
   repeated ProductionRunReadinessFinding findings = 4;
+  // OUTPUT-ONLY, ignored on write. The colourway's display name (product.color) and main hex (palette
+  // main colour, else its color_hex override, else the dictionary family's hex; empty when none),
+  // read live — a label beside colorway_id, never part of what was planned or signed.
+  string colorway_display_name = 5;
+  string colorway_main_hex = 6;
 }
 
 // Where the coverage figure came from. Always NORM today. Ф4.6 switches the requirement from the
@@ -14127,6 +14275,11 @@ message OrderPackingSpecItem {
   // without opening the product. Both empty when the colourway could not be loaded (see below).
   string color_code = 10;
   string color_name = 11;
+  // OUTPUT-ONLY, ignored on write. The colourway's display name (product.color) and main hex (palette
+  // main colour, else its color_hex override, else the dictionary family's hex; empty when none),
+  // read live — a label beside product_id, never part of what was planned or signed.
+  string colorway_display_name = 12;
+  string colorway_main_hex = 13;
 }
 
 // OrderPackingSpecPackaging is one packaging material the order needs (WS2 resolution product → style →
@@ -16764,6 +16917,20 @@ message TeamMember {
   string public_username = 8;
   // avatar_url is the absolute URL of the member's avatar; empty when there is none.
   string avatar_url = 9;
+  // can_reset_password: the caller may send this member the reset letter (SendTeamMemberPasswordReset):
+  // the caller is an owner, the member has an email and is not the caller.
+  bool can_reset_password = 10;
+  // can_set_password: the caller may set this member's password (SetTeamMemberPassword): the caller
+  // is an owner, the member is in no other team, is not a platform operator and is not the caller.
+  bool can_set_password = 11;
+  // creator is true for the person who created the team: other owners cannot change or remove them;
+  // they themselves and a platform operator can.
+  bool creator = 12;
+  // guarded is true when other owners cannot change this person's role, rights or password or
+  // remove them: the team's creator, and every owner while the recorded creator is no longer an
+  // active member (refused as no_creator until a platform operator records a new one). A team with
+  // no creator recorded guards nobody. They themselves and an operator can.
+  bool guarded = 13;
 }
 
 // TeamInvite is one invite of the calling team.
@@ -16778,6 +16945,9 @@ message TeamInvite {
   string status = 6;
   // name is the name the inviter typed; it seeds first/last name of a new account on accept; empty when none.
   string name = 7;
+  // permissions are the rights a member invite gives on joining, inside the team's sections; empty for an owner
+  // invite (an owner has everything).
+  repeated AdminPermission permissions = 8;
 }
 
 message ListTeamMembersRequest {}
@@ -16824,10 +16994,35 @@ message ResendTeamInviteRequest {
 
 message ResendTeamInviteResponse {}
 
+message SetTeamInviteAccessRequest {
+  string invite_ref = 1;
+  // role is member or owner; empty = member.
+  string role = 2;
+  // permissions are a member invite's whole new set of rights (empty = none); an owner invite takes none
+  // (owner_full).
+  repeated AdminPermission permissions = 3;
+}
+
+message SetTeamInviteAccessResponse {
+  TeamInvite invite = 1;
+}
+
 message GetTeamJoinLinkRequest {}
 
 message GetTeamJoinLinkResponse {
+  // link is empty while the link is off.
   string link = 1;
+  bool enabled = 2;
+}
+
+message SetTeamJoinLinkEnabledRequest {
+  bool enabled = 1;
+}
+
+message SetTeamJoinLinkEnabledResponse {
+  bool enabled = 1;
+  // link is the new link after turning on, empty after turning off.
+  string link = 2;
 }
 
 message RotateTeamJoinLinkRequest {}
@@ -16856,12 +17051,30 @@ message RemoveTeamMemberRequest {
 
 message RemoveTeamMemberResponse {}
 
+message LeaveTeamRequest {}
+
+message LeaveTeamResponse {}
+
 message SetTeamMemberRoleRequest {
   string username = 1;
   string role = 2;
 }
 
 message SetTeamMemberRoleResponse {}
+
+message SendTeamMemberPasswordResetRequest {
+  string username = 1;
+}
+
+message SendTeamMemberPasswordResetResponse {}
+
+message SetTeamMemberPasswordRequest {
+  string username = 1;
+  // new_password is 8 to 256 characters.
+  string new_password = 2;
+}
+
+message SetTeamMemberPasswordResponse {}
 
 message SetTeamBrandRequest {
   string brand_name = 1;

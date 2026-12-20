@@ -2,6 +2,7 @@ package platformstore
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -46,8 +47,54 @@ const (
 	UserDeleted = "deleted"
 )
 
-// maxHandleTries bounds the -2, -3 … search for a derived handle.
-const maxHandleTries = 50
+// maxHandleTries bounds the -2, -3 … search for a derived handle; after it, randomHandleTries
+// candidates with a random tail (base-xxxxxx) follow, so a derived handle is always found (a 51st
+// info@… is not refused).
+const (
+	maxHandleTries    = 50
+	randomHandleTries = 8
+	// handleMaxLen is a handle's length rule (platformauth: 2–63 of [a-z0-9._-]); the column is 64.
+	handleMaxLen = 63
+	// handleTailLen is the random tail's length; with its dash, a random candidate is the base cut
+	// to handleMaxLen-1-handleTailLen plus "-" and the tail.
+	handleTailLen = 6
+)
+
+const handleTailChars = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+// randomHandleCandidate is base-<6 of a–z0–9 from crypto/rand>, the base cut so the whole fits.
+func randomHandleCandidate(base string) (string, error) {
+	if limit := handleMaxLen - 1 - handleTailLen; len(base) > limit {
+		base = base[:limit]
+	}
+	tail := make([]byte, handleTailLen)
+	if _, err := rand.Read(tail); err != nil {
+		return "", fmt.Errorf("platformstore: random handle: %w", err)
+	}
+	for i, b := range tail {
+		tail[i] = handleTailChars[int(b)%len(handleTailChars)]
+	}
+	return base + "-" + string(tail), nil
+}
+
+// takenHandlesTx is every handle and public username that is base or base-…, in one read: the
+// numbered candidates known taken are skipped without an insert (50 failed inserts cost 1.5 s). It
+// is only a hint: each candidate is still inserted against the unique key and checked against the
+// public usernames under lock, so a name taken a moment later is still caught.
+func takenHandlesTx(ctx context.Context, tx *sqlx.Tx, base string) (map[string]bool, error) {
+	like := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(base) + "-%"
+	var names []string
+	if err := tx.SelectContext(ctx, &names, `SELECT handle FROM platform_user WHERE handle = ? OR handle LIKE ?
+UNION SELECT public_username FROM platform_user WHERE public_username = ? OR public_username LIKE ?`,
+		base, like, base, like); err != nil {
+		return nil, fmt.Errorf("platformstore: read taken handles: %w", err)
+	}
+	taken := make(map[string]bool, len(names))
+	for _, n := range names {
+		taken[strings.ToLower(n)] = true
+	}
+	return taken, nil
+}
 
 // User is one platform_user row.
 type User struct {
@@ -68,6 +115,10 @@ type User struct {
 	// moment it can be restored.
 	DeletedAt sql.NullTime `db:"deleted_at"`
 	PurgeAt   sql.NullTime `db:"purge_at"`
+	// PasswordSetTeam is the team whose owner set this password (SetMemberPassword), until a reset
+	// by letter or code clears it (or, with no email, the account's own change): see teamSetElsewhere.
+	// Only this column is the mark; password_set_by / _at are its trail (CompleteGoogleLink).
+	PasswordSetTeam sql.NullInt64 `db:"password_set_team"`
 }
 
 // RestoreUntil is the end of a deleted account's restore window; ok=false for any other account or
@@ -80,7 +131,7 @@ func (u User) RestoreUntil(now time.Time) (time.Time, bool) {
 }
 
 const userColumns = `id, email, handle, public_username, password_hash, email_verified_at, is_operator, status, code_failures,
-code_failures_since, code_locked_until, credential_gen, deleted_at, purge_at`
+code_failures_since, code_locked_until, credential_gen, deleted_at, purge_at, password_set_team`
 
 // Counters is a user's code-failure state as the code path reads and writes it.
 func (u User) Counters() CodeCounters {
@@ -221,7 +272,56 @@ func shareUserByID(ctx context.Context, tx *sqlx.Tx, id int64) (User, error) {
 
 // inTx runs fn in a transaction, committing on nil and rolling back otherwise.
 func (s *Store) inTx(ctx context.Context, fn func(tx *sqlx.Tx) error) error {
-	tx, err := s.db.BeginTxx(ctx, nil)
+	return s.inTxWith(ctx, nil, fn)
+}
+
+// inTxFresh is inTx at READ COMMITTED: each read sees what committed before it. A transaction that
+// counts a cap after the account's lock runs here (the reset letters, a team's password actions on
+// one person), so the counts see every row the lock waited for. At REPEATABLE READ the first plain
+// read fixes the snapshot, and one before the lock (the owner check's join, the operator check, a
+// lookup by handle) leaves every count after it blind to what the requests ahead of it committed:
+// requests at once would each find room under the cap.
+func (s *Store) inTxFresh(ctx context.Context, fn func(tx *sqlx.Tx) error) error {
+	return s.inTxWith(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, fn)
+}
+
+// deadlockTries is how many times a deadlock victim (MySQL 1213) of one of the people, join and
+// password transactions is run before ErrTryAgain.
+const deadlockTries = 3
+
+// isDeadlockVictim: MySQL rolled this transaction back to break a deadlock (1213). A lock wait
+// timeout (1205) is not retried: it already waited the server's full wait.
+func isDeadlockVictim(err error) bool {
+	var me *mysql.MySQLError
+	return errors.As(err, &me) && me.Number == 1213
+}
+
+// retryDeadlock runs run again while it is a deadlock victim, up to deadlockTries times, then
+// answers ErrTryAgain. run must be one whole transaction whose closure resets what it captures and
+// does nothing outside the transaction (letters only through the queue in it).
+func (s *Store) retryDeadlock(run func() error) error {
+	var err error
+	for range deadlockTries {
+		if err = run(); !isDeadlockVictim(err) {
+			return err
+		}
+		s.deadlockVictims.Add(1)
+	}
+	return fmt.Errorf("%w: %w", ErrTryAgain, err)
+}
+
+// inTxRetry is inTx retried as a deadlock victim (retryDeadlock).
+func (s *Store) inTxRetry(ctx context.Context, fn func(tx *sqlx.Tx) error) error {
+	return s.retryDeadlock(func() error { return s.inTx(ctx, fn) })
+}
+
+// inTxFreshRetry is inTxFresh retried as a deadlock victim (retryDeadlock).
+func (s *Store) inTxFreshRetry(ctx context.Context, fn func(tx *sqlx.Tx) error) error {
+	return s.retryDeadlock(func() error { return s.inTxFresh(ctx, fn) })
+}
+
+func (s *Store) inTxWith(ctx context.Context, opts *sql.TxOptions, fn func(tx *sqlx.Tx) error) error {
+	tx, err := s.db.BeginTxx(ctx, opts)
 	if err != nil {
 		return fmt.Errorf("platformstore: begin: %w", err)
 	}
@@ -241,7 +341,8 @@ func dupKey(err error, key string) bool {
 }
 
 // insertUserTx creates a user. With fixed, handle is used as is (ErrHandleTaken when held);
-// otherwise handle is a base tried as base, base-2, base-3 …
+// otherwise handle is a base tried as base, base-2 … base-50 (those already taken skipped from one
+// read), then base-<random 6>: a derived handle is always found.
 // insertUserTx creates an account. terms is the terms version the person accepted now ("" = none:
 // operators and team #1 accounts carry NULLs). first and last seed its name ("" = none).
 //
@@ -252,46 +353,78 @@ func dupKey(err error, key string) bool {
 func insertUserTx(ctx context.Context, tx *sqlx.Tx, email, hash, status string, verifiedAt *time.Time, operator bool,
 	handle string, fixed bool, terms, first, last string, now time.Time) (int64, string, error) {
 	termsVersion, termsAt := termsColumns(terms, now)
-	tries := maxHandleTries
-	if fixed {
-		tries = 1
-	}
-	for n := 1; n <= tries; n++ {
-		cand := handle
-		if n > 1 {
-			cand = handle + "-" + strconv.Itoa(n)
-		}
+	// try inserts one candidate: placed = false when the handle (or the @username namespace) holds it.
+	try := func(cand string) (id int64, placed bool, err error) {
 		res, err := tx.ExecContext(ctx, `INSERT INTO platform_user
 (email, handle, password_hash, email_verified_at, is_operator, status, terms_version, terms_accepted_at, first_name, last_name, created_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			email, cand, hash, verifiedAt, operator, status, termsVersion, termsAt, first, last, now)
-		if err == nil {
-			id, err := res.LastInsertId()
-			if err != nil {
-				return 0, "", fmt.Errorf("platformstore: user id: %w", err)
+		if err != nil {
+			if dupKey(err, "uq_platform_user_handle") {
+				return 0, false, nil
 			}
-			held, err := publicUsernameHeldTx(ctx, tx, cand)
-			if err != nil {
-				return 0, "", err
+			if dupKey(err, "uq_platform_user_email") {
+				return 0, false, ErrTokenInvalid // a concurrent sign-up of the same email won
 			}
-			if held {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM platform_user WHERE id = ?`, id); err != nil {
-					return 0, "", fmt.Errorf("platformstore: drop held handle: %w", err)
-				}
-				continue
+			return 0, false, fmt.Errorf("platformstore: insert user: %w", err)
+		}
+		if id, err = res.LastInsertId(); err != nil {
+			return 0, false, fmt.Errorf("platformstore: user id: %w", err)
+		}
+		held, err := publicUsernameHeldTx(ctx, tx, cand)
+		if err != nil {
+			return 0, false, err
+		}
+		if held {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM platform_user WHERE id = ?`, id); err != nil {
+				return 0, false, fmt.Errorf("platformstore: drop held handle: %w", err)
 			}
-			return id, cand, nil
+			return 0, false, nil
 		}
-		if dupKey(err, "uq_platform_user_handle") {
-			continue
-		}
-		if dupKey(err, "uq_platform_user_email") {
-			return 0, "", ErrTokenInvalid // a concurrent sign-up of the same email won
-		}
-		return 0, "", fmt.Errorf("platformstore: insert user: %w", err)
+		return id, true, nil
 	}
 	if fixed {
-		return 0, "", ErrHandleTaken
+		id, placed, err := try(handle)
+		if err != nil {
+			return 0, "", err
+		}
+		if !placed {
+			return 0, "", ErrHandleTaken
+		}
+		return id, handle, nil
+	}
+	taken, err := takenHandlesTx(ctx, tx, handle)
+	if err != nil {
+		return 0, "", err
+	}
+	for n := 1; n <= maxHandleTries; n++ {
+		cand := handle
+		if n > 1 {
+			cand = handle + "-" + strconv.Itoa(n)
+		}
+		if taken[cand] {
+			continue
+		}
+		id, placed, err := try(cand)
+		if err != nil {
+			return 0, "", err
+		}
+		if placed {
+			return id, cand, nil
+		}
+	}
+	for i := 0; i < randomHandleTries; i++ {
+		cand, err := randomHandleCandidate(handle)
+		if err != nil {
+			return 0, "", err
+		}
+		id, placed, err := try(cand)
+		if err != nil {
+			return 0, "", err
+		}
+		if placed {
+			return id, cand, nil
+		}
 	}
 	return 0, "", fmt.Errorf("platformstore: no free handle for %q", handle)
 }
@@ -300,6 +433,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 // the same purpose; hand-offs live side by side (one per target team), and so do provider sign-in
 // codes (two tabs may sign in at once).
 func insertTokenTx(ctx context.Context, tx *sqlx.Tx, userID int64, t NewToken, now time.Time) error {
+	if t.Purpose == "handoff" && !ValidChallenge(t.CodeHash) {
+		// every hand-off is bound to the browser that asked for it (ExchangeHandoff)
+		return errors.New("platformstore: a hand-off needs the browser's challenge (64 hex)")
+	}
 	if t.Purpose != "handoff" && t.Purpose != "signin" {
 		if _, err := tx.ExecContext(ctx, `UPDATE email_token SET used_at = ?
 WHERE user_id = ? AND purpose = ? AND used_at IS NULL`, now, userID, t.Purpose); err != nil {
@@ -399,10 +536,80 @@ func nullID(id int64) any {
 	return id
 }
 
+// ResetLetterWindow is the window of the reset letters' caps (resetRoomTx). A reset link lives at
+// least this long (platformauth.ResetTTL, pinned by its test): a cap still counting letters whose
+// links had died would leave the person no live link to reset by until the window moved on.
+const ResetLetterWindow = time.Hour
+
+// resetRoomTx answers whether the account's address has room for one more reset letter, and the
+// time to send it at: the caps of the reset paths (RequestPasswordReset, SendMemberReset). The
+// caller holds the account FOR UPDATE inside inTxFresh, so the counts see every letter committed
+// before the lock. Two caps over the last ResetLetterWindow (perChange <= 0: none):
+//   - perChange letters sent after the account's last password change. Every password write
+//     expires each unused reset link (changeCredentialsTx: own, an owner's set, the master
+//     password, a reset by letter), so a letter from before it holds no live link and no place here:
+//     else a stranger's three «forgot password», then an owner's set, would leave the person no
+//     live link for the rest of the hour. Each new letter retires the one before (insertTokenTx)
+//     and wrong codes burn none, so while this cap is full the latest letter's link is live.
+//   - twice perChange letters in all, whatever changed: a change frees the places once a window,
+//     not each time. Else whoever knows the password (an owner who set it) could change it over and
+//     over and send a letter after each.
+//
+// The window full and then one more password write leaves no live link until the window's oldest
+// letter is an hour old: that takes letters on both sides of a change and a second change.
+// The letter goes at now, or just after the last change when now is not after it (sendResetLetterTx):
+// now was read before the lock, and a request that waited for a change lands after it, so it counts.
+// Invites, verify and join letters never take a reset's place: a stranger team inviting a marked
+// person's address must not keep the mark on by leaving no letter to reset by. The other letters
+// still count the resets (lettersSinceTx).
+func resetRoomTx(ctx context.Context, tx *sqlx.Tx, u User, now time.Time, perChange int) (time.Time, bool, error) {
+	var changed sql.NullTime
+	if err := tx.GetContext(ctx, &changed, `SELECT password_changed_at FROM platform_user WHERE id = ? FOR UPDATE`, u.ID); err != nil {
+		return time.Time{}, false, fmt.Errorf("platformstore: last password change: %w", err)
+	}
+	at := now.UTC().Truncate(time.Millisecond) // DATETIME(3): stored as compared
+	if changed.Valid && !at.After(changed.Time) {
+		at = changed.Time.UTC().Add(time.Millisecond)
+	}
+	if perChange <= 0 {
+		return at, true, nil
+	}
+	var n struct {
+		Window int `db:"in_window"`
+		Since  int `db:"since_change"`
+	}
+	if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) AS in_window, COALESCE(SUM(? IS NULL OR created_at > ?), 0) AS since_change
+FROM platform_email WHERE to_email = ? AND template = 'reset' AND created_at > ?`,
+		changed, changed, u.Email.String, at.Add(-ResetLetterWindow)); err != nil {
+		return time.Time{}, false, fmt.Errorf("platformstore: count reset letters: %w", err)
+	}
+	return at, n.Since < perChange && n.Window < 2*perChange, nil
+}
+
+// sendResetLetterTx queues a reset letter at the time resetRoomTx gave. A letter it moved past the
+// last change keeps its link alive as long past now as it moved, so the link still outlives the
+// letter's place in the caps' window.
+func sendResetLetterTx(ctx context.Context, tx *sqlx.Tx, u User, mk MakeLetter, now, at time.Time) error {
+	late := at.Sub(now)
+	if late > 0 {
+		inner := mk
+		mk = func(userID int64, team *TeamBrief) (NewToken, Letter, error) {
+			tok, l, err := inner(userID, team)
+			tok.ExpiresAt = tok.ExpiresAt.Add(late)
+			return tok, l, err
+		}
+	}
+	return sendLetterTx(ctx, tx, u.ID, nil, u.Email.String, mk, at)
+}
+
+// lettersSinceTx is the per-address count of the account and invite letters' hourly caps. It does
+// not count email_add: a stranger's own account adding someone else's address must not take that
+// address's invites away (Codex #182 pass 3, no. 2). The add-email cap counts every kind
+// (RequestEmailAdd).
 func lettersSinceTx(ctx context.Context, tx *sqlx.Tx, email string, since time.Time) (int, error) {
 	var n int
 	if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) FROM platform_email
-WHERE to_email = ? AND template IN ('verify','join_code','invite','reset','restore') AND created_at > ?`,
+WHERE to_email = ? AND template IN ('verify','join_code','invite','reset','restore','password_changed') AND created_at > ?`,
 		email, since); err != nil {
 		return 0, fmt.Errorf("platformstore: count letters: %w", err)
 	}
@@ -604,6 +811,11 @@ terms_version = COALESCE(?, terms_version), terms_accepted_at = COALESCE(?, term
 				res.Reason = "existing_account"
 				return nil
 			}
+			if teamSetElsewhere(u, 0) != nil {
+				// The typed password is the one a team owner set and knows: no new team for it.
+				res.Reason = "password_set_by_team"
+				return nil
+			}
 			uid = u.ID
 		case u.Status == UserDeleted:
 			// A deleted account's email stays reserved: no new account and no team. While its window
@@ -695,10 +907,13 @@ WHERE created_by = ? AND status = 'pending' AND pending_expires_at > ? ORDER BY 
 	return sent, err
 }
 
-// RequestPasswordReset queues a reset letter for an active account. It reports whether one was queued.
+// RequestPasswordReset queues a reset letter for an active account under the address's reset caps
+// (resetRoomTx: maxPerHour since its last password change, twice that in the window). It reports
+// whether one was queued.
 func (s *Store) RequestPasswordReset(ctx context.Context, email string, now time.Time, maxPerHour int, mk MakeLetter) (bool, error) {
 	sent := false
-	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxFresh(ctx, func(tx *sqlx.Tx) error {
+		sent = false
 		u, err := lockUserByEmail(ctx, tx, email)
 		if errors.Is(err, ErrUserNotFound) {
 			return nil
@@ -709,14 +924,14 @@ func (s *Store) RequestPasswordReset(ctx context.Context, email string, now time
 		if u.Status != UserActive {
 			return nil
 		}
-		n, err := lettersSinceTx(ctx, tx, email, now.Add(-time.Hour))
+		at, room, err := resetRoomTx(ctx, tx, u, now, maxPerHour)
 		if err != nil {
 			return err
 		}
-		if n >= maxPerHour {
+		if !room {
 			return nil
 		}
-		if err := sendLetterTx(ctx, tx, u.ID, nil, u.Email.String, mk, now); err != nil {
+		if err := sendResetLetterTx(ctx, tx, u, mk, now, at); err != nil {
 			return err
 		}
 		sent = true
@@ -725,15 +940,25 @@ func (s *Store) RequestPasswordReset(ctx context.Context, email string, now time
 	return sent, err
 }
 
+// OperatorSync is what SyncOperators did: how many accounts it created, and the handles of listed
+// accounts it held back from operator (a team owner set the password: the mark, teamSetElsewhere)
+// until a reset by letter or code (PromoteListedOperator).
+type OperatorSync struct {
+	Created int
+	Held    []string
+}
+
 // SyncOperators makes is_operator match the list: a listed email without an account gets an active
-// user with an unusable password (the owner sets it through reset) and no team; everyone else is 0,
-// and an account no longer listed loses its authenticator app, so re-listing it later sets one up anew.
-// It returns how many accounts it created.
+// user with an unusable password (the owner sets it through reset) and no team; a listed account
+// whose password a team owner set (password_set_team) is not made an operator — that owner knows the
+// password, and an operator's password opens the console — until a reset by letter or code clears
+// the mark (PromoteListedOperator); everyone else is 0, and an account no longer listed (or held)
+// loses its authenticator app, so re-listing it later sets one up anew.
 func (s *Store) SyncOperators(ctx context.Context, emails []string, now time.Time, unusable func() (string, error),
-	handleBase func(email string) string) (int, error) {
-	created := 0
+	handleBase func(email string) string) (OperatorSync, error) {
+	var out OperatorSync
 	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
-		created = 0
+		out = OperatorSync{}
 		for _, e := range emails {
 			_, err := lockUserByEmail(ctx, tx, e)
 			if err == nil {
@@ -749,7 +974,7 @@ func (s *Store) SyncOperators(ctx context.Context, emails []string, now time.Tim
 			if _, _, err := insertUserTx(ctx, tx, e, h, UserActive, nil, true, handleBase(e), false, "", "", "", now); err != nil {
 				return fmt.Errorf("platformstore: operator account: %w", err)
 			}
-			created++
+			out.Created++
 		}
 		if len(emails) == 0 {
 			if _, err := tx.ExecContext(ctx, `UPDATE platform_user SET is_operator = 0 WHERE is_operator <> 0`); err != nil {
@@ -757,8 +982,16 @@ func (s *Store) SyncOperators(ctx context.Context, emails []string, now time.Tim
 			}
 			return dropRemovedOperatorAppsTx(ctx, tx, now)
 		}
-		q, args, err := sqlx.In(`UPDATE platform_user
-SET is_operator = CASE WHEN email IS NOT NULL AND email IN (?) THEN 1 ELSE 0 END`, emails)
+		q, args, err := sqlx.In(`SELECT handle FROM platform_user
+WHERE email IS NOT NULL AND email IN (?) AND password_set_team IS NOT NULL ORDER BY id`, emails)
+		if err != nil {
+			return fmt.Errorf("platformstore: held operators: %w", err)
+		}
+		if err := tx.SelectContext(ctx, &out.Held, q, args...); err != nil {
+			return fmt.Errorf("platformstore: held operators: %w", err)
+		}
+		q, args, err = sqlx.In(`UPDATE platform_user
+SET is_operator = CASE WHEN email IS NOT NULL AND email IN (?) AND password_set_team IS NULL THEN 1 ELSE 0 END`, emails)
 		if err != nil {
 			return fmt.Errorf("platformstore: sync operators: %w", err)
 		}
@@ -767,7 +1000,23 @@ SET is_operator = CASE WHEN email IS NOT NULL AND email IN (?) THEN 1 ELSE 0 END
 		}
 		return dropRemovedOperatorAppsTx(ctx, tx, now)
 	})
-	return created, err
+	return out, err
+}
+
+// PromoteListedOperator makes the account an operator after a reset by letter or code cleared the
+// mark SyncOperators held it back for. The caller checked that email is on the operator list; the
+// account must still have that email, be active and carry no mark. Answers whether it changed.
+func (s *Store) PromoteListedOperator(ctx context.Context, userID int64, email string) (bool, error) {
+	r, err := s.db.ExecContext(ctx, `UPDATE platform_user SET is_operator = 1
+WHERE id = ? AND email = ? AND status = 'active' AND password_set_team IS NULL AND is_operator = 0`, userID, email)
+	if err != nil {
+		return false, fmt.Errorf("platformstore: promote operator: %w", err)
+	}
+	n, err := r.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("platformstore: promote operator: %w", err)
+	}
+	return n == 1, nil
 }
 
 // AuditAuth records one identity event. detail must never carry a code, a token or a password.

@@ -188,6 +188,9 @@ func TestAiMethodsAreSuperOnly(t *testing.T) {
 		if !req.SuperOnly {
 			t.Errorf("%s must be SuperOnly", m)
 		}
+		if !req.ConsoleOnly || !ConsoleOnly(full) {
+			t.Errorf("%s must be ConsoleOnly (teams mode: the console's, no team's)", m)
+		}
 		if !ValidSection(req.Section) || !req.Access.Valid() {
 			t.Errorf("%s maps to an invalid requirement %s:%s", m, req.Section, req.Access)
 		}
@@ -211,6 +214,23 @@ func TestAiMethodsAreSuperOnly(t *testing.T) {
 	sort.Strings(want)
 	if !slices.Equal(superOnly, want) {
 		t.Errorf("SuperOnly methods = %v, want exactly %v", superOnly, want)
+	}
+
+	// ConsoleOnly is the same six and nothing else: a seventh would vanish from every team at once.
+	var consoleOnly []string
+	for name, r := range methodRequirements {
+		if r.ConsoleOnly {
+			consoleOnly = append(consoleOnly, name)
+		}
+	}
+	sort.Strings(consoleOnly)
+	if !slices.Equal(consoleOnly, want) {
+		t.Errorf("ConsoleOnly methods = %v, want exactly %v", consoleOnly, want)
+	}
+	for _, m := range []string{MethodPrefix + "ListOrders", MethodPrefix + "GetCurrentAccount", MethodPrefix + "NoSuchMethod", "/admin.PlatformService/ListTeams"} {
+		if ConsoleOnly(m) {
+			t.Errorf("ConsoleOnly(%s) = true", m)
+		}
 	}
 }
 
@@ -288,6 +308,8 @@ func TestEveryAdminMethodHasAccessClass(t *testing.T) {
 func TestAllowlistClasses(t *testing.T) {
 	want := map[string]entity.AccessLevel{
 		"GetDictionary":              entity.AccessRead,
+		"ListUsedValues":             entity.AccessRead,
+		"RenameUsedValue":            entity.AccessWrite,
 		"GetCurrentAccount":          entity.AccessRead,
 		"ListAccountSections":        entity.AccessRead,
 		"GetWorkshopSettings":        entity.AccessRead,
@@ -312,6 +334,7 @@ func TestAllowlistClasses(t *testing.T) {
 		"GetLibraryFolderAccess":     entity.AccessRead,
 		"SetLibraryFolderAccess":     entity.AccessWrite,
 		"RotateLibraryFolderLink":    entity.AccessWrite,
+		"LeaveTeam":                  entity.AccessWrite,
 	}
 	if len(allowlist) != len(want) {
 		t.Errorf("allowlist has %d entries, want %d", len(allowlist), len(want))
@@ -435,6 +458,36 @@ func TestAltNeedsTheSameAccess(t *testing.T) {
 	for _, c := range cases {
 		if got := Allow(MethodPrefix+c.method, false, c.perms); got != c.want {
 			t.Errorf("%s with %v: Allow = %v, want %v", c.method, c.perms, got, c.want)
+		}
+	}
+}
+func TestWorkshopSectionsKnown(t *testing.T) {
+	for _, sec := range WorkshopSections {
+		if !ValidSection(sec) {
+			t.Fatalf("workshop section %q unknown", sec)
+		}
+	}
+}
+
+// Already-used values (dictionaries rework S2): both RPCs are allowlisted and the handler checks the
+// records' own section per group (products / tech_cards). The table's part is only the access class:
+// list is a read, rename a write, so a suspended team cannot rename.
+func TestUsedValuesAccess(t *testing.T) {
+	for _, c := range []struct {
+		method string
+		lvl    entity.AccessLevel
+	}{
+		{"ListUsedValues", entity.AccessRead},
+		{"RenameUsedValue", entity.AccessWrite},
+	} {
+		if _, allowlisted, _ := Lookup(MethodPrefix + c.method); !allowlisted {
+			t.Fatalf("%s is not allowlisted", c.method)
+		}
+		if lvl, _ := Access(MethodPrefix + c.method); lvl != c.lvl {
+			t.Fatalf("%s access = %q, want %q", c.method, lvl, c.lvl)
+		}
+		if !Allow(MethodPrefix+c.method, false, map[string]entity.AccessLevel{}) {
+			t.Fatalf("%s: the edge must let any account in; the handler decides", c.method)
 		}
 	}
 }

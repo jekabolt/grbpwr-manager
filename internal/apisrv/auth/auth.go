@@ -145,6 +145,8 @@ type authRateLimiter struct {
 	ip     *ratelimit.Limiter
 	user   *ratelimit.Limiter
 	logoIP *ratelimit.Limiter
+	// cardIP is GetTeamCard's per-IP limit: the logo route's size, its own bucket.
+	cardIP *ratelimit.Limiter
 }
 
 func newAuthRateLimiter() *authRateLimiter {
@@ -152,6 +154,7 @@ func newAuthRateLimiter() *authRateLimiter {
 		ip:     ratelimit.NewLimiter(authRateWindow, authMaxPerIP),
 		user:   ratelimit.NewLimiter(authRateWindow, authMaxPerUser),
 		logoIP: ratelimit.NewLimiter(authRateWindow, teamLogoMaxPerIP),
+		cardIP: ratelimit.NewLimiter(authRateWindow, teamLogoMaxPerIP),
 	}
 }
 
@@ -160,6 +163,7 @@ func (l *authRateLimiter) stop() {
 	l.ip.Stop()
 	l.user.Stop()
 	l.logoIP.Stop()
+	l.cardIP.Stop()
 }
 
 // check applies the per-IP limit always and, when a username is supplied, the
@@ -333,7 +337,7 @@ func (s *Server) Login(ctx context.Context, req *auth.LoginRequest) (*auth.Login
 	}
 
 	// Teams mode: a linked team #1 admin's password is the control plane's (platform.go).
-	hash, gen, err := s.legacyCredentials(ctx, username, account.PasswordHash)
+	hash, gen, owner, err := s.legacyCredentials(ctx, username, account.PasswordHash)
 	if err != nil {
 		return nil, err
 	}
@@ -360,8 +364,9 @@ func (s *Server) Login(ctx context.Context, req *auth.LoginRequest) (*auth.Login
 		return nil, status.Errorf(codes.Unauthenticated, "not authenticated")
 	}
 
+	// Teams mode: super only for a team #1 owner now, whatever the mirror row still says.
 	token, err := jwt.NewAdminToken(s.JwtAuth, s.jwtTTL, username,
-		account.IsSuper, rbac.EncodePermissions(account.Permissions), s.issueOpts(gen))
+		account.IsSuper && owner, rbac.EncodePermissions(account.EffectivePermissions()), s.issueOpts(gen))
 	if err != nil {
 		slog.Default().ErrorContext(ctx, "failed to create jwt token",
 			slog.String("err", err.Error()),
@@ -421,7 +426,7 @@ func (s *Server) Create(ctx context.Context, req *auth.CreateRequest) (*auth.Cre
 	// Teams mode: the control-plane account first (refused when the handle is someone else's).
 	var gen int64
 	if s.creds != nil {
-		if gen, err = s.LinkTeamOneAccount(ctx, username, pwHash, true); err != nil {
+		if gen, err = s.linkTeamOneAccount(ctx, username, pwHash, true, viaBootstrap); err != nil {
 			return nil, err
 		}
 	}
@@ -449,8 +454,13 @@ func (s *Server) Create(ctx context.Context, req *auth.CreateRequest) (*auth.Cre
 
 }
 
-// Delete deletes a user.
+// Delete deletes a user. Outside teams mode only: there an account is a team member and leaves by
+// the team screen (the account guard, the last-owner rule, the membership with it), never by a
+// master-password call on its admins row (Codex on #183, finding 4).
 func (s *Server) Delete(ctx context.Context, req *auth.DeleteRequest) (*auth.DeleteResponse, error) {
+	if s.creds != nil || s.teamsMode() {
+		return nil, status.Error(codes.FailedPrecondition, "teams_mode")
+	}
 	// Gated by the master password (no per-account secret to guess) — throttle
 	// per IP to stop online guessing of the master password.
 	ip := middleware.GetClientIP(ctx)
@@ -559,20 +569,67 @@ func (s *Server) ChangePassword(ctx context.Context, req *auth.ChangePasswordReq
 		s.InvalidateAdminAccount(username)
 	}
 
-	// Re-issue the token after the change committed, with the account's current authorization (a
-	// password change never widens or drops the caller's permissions) and, in teams mode, the new
-	// credential generation, so it is valid at once while every older token is not.
-	token, err := jwt.NewAdminToken(s.JwtAuth, s.jwtTTL, username,
-		account.IsSuper, rbac.EncodePermissions(account.Permissions), s.issueOpts(gen))
+	token, err := s.reissueAfterPassword(ctx, username, gen)
 	if err != nil {
-		slog.Default().ErrorContext(ctx, "failed to create jwt token",
-			slog.String("err", err.Error()),
-		)
-		return nil, status.Errorf(codes.Unauthenticated, "not authenticated")
+		return nil, err
 	}
 	return &auth.ChangePasswordResponse{
 		AuthToken: token,
 	}, nil
+}
+
+// reissueTries bounds reissueAfterPassword's re-reads when a rights change keeps landing between
+// them.
+const reissueTries = 3
+
+// reissueAfterPassword mints the token a password change hands back, after the change committed:
+// the account and its rights are read again now (an admin may have cut the person's sections while
+// the change waited; the read before it is stale — Codex on #183, finding 1), and in teams mode the
+// control plane's credential generation is read after them. A rights change writes the admins row
+// before its transaction bumps the generation, so a generation still equal to the change's own
+// means the rights read already holds every change it covers, and any later one bumps it and kills
+// this token. A moved generation is read again with the rights (reissueTries); an account disabled
+// meanwhile, or one no longer linked or live in team #1, gets no token. Super is the row's flag AND a
+// team #1 owner now.
+func (s *Server) reissueAfterPassword(ctx context.Context, username string, gen int64) (string, error) {
+	refuse := func(why string) (string, error) {
+		slog.Default().WarnContext(ctx, "change password: no token re-issued: "+why, slog.String("username", username))
+		return "", status.Errorf(codes.Unauthenticated, "not authenticated")
+	}
+	for range reissueTries {
+		account, err := s.adminRepository.GetAccountWithPermissions(ctx, username)
+		if err != nil {
+			slog.Default().ErrorContext(ctx, "change password: re-read account", slog.String("err", err.Error()))
+			return "", status.Errorf(codes.Unauthenticated, "not authenticated")
+		}
+		if account.Disabled {
+			return refuse("account disabled")
+		}
+		super := account.IsSuper
+		if s.creds != nil {
+			c, linked, err := s.creds.TeamOneCredentials(ctx, username)
+			if err != nil {
+				slog.Default().ErrorContext(ctx, "change password: control plane re-read", slog.String("err", err.Error()))
+				return "", status.Error(codes.Unavailable, "password changed, sign in again")
+			}
+			if !linked || c.Disabled {
+				return refuse("no live team #1 membership")
+			}
+			if c.Gen != gen {
+				gen = c.Gen
+				continue
+			}
+			super = super && c.Owner
+		}
+		token, err := jwt.NewAdminToken(s.JwtAuth, s.jwtTTL, username,
+			super, rbac.EncodePermissions(account.EffectivePermissions()), s.issueOpts(gen))
+		if err != nil {
+			slog.Default().ErrorContext(ctx, "failed to create jwt token", slog.String("err", err.Error()))
+			return "", status.Errorf(codes.Unauthenticated, "not authenticated")
+		}
+		return token, nil
+	}
+	return refuse("rights kept changing")
 }
 
 // Error message struct
@@ -584,9 +641,17 @@ type errorMessage struct {
 // resolves (teams mode) and its account is enabled. It guards /statusz and the grpc-gateway mount
 // /api/admin — there the gateway calls the gRPC server over loopback, where
 // UnaryAdminAuthInterceptor runs the whole chain (status, origin, session, feature, RBAC).
+// In teams mode a console token passes only to the AI providers panel's six routes
+// (consoleTokenToPanel); guard then runs the console chain on them.
 func (s *Server) WithAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := strings.TrimPrefix(r.Header.Get(AuthMetadataKey), "Bearer ")
+		// The AI providers panel is the console's (accounts-flow lane G): its console token passes
+		// on to guard, which checks it whole. See consoleTokenToPanel.
+		if s.consoleTokenToPanel(r, token) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if err := s.authenticate(r.Context(), token); err != nil {
 			// Return a constant message to the (anonymous) caller; the raw jwx error
 			// distinguishes expired vs bad-signature vs audience-mismatch and is an

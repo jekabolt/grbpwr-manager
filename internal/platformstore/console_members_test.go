@@ -43,6 +43,29 @@ func seedConsole(t *testing.T, st *platformstore.Store) (ann, bob, op int64) {
 	return 101, 102, 103
 }
 
+// setCreator records uid as the team's creator straight in the fixture (a creator may have left the
+// team since: created_by is kept).
+func setCreator(t *testing.T, st *platformstore.Store, teamID, uid int64) {
+	t.Helper()
+	if _, err := st.DB().Exec(`UPDATE team SET created_by = ? WHERE id = ?`, uid, teamID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// setBystanderCreator records as the team's creator a live owner (cleo: a live creator is an active
+// owner) who takes no part in the changes under test and has no confirmed team-side row (never in
+// MirrorOwners): only the other rules decide there.
+func setBystanderCreator(t *testing.T, st *platformstore.Store, teamID int64) {
+	t.Helper()
+	if _, err := st.DB().Exec(`INSERT INTO platform_user (id, email, handle, password_hash, status) VALUES (120, 'cleo@x.io', 'cleo', 'h', 'active')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`INSERT INTO team_member (team_id, user_id, role, status) VALUES (?, 120, 'owner', 'active')`, teamID); err != nil {
+		t.Fatal(err)
+	}
+	setCreator(t, st, teamID, 120)
+}
+
 func TestConsoleTeamsAndStatus(t *testing.T) {
 	st := openFresh(t)
 	ctx := context.Background()
@@ -132,12 +155,15 @@ func TestApproveDecline(t *testing.T) {
 func TestMembersLastOwnerAndSessions(t *testing.T) {
 	st := openFresh(t)
 	ctx := context.Background()
-	ann, bob, _ := seedConsole(t, st)
+	ann, bob, op := seedConsole(t, st)
 	now := time.Now().UTC()
-	// Both owners' team-side rows confirmed: only the last-owner rule decides here.
+	// Both owners' team-side rows confirmed, the recorded creator someone outside these changes:
+	// only the last-owner rule decides here.
+	_ = op
+	setBystanderCreator(t, st, 2)
 	by := func(actor, target int64) platformstore.MemberChangeParams {
 		return platformstore.MemberChangeParams{TeamID: 2, UserID: target, Actor: platformstore.Actor{UserID: actor},
-			MirrorOwners: []int64{ann, bob}, Now: now}
+			MirrorOwners: platformstore.Mirror(ann, bob), Now: now}
 	}
 
 	if _, err := st.RemoveMember(ctx, by(ann, ann)); !errors.Is(err, platformstore.ErrLastOwner) {
@@ -176,7 +202,11 @@ func TestMembersLastOwnerAndSessions(t *testing.T) {
 		t.Fatalf("console session revoked: %d %v", live, err)
 	}
 	members, err := st.TeamMembers(ctx, 2)
-	if err != nil || len(members) != 1 || members[0].Handle != "bob" || members[0].Role != "owner" {
+	roles := map[string]string{}
+	for _, m := range members {
+		roles[m.Handle] = m.Role
+	}
+	if err != nil || len(roles) != 2 || roles["bob"] != "owner" || roles["cleo"] != "owner" {
 		t.Fatalf("members %+v %v", members, err)
 	}
 }
@@ -188,10 +218,11 @@ func TestPeopleChangesRecheckActor(t *testing.T) {
 	st := openFresh(t)
 	ctx := context.Background()
 	ann, bob, op := seedConsole(t, st)
+	setBystanderCreator(t, st, 2) // a creator outside these changes: only the actor re-check decides here
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	both := []int64{ann, bob}
 	by := func(a platformstore.Actor, target int64) platformstore.MemberChangeParams {
-		return platformstore.MemberChangeParams{TeamID: 2, UserID: target, Actor: a, MirrorOwners: both, Now: now}
+		return platformstore.MemberChangeParams{TeamID: 2, UserID: target, Actor: a, MirrorOwners: platformstore.Mirror(both...), Now: now}
 	}
 	annA, bobA := platformstore.Actor{UserID: ann}, platformstore.Actor{UserID: bob}
 	inviteBy := func(a platformstore.Actor, email string) error {
@@ -265,7 +296,7 @@ func TestLastWorkingOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	// bob is an owner in the control plane, his team-side row not confirmed: ann stays.
-	only := platformstore.MemberChangeParams{TeamID: 2, UserID: ann, Actor: annA, MirrorOwners: []int64{ann}, Now: now}
+	only := platformstore.MemberChangeParams{TeamID: 2, UserID: ann, Actor: annA, MirrorOwners: platformstore.Mirror(ann), Now: now}
 	if _, err := st.SetMemberRole(ctx, only, "member"); !errors.Is(err, platformstore.ErrLastOwner) {
 		t.Fatalf("demote the last working owner: %v", err)
 	}
@@ -273,7 +304,7 @@ func TestLastWorkingOwner(t *testing.T) {
 		t.Fatalf("remove the last working owner: %v", err)
 	}
 	confirmed := only
-	confirmed.MirrorOwners = []int64{ann, bob}
+	confirmed.MirrorOwners = platformstore.Mirror(ann, bob)
 	if _, err := st.SetMemberRole(ctx, confirmed, "member"); err != nil {
 		t.Fatalf("demote with a confirmed owner left: %v", err)
 	}
@@ -307,10 +338,10 @@ func TestTeamSessionNeedsActiveMembership(t *testing.T) {
 	}
 	// A hand-off issued before the removal is refused too.
 	h := func(c string) string { return strings.Repeat(c, 64) }
-	if err := st.IssueHandoff(ctx, bob, "sbob1000000000000000000000000000", platformstore.NewToken{TeamID: 2, TokenHash: h("h"), ExpiresAt: now.Add(time.Minute)}, now); err != nil {
+	if err := st.IssueHandoff(ctx, bob, "sbob1000000000000000000000000000", platformstore.NewToken{CodeHash: hsChallenge, TeamID: 2, TokenHash: h("h"), ExpiresAt: now.Add(time.Minute)}, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.ExchangeHandoff(ctx, h("h"), 2, "sbob3000000000000000000000000000", now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeHandoff(ctx, h("h"), hsVerifier, 2, "sbob3000000000000000000000000000", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("hand-off after removal: %v", err)
 	}
 
@@ -326,7 +357,7 @@ func TestTeamSessionNeedsActiveMembership(t *testing.T) {
 	}
 	res, err := st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: h("i"), Now: now,
 		PasswordMatches: func(string) bool { return true },
-		Handoff:         platformstore.NewToken{TokenHash: h("j"), ExpiresAt: now.Add(time.Minute)}})
+		Handoff:         platformstore.NewToken{CodeHash: hsChallenge, TokenHash: h("j"), ExpiresAt: now.Add(time.Minute)}})
 	if err != nil || res.UserID != bob {
 		t.Fatalf("re-join %+v %v", res, err)
 	}
@@ -440,17 +471,17 @@ func TestOperatorHandoff(t *testing.T) {
 		if _, err := st.DB().Exec(`INSERT IGNORE INTO user_session (sid, user_id, team_id, aud) VALUES (?, ?, NULL, 'console')`, root, uid); err != nil {
 			t.Fatal(err)
 		}
-		if err := st.IssueHandoff(ctx, uid, root, platformstore.NewToken{TeamID: team, TokenHash: hash, ExpiresAt: now.Add(10 * time.Minute)}, now); err != nil {
+		if err := st.IssueHandoff(ctx, uid, root, platformstore.NewToken{CodeHash: hsChallenge, TeamID: team, TokenHash: hash, ExpiresAt: now.Add(10 * time.Minute)}, now); err != nil {
 			t.Fatal(err)
 		}
 	}
 	h := func(c string) string { return strings.Repeat(c, 64) }
 	issue(op, 2, h("1"))
-	res, err := st.ExchangeOperatorHandoff(ctx, h("1"), 2, "sop00000000000000000000000000000", now)
+	res, err := st.ExchangeOperatorHandoff(ctx, h("1"), hsVerifier, 2, "sop00000000000000000000000000000", platformstore.SessionLiveness{}, now)
 	if err != nil || res.User.ID != op || res.Team.ID != 2 {
 		t.Fatalf("operator hand-off %+v %v", res, err)
 	}
-	if _, err := st.ExchangeOperatorHandoff(ctx, h("1"), 2, "sop10000000000000000000000000000", now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeOperatorHandoff(ctx, h("1"), hsVerifier, 2, "sop10000000000000000000000000000", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("single use: %v", err)
 	}
 	var n int
@@ -458,15 +489,45 @@ func TestOperatorHandoff(t *testing.T) {
 		t.Fatalf("operator entry made a membership: %d %v", n, err)
 	}
 	issue(ann, 2, h("2"))
-	if _, err := st.ExchangeOperatorHandoff(ctx, h("2"), 2, "sop20000000000000000000000000000", now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeOperatorHandoff(ctx, h("2"), hsVerifier, 2, "sop20000000000000000000000000000", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("non-operator: %v", err)
 	}
 	issue(op, 4, h("3"))
-	if _, err := st.ExchangeOperatorHandoff(ctx, h("3"), 4, "sop30000000000000000000000000000", now); !errors.Is(err, platformstore.ErrTeamNotReady) {
+	if _, err := st.ExchangeOperatorHandoff(ctx, h("3"), hsVerifier, 4, "sop30000000000000000000000000000", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTeamNotReady) {
 		t.Fatalf("provisioning team: %v", err)
 	}
 	issue(op, 2, h("4"))
-	if _, err := st.ExchangeOperatorHandoff(ctx, h("4"), 4, "sop40000000000000000000000000000", now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeOperatorHandoff(ctx, h("4"), hsVerifier, 4, "sop40000000000000000000000000000", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("code for another team: %v", err)
+	}
+}
+
+// LeaveTeam (accounts-flow P): a member ends their own membership with no owner rule for the
+// actor; never someone else's, never the last working owner's.
+func TestLeaveTeam(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	ann, bob, _ := seedConsole(t, st)
+	now := time.Now().UTC()
+	by := func(actor, target int64) platformstore.MemberChangeParams {
+		return platformstore.MemberChangeParams{TeamID: 2, UserID: target, Actor: platformstore.Actor{UserID: actor},
+			MirrorOwners: platformstore.Mirror(ann), Now: now}
+	}
+	if _, err := st.LeaveTeam(ctx, by(ann, bob)); !errors.Is(err, platformstore.ErrNotMember) {
+		t.Fatalf("leave for someone else: %v", err)
+	}
+	if _, err := st.LeaveTeam(ctx, by(ann, ann)); !errors.Is(err, platformstore.ErrLastOwner) {
+		t.Fatalf("the last owner leaves: %v", err)
+	}
+	ch, err := st.LeaveTeam(ctx, by(bob, bob))
+	if err != nil || ch.Handle != "bob" || ch.WasOwner || len(ch.RevokedSessions) != 1 {
+		t.Fatalf("bob leaves: %+v %v", ch, err)
+	}
+	if _, err := st.LeaveTeam(ctx, by(bob, bob)); !errors.Is(err, platformstore.ErrNotMember) {
+		t.Fatalf("leave twice: %v", err)
+	}
+	members, err := st.TeamMembers(ctx, 2)
+	if err != nil || len(members) != 1 || members[0].Handle != "ann" {
+		t.Fatalf("members %+v %v", members, err)
 	}
 }

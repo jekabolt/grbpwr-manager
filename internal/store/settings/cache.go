@@ -240,9 +240,11 @@ func (s *Store) getCategorySizeSystems(ctx context.Context) ([]entity.CategorySi
 	return rows, nil
 }
 
-// getColors returns the controlled colour dictionary, ordered by code.
+// getColors returns the controlled colour dictionary, ordered by code, archived colours included
+// WITH their archived_at: the cache serves both the wire (Archived) and entity.NearestColourFamily,
+// which must never file a colourway under an archived family.
 func (s *Store) getColors(ctx context.Context) ([]entity.Color, error) {
-	query := `SELECT id, code, name, hex FROM color ORDER BY code`
+	query := `SELECT id, code, name, hex, archived_at FROM color ORDER BY code`
 	colors, err := storeutil.QueryListNamed[entity.Color](ctx, s.DB, query, map[string]any{})
 	if err != nil {
 		return nil, fmt.Errorf("can't get colors: %w", err)

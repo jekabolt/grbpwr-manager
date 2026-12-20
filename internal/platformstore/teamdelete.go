@@ -217,6 +217,9 @@ closed_with_user_id = ? WHERE id = ?`, now.UTC(), purgeAt.UTC(), from, with, tea
 // reopenTeamTx brings a deleted team back to status (the caller holds the row FOR UPDATE and checked
 // it): deleted_at, purge_at, deleted_from and closed_with_user_id back to NULL.
 func reopenTeamTx(ctx context.Context, tx *sqlx.Tx, teamID int64, status string) error {
+	if err := clearTeamRightsMarksTx(ctx, tx, teamID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE team SET status = ?, deleted_at = NULL, purge_at = NULL, deleted_from = NULL,
 closed_with_user_id = NULL WHERE id = ?`, status, teamID); err != nil {
 		return fmt.Errorf("platformstore: restore team: %w", err)
@@ -259,6 +262,9 @@ func shareTeamTx(ctx context.Context, tx *sqlx.Tx, teamID int64) (string, error)
 // revokeAllTeamSessionsTx revokes every live session of the team (members and operators alike) and
 // returns the sids.
 func revokeAllTeamSessionsTx(ctx context.Context, tx *sqlx.Tx, teamID int64, now time.Time) ([]string, error) {
+	if err := clearTeamRightsMarksTx(ctx, tx, teamID); err != nil {
+		return nil, err
+	}
 	var sids []string
 	if err := tx.SelectContext(ctx, &sids, `SELECT sid FROM user_session
 WHERE team_id = ? AND revoked_at IS NULL FOR UPDATE`, teamID); err != nil {

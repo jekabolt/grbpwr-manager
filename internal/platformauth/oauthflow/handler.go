@@ -23,15 +23,19 @@ import (
 
 // The routes, under the /api/auth/oauth mount (teams O §3):
 //
-//	POST /{provider}/start   form: target=signin|invite|link [, invite_token, terms_accepted, ticket]
+//	POST /{provider}/start   form: target=signin|invite|link|join_link [, team, invite_token, link,
+//	                         terms_accepted, ticket]
 //	GET  /google/callback    Google's redirect (values in the query)
 //	POST /apple/callback     Apple's form_post (values in the body)
 //
 // A sign-in or invite callback always ends in a 303 to https://<PLATFORM_BASE_DOMAIN>/auth/oauth with
-// #code=<one-time sign-in code> or #error=<key>; there is no return-URL parameter. A Google connect
+// #code=<one-time sign-in code> or #error=<key>; there is no return-URL parameter. A sign-in started
+// on a team's address (team=<slug>) and a join link (target=join_link) end there too: the code
+// carries the team (handler_team.go), and a join link adds &join=<already_member|joined|pending>. A Google connect
 // from the profile (target=link, Google only, P0 §3.7) ends on the profile of the host its ticket was
 // issued on — https://<slug>.<base>/profile, or https://<base>/profile for a root token — with
-// ?google=<key>: linked, taken, already_linked, unverified, cancelled, expired or try_again.
+// ?google=<key>: linked, taken, already_linked, unverified, cancelled, expired, reset_password_first
+// or try_again.
 const (
 	// CookieName is the browser binder of a started flow: 32 random bytes, the state row keeps only
 	// their sha256.
@@ -66,17 +70,25 @@ const (
 	KeyUsePassword    = "use_password"
 	// KeyAccountDeleted: the account is deleted and can still be restored (RequestAccountRestore).
 	KeyAccountDeleted = "account_deleted"
+	// KeyResetPasswordFirst: a team owner set the account's password; it joins or links nothing
+	// more until a reset by letter (an invite's #error= and a Google connect's ?google=).
+	KeyResetPasswordFirst = "reset_password_first"
 	// A Google connect's ?google= keys besides cancelled, expired, unverified and try_again
 	// (platformauth's link completion answers with the same strings).
 	KeyLinked        = "linked"
 	KeyTaken         = "taken"
 	KeyAlreadyLinked = "already_linked"
+	// A join link's refusals besides expired (a dead link) and try_again: the JoinTeam RPC's words.
+	KeyTeamReadOnly  = "team_read_only"
+	KeyJoinQueueFull = "join_queue_full"
+	KeyNoAccess      = "no_access"
+	KeyConfirmEmail  = "confirm_email"
 )
 
 // linkKey is the ?google= value of a link completion's key; a key outside the set is try_again.
 func linkKey(key string) string {
 	switch key {
-	case KeyLinked, KeyTaken, KeyAlreadyLinked, KeyUnverified, KeyExpired, KeyCancelled, KeyTryAgain:
+	case KeyLinked, KeyTaken, KeyAlreadyLinked, KeyUnverified, KeyExpired, KeyCancelled, KeyTryAgain, KeyResetPasswordFirst:
 		return key
 	default:
 		return KeyTryAgain
@@ -98,6 +110,11 @@ const (
 	outDisabled                               // the account is disabled
 	outUsePassword                            // an operator's account: password only
 	outAccountDeleted                         // the account is deleted, its restore window still runs
+	outTeamReadOnly                           // a join link of a suspended team
+	outJoinQueueFull                          // the team's join requests are full
+	outNoAccess                               // the account may not join by a link
+	outConfirmEmail                           // the account's email must be confirmed first
+	outResetPasswordFirst                     // a team owner set the password: reset it by letter first
 	outLimited                                // the per-IP limiter
 	outInternal                               // anything else
 )
@@ -118,6 +135,16 @@ func (o outcome) key() string {
 		return KeyUsePassword
 	case outAccountDeleted:
 		return KeyAccountDeleted
+	case outTeamReadOnly:
+		return KeyTeamReadOnly
+	case outJoinQueueFull:
+		return KeyJoinQueueFull
+	case outNoAccess:
+		return KeyNoAccess
+	case outConfirmEmail:
+		return KeyConfirmEmail
+	case outResetPasswordFirst:
+		return KeyResetPasswordFirst
 	default: // outTokenInvalid, outProviderUnreachable, outLimited, outInternal
 		return KeyTryAgain
 	}
@@ -138,6 +165,16 @@ func completionOutcome(key string) outcome {
 		return outUsePassword
 	case KeyAccountDeleted:
 		return outAccountDeleted
+	case KeyTeamReadOnly:
+		return outTeamReadOnly
+	case KeyJoinQueueFull:
+		return outJoinQueueFull
+	case KeyNoAccess:
+		return outNoAccess
+	case KeyConfirmEmail:
+		return outConfirmEmail
+	case KeyResetPasswordFirst:
+		return outResetPasswordFirst
 	default:
 		return outInternal
 	}
@@ -166,12 +203,17 @@ type Flow interface {
 	// The completions: exactly one of code and key is non-empty.
 	CompleteProviderSignIn(ctx context.Context, in platformstore.ProviderSignIn) (code, key string)
 	AcceptInviteWithProvider(ctx context.Context, inviteHash, termsVersion string, in platformstore.ProviderSignIn) (code, key string)
-	// ConsumeLinkTicket spends a Google-connect ticket: the account it connects and the team host it
-	// returns to (the zero Team: the root host). platformstore.ErrTokenInvalid when it is not live.
-	ConsumeLinkTicket(ctx context.Context, ticket string) (userID int64, team tenant.Team, err error)
+	// BindSignInCode binds a completion's sign-in code to the challenge of the page that started the
+	// flow (OAuthState.Challenge) before it leaves the server; on any error the code is spent.
+	BindSignInCode(ctx context.Context, code, challenge string) error
+	// ConsumeLinkTicket spends a Google-connect ticket: the account it connects, the session that
+	// started it and the team host it returns to (the zero Team: the root host).
+	// platformstore.ErrTokenInvalid when it is not live.
+	ConsumeLinkTicket(ctx context.Context, ticket string) (userID int64, sid string, team tenant.Team, err error)
 	// CompleteGoogleLink connects the verified identity to the account and answers the ?google= key;
-	// startedAt is when the flow began.
-	CompleteGoogleLink(ctx context.Context, userID int64, startedAt time.Time, in platformstore.ProviderSignIn) (key string)
+	// sid is the session that started the flow (it must still be live), startedAt when it began.
+	CompleteGoogleLink(ctx context.Context, userID int64, sid string, startedAt time.Time, in platformstore.ProviderSignIn) (key string)
+	TeamFlow
 }
 
 // Origins are the edge's origin rules (tenantbind.Binder): the root host for a sign-in, the
@@ -293,8 +335,16 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 	st := platformstore.OAuthState{Provider: name, Target: form.Get("target")}
 	switch st.Target {
 	case platformstore.OAuthTargetSignIn:
-		if !h.d.Origins.RootOriginAllowed(origin) {
+		if strings.TrimSpace(form.Get("team")) != "" {
+			if !h.startOnTeam(w, r, name, origin, form, &st) {
+				return
+			}
+		} else if !h.d.Origins.RootOriginAllowed(origin) {
 			plain(w, http.StatusForbidden, "origin not allowed")
+			return
+		}
+	case platformstore.OAuthTargetJoinLink:
+		if !h.startOnTeam(w, r, name, origin, form, &st) {
 			return
 		}
 	case platformstore.OAuthTargetInvite:
@@ -338,7 +388,7 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 		}
 		// The ticket is spent before the origin check: it is single use either way, and a page on a
 		// foreign origin holding a live ticket gets nothing from it.
-		uid, team, err := h.d.Flow.ConsumeLinkTicket(ctx, ticket)
+		uid, sid, team, err := h.d.Flow.ConsumeLinkTicket(ctx, ticket)
 		if errors.Is(err, platformstore.ErrTokenInvalid) {
 			h.fail(w, r, name, outStateInvalid)
 			return
@@ -356,10 +406,20 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 			plain(w, http.StatusForbidden, "origin not allowed")
 			return
 		}
-		st.LinkUserID, st.ReturnSlug = uid, team.Slug
+		st.LinkUserID, st.LinkSID, st.ReturnSlug = uid, sid, team.Slug
 	default:
-		plain(w, http.StatusBadRequest, "target must be signin, invite or link")
+		plain(w, http.StatusBadRequest, "target must be signin, invite, link or join_link")
 		return
+	}
+	// A flow that ends in a sign-in code carries the starting page's challenge (64 hex, the sha256 of
+	// a verifier only that browser holds): the code is bound to it, so a code read off the result
+	// address on another device signs nobody in. A Google connect mints no code and takes none.
+	if st.Target != platformstore.OAuthTargetLink {
+		st.Challenge = strings.TrimSpace(form.Get("challenge"))
+		if !platformstore.ValidChallenge(st.Challenge) {
+			plain(w, http.StatusBadRequest, "challenge required")
+			return
+		}
 	}
 	// The origin passed its rule: the canonical form (the binder's) keys the bucket, so case
 	// variants of one origin share it.
@@ -469,10 +529,16 @@ func (h *Handler) callback(name string) http.HandlerFunc {
 			EmailAuthoritative: id.EmailAuthoritative,
 			PrivateEmail:       id.PrivateEmail,
 		}
-		var signInCode, key string
+		var signInCode, key, join string
 		switch row.Target {
 		case platformstore.OAuthTargetSignIn:
+			if row.ReturnSlug != "" {
+				signInCode, key = h.d.Flow.CompleteProviderSignInOnTeam(ctx, row.ReturnSlug, in)
+				break
+			}
 			signInCode, key = h.d.Flow.CompleteProviderSignIn(ctx, in)
+		case platformstore.OAuthTargetJoinLink:
+			signInCode, join, key = h.completeJoinLink(ctx, row, in)
 		case platformstore.OAuthTargetInvite:
 			signInCode, key = h.d.Flow.AcceptInviteWithProvider(ctx, row.InviteHash, row.TermsVersion, in)
 		case platformstore.OAuthTargetLink:
@@ -480,8 +546,9 @@ func (h *Handler) callback(name string) http.HandlerFunc {
 				h.end(w, r, name, row, outInternal)
 				return
 			}
-			// The flow began OAuthStateTTL before its row expires: a password change since ends it.
-			key = h.d.Flow.CompleteGoogleLink(ctx, row.LinkUserID, row.ExpiresAt.Add(-platformstore.OAuthStateTTL), in)
+			// The flow began OAuthStateTTL before its row expires: a password change since ends it, and
+			// so does a log out of the session that started it.
+			key = h.d.Flow.CompleteGoogleLink(ctx, row.LinkUserID, row.LinkSID, row.ExpiresAt.Add(-platformstore.OAuthStateTTL), in)
 			seeOther(w, h.profileURL(row.ReturnSlug)+"?google="+linkKey(key))
 			return
 		default:
@@ -491,7 +558,12 @@ func (h *Handler) callback(name string) http.HandlerFunc {
 			h.fail(w, r, name, completionOutcome(key))
 			return
 		}
-		seeOther(w, h.resultURL+"#code="+url.QueryEscape(signInCode))
+		if err := h.d.Flow.BindSignInCode(ctx, signInCode, row.Challenge); err != nil {
+			// a row started before challenges (or a code that is not this flow's): nothing signs in
+			h.fail(w, r, name, outStateInvalid)
+			return
+		}
+		seeOther(w, h.resultURL+"#code="+url.QueryEscape(signInCode)+joinFragment(join))
 	}
 }
 

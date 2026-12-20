@@ -94,7 +94,7 @@ func (s *Server) platformHooks() platformauth.Hooks {
 			if acc == nil {
 				return platformauth.TeamAccount{}, false, nil
 			}
-			return platformauth.TeamAccount{Super: acc.IsSuper, Perms: acc.Permissions, Disabled: acc.Disabled, JoinPending: acc.JoinPending}, true, nil
+			return platformauth.TeamAccount{Super: acc.IsSuper, Perms: acc.EffectivePermissions(), Disabled: acc.Disabled, JoinPending: acc.JoinPending}, true, nil
 		},
 		StageMember: func(ctx context.Context, team tenant.Team, handle string, super bool, perms []entity.AdminPermission) error {
 			return s.stageTeamAdmin(tenant.With(ctx, team), handle, super, perms)

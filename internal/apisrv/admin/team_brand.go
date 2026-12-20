@@ -297,6 +297,9 @@ func (s *Server) SetTeamMemberAccess(ctx context.Context, req *pb_admin.SetTeamM
 	if err != nil {
 		return nil, err
 	}
+	if err := creatorGuard(p, m); err != nil {
+		return nil, err
+	}
 	if m.Role == roleOwner {
 		return nil, status.Error(codes.FailedPrecondition, "owner_full")
 	}
@@ -310,11 +313,36 @@ func (s *Server) SetTeamMemberAccess(ctx context.Context, req *pb_admin.SetTeamM
 		return nil, peopleErr(ctx, "read grants", err)
 	}
 	perms := append(append([]entity.AdminPermission{}, grants...), keptGrants(p.w.Features, prior)...)
-	ch, err := s.applyAccess(ctx, m.Handle, perms, accessPlane{
-		revoke: func() (platformstore.MemberChange, error) {
+	ch, err := s.applyAccess(ctx, m.Handle, perms, s.memberPlane(ctx, p, m))
+	if err != nil {
+		return nil, err
+	}
+	s.peopleAudit(ctx, p, "member_access", map[string]string{"handle": ch.Handle, "grants": grantsDetail(grants)})
+	tm := &pb_admin.TeamMember{
+		Username:    m.Handle,
+		Email:       m.Email.String,
+		Role:        roleMember,
+		You:         m.Handle == authsrv.GetAdminUsername(ctx) && !p.w.Operator,
+		Permissions: grantsPB(sections, grants),
+		Creator:     m.Creator,
+		Guarded:     m.Guarded(),
+	}
+	if m.LastSeenAt.Valid {
+		tm.LastSeenAt = timestamppb.New(m.LastSeenAt.Time)
+	}
+	return &pb_admin.SetTeamMemberAccessResponse{Member: tm}, nil
+}
+
+// memberPlane is the control plane of an access write to member m of p's team.
+func (s *Server) memberPlane(ctx context.Context, p peopleCtx, m platformstore.ConsoleMember) accessPlane {
+	return accessPlane{
+		revoke: func(stage func() error) (platformstore.MemberChange, error) {
 			return s.platform.store.RevokeMemberSessions(ctx, platformstore.MemberChangeParams{
 				TeamID: p.w.Team.ID, UserID: m.UserID, Actor: p.actor(), Now: time.Now().UTC(),
-			})
+			}, stage)
+		},
+		resettle: func() (platformstore.MemberChange, error) {
+			return s.platform.store.RevokeRightsSessions(ctx, m.UserID, p.w.Team.ID, time.Now().UTC())
 		},
 		role: func() (string, bool, error) {
 			members, err := s.platform.store.TeamMembers(ctx, p.w.Team.ID)
@@ -328,48 +356,47 @@ func (s *Server) SetTeamMemberAccess(ctx context.Context, req *pb_admin.SetTeamM
 			}
 			return "", false, nil
 		},
-	})
-	if err != nil {
-		return nil, err
 	}
-	s.peopleAudit(ctx, p, "member_access", map[string]string{"handle": ch.Handle, "grants": grantsDetail(grants)})
-	tm := &pb_admin.TeamMember{
-		Username:    m.Handle,
-		Email:       m.Email.String,
-		Role:        roleMember,
-		You:         m.Handle == authsrv.GetAdminUsername(ctx) && !p.w.Operator,
-		Permissions: grantsPB(sections, grants),
-	}
-	if m.LastSeenAt.Valid {
-		tm.LastSeenAt = timestamppb.New(m.LastSeenAt.Time)
-	}
-	return &pb_admin.SetTeamMemberAccessResponse{Member: tm}, nil
 }
 
 // accessPlane is the control-plane half of an access write, cut out so the staging order is tested
 // without a database.
 type accessPlane struct {
-	// revoke kills the target's team sessions, re-checking team status, actor and target under lock.
-	revoke func() (platformstore.MemberChange, error)
+	// revoke re-checks team status, actor, target and the creator guard under the team lock, runs
+	// stage there (only once every check passed), then kills the target's team sessions.
+	revoke func(stage func() error) (platformstore.MemberChange, error)
 	// role reads the target's membership afresh: member=false when it is no longer active.
 	role func() (role string, member bool, err error)
+	// resettle ends and marks the target's team sessions again after the row is back on (D1): a token
+	// swapped while the rights were moving dies and swaps for the settled ones. Nil: nothing.
+	resettle func() (platformstore.MemberChange, error)
 }
+
+// stageFailed carries a failed admins row write out of the control-plane transaction it ran in.
+type stageFailed struct{ err error }
+
+func (e stageFailed) Error() string { return "stage: " + e.err.Error() }
+func (e stageFailed) Unwrap() error { return e.err }
 
 // applyAccess writes a member's new rights to the ctx team's admins row, fail-closed:
 //
-//  1. StageAdmin: the row DISABLED with the new rights. From here every live token of the member is
-//     refused (this instance at once, other instances within the edge's account-state TTL) and so
-//     is every sign-in.
-//  2. The control plane revokes the member's team sessions (team status, actor, target re-checked).
+//  1. Under the control plane's team lock, once team status, actor, target (an active member, not an
+//     owner) and the creator guard have passed: StageAdmin — the row DISABLED with the new rights.
+//     From here every live token of the member is refused (this instance at once, other instances
+//     within the edge's account-state TTL) and so is every sign-in.
+//  2. In the same transaction the member's team sessions are revoked (team #1: their legacy tokens
+//     retired) and the edge drops them.
 //  3. The row is enabled: a sign-in now mints the new rights only.
 //  4. The membership is read again: a removal that committed after (2) may have disabled the row
 //     before (3) enabled it, so a member gone by now is disabled again.
+//  5. The member's team sessions end once more, marked (D1, RevokeRightsSessions): a token swapped
+//     (RefreshTeamSession) while the rights were moving dies and swaps for the settled ones.
 //
-// Any failure returns its refusal with the row left disabled; a retry repeats 1–4 (each idempotent)
-// and ends enabled. The one write that is not «leave it disabled»: (2) found the target an owner — a
-// promotion committed after the caller read the member and its own mirror write (super, enabled) may
-// have landed before (1) — so the row is written as SetTeamMemberRole writes an owner's, from a
-// control-plane read made after (1). No path writes back a value read before (1).
+// A refusal in (1) writes nothing: a guarded target (the creator; an owner — a promotion that
+// committed after the caller read the member, whose own mirror write keeps the owner's row) is never
+// left disabled by another person's request. A failure after the stage returns its refusal with the
+// row left disabled; a retry repeats 1–5 (each idempotent) and ends enabled. No path writes back a
+// value read before (1).
 //
 // What stays: a sign-in already in flight that read the row before (1) and opens its session after
 // (2) — milliseconds, as for a role change.
@@ -379,21 +406,24 @@ func (s *Server) applyAccess(ctx context.Context, handle string, perms []entity.
 		slog.Default().ErrorContext(ctx, "team members: access "+op, slog.String("err", err.Error()))
 		return status.Error(codes.Internal, "internal error")
 	}
-	// (1) A partial stage may have disabled the row already: drop the cached state either way.
-	err := teamsync.StageAdmin(ctx, admins, handle, perms)
-	s.invalidateAccountAuth(handle)
+	// (1)+(2)
+	ch, err := plane.revoke(func() error {
+		// A partial stage may have disabled the row already: drop the cached state either way.
+		err := teamsync.StageAdmin(ctx, admins, handle, perms)
+		s.invalidateAccountAuth(handle)
+		if err != nil {
+			return stageFailed{err}
+		}
+		return nil
+	})
 	if err != nil {
-		return platformstore.MemberChange{}, internal("stage", err)
-	}
-	// (2)
-	ch, err := plane.revoke()
-	if err != nil {
-		if errors.Is(err, platformstore.ErrOwnerTarget) {
-			s.restoreOwner(ctx, handle, plane)
+		var sf stageFailed
+		if errors.As(err, &sf) {
+			return platformstore.MemberChange{}, internal("stage", sf.err)
 		}
 		return platformstore.MemberChange{}, peopleErr(ctx, "revoke sessions", err)
 	}
-	s.dropSessions(ch.RevokedSessions)
+	s.dropChange(ch)
 	// (3)
 	err = teamsync.EnableAdmin(ctx, admins, handle)
 	s.invalidateAccountAuth(handle)
@@ -412,23 +442,13 @@ func (s *Server) applyAccess(ctx context.Context, handle string, perms []entity.
 		}
 		return platformstore.MemberChange{}, status.Error(codes.NotFound, "not_member")
 	}
+	// (5) after the last write
+	if plane.resettle != nil {
+		again, err := plane.resettle()
+		if err != nil {
+			return platformstore.MemberChange{}, peopleErr(ctx, "revoke sessions", err)
+		}
+		s.dropChange(again)
+	}
 	return ch, nil
-}
-
-// restoreOwner writes an owner's admins row (super, enabled) when the control plane, read now, still
-// has the target as an owner; otherwise the staged row stays disabled. Best effort, logged: the
-// refusal (owner_full) is the answer either way.
-func (s *Server) restoreOwner(ctx context.Context, handle string, plane accessPlane) {
-	role, member, err := plane.role()
-	if err != nil {
-		slog.Default().ErrorContext(ctx, "team members: access owner re-read", slog.String("err", err.Error()))
-		return
-	}
-	if !member || role != roleOwner {
-		return
-	}
-	if err := teamsync.EnsureAdmin(ctx, s.repo.Admin(), handle, true, nil); err != nil {
-		slog.Default().ErrorContext(ctx, "team members: access owner mirror", slog.String("err", err.Error()))
-	}
-	s.invalidateAccountAuth(handle)
 }

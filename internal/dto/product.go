@@ -177,8 +177,9 @@ func convertDecimal(value string) (decimal.Decimal, error) {
 // convertMerchInsertToEntity converts the colourway-owned merchandising write message (R2/R4/R8) into
 // the colourway subset of entity.ColorwayBodyInsert. The style facts (brand/season/collection/gender/
 // fit/composition/care/model-wears/categories) were stripped from this message (§1.5) — they are the
-// Style's now and left zero here (written only through UpdateStyle). It validates a NON-EMPTY
-// color_code (3 uppercase chars, in the dictionary) and the optional hex override. countryCode (ISO,
+// Style's now and left zero here (written only through UpdateStyle). A color_code is kept only when
+// it is 3 uppercase chars and in the dictionary (anything else reads as empty); the optional hex
+// override is validated. countryCode (ISO,
 // R9) is carried into CountryOfOrigin, which the store resolves to the ISO country_code column.
 //
 // T45: color_code is the dictionary FAMILY and may arrive empty — ResolveColorwayFamily then proposes
@@ -201,17 +202,14 @@ func convertMerchInsertToEntity(m *pb_common.ColorwayMerchandisingInsert, countr
 		salePercentageValid = m.SalePercentage.Value != ""
 	}
 
+	// The family a client names is optional and never an error (dictionaries rework): a code that is
+	// not 3 upper-case characters, or not in the team's dictionary, is treated as not supplied —
+	// ResolveColorwayFamily then proposes one (create) or the store keeps/recomputes it (update).
 	var dictionaryColor entity.Color
-	if m.ColorCode != "" {
-		if len(m.ColorCode) != 3 ||
-			m.ColorCode != strings.ToUpper(m.ColorCode) ||
-			strings.TrimSpace(m.ColorCode) != m.ColorCode {
-			return entity.ColorwayBodyInsert{}, fmt.Errorf("color_code must be exactly 3 uppercase characters")
-		}
-		var ok bool
-		dictionaryColor, ok = colors.ByCode(m.ColorCode)
-		if !ok {
-			return entity.ColorwayBodyInsert{}, fmt.Errorf("color_code %q is not in the color dictionary", m.ColorCode)
+	if len(m.ColorCode) == 3 && m.ColorCode == strings.ToUpper(m.ColorCode) &&
+		strings.TrimSpace(m.ColorCode) == m.ColorCode {
+		if c, ok := colors.ByCode(m.ColorCode); ok {
+			dictionaryColor = c
 		}
 	}
 	var colorHexOverride sql.NullString
@@ -242,43 +240,60 @@ func convertMerchInsertToEntity(m *pb_common.ColorwayMerchandisingInsert, countr
 	}, nil
 }
 
-// ResolveColorwayFamily settles the dictionary FAMILY of a colourway write (T45, owner's decision
-// 4: the family is mandatory, and the server proposes the nearest one when the client sends none).
+// ResolveColorwayFamily settles the dictionary FAMILY of a colourway write. Since the dictionaries
+// rework the family is never a reason to refuse: the one colour fact a colourway must carry is a
+// name (ownName: development.name, else the main colour's label — entity.ColorwayDevelopmentPatch.OwnName).
 //
-// A family the request named (prd.ColorCode, already validated) is kept. An empty one is proposed
-// from mainHex — the main colour's hex: the palette's first colour, else the development dev_hex —
-// as the NON-ARCHIVED dictionary colour nearest to it (entity.NearestColourFamily: OKLab, greys by
-// lightness, colours by hue first). With
-// no usable hex: required (CreateColorway) refuses with a field violation on
-// merchandising.color_code; not required (UpdateColorway) leaves it empty, which the store reads as
-// «keep the stored family».
-func ResolveColorwayFamily(prd *entity.ColorwayInsert, mainHex string, required bool, colors cache.ColorDict) error {
-	if prd == nil || prd.ProductBodyInsert.ColorCode != "" {
+// In order: a family the request named (prd.ColorCode, a dictionary code convertMerchInsertToEntity
+// kept) stays; else the NON-ARCHIVED dictionary colour nearest to mainHex — the main colour's hex:
+// the palette's first colour, else the development dev_hex (entity.NearestColourFamily: OKLab, greys
+// by lightness, colours by hue first); else, on create, the UNK placeholder
+// (entity.ColorCodeUnknown, seeded by 0130 in every team database) — and a colourway with no name
+// from any source and no family is refused with a field violation development.name/name_required.
+// On update (create=false) mainHex is not consulted and an unnamed family stays empty: only the
+// store knows the stored family and main hex, and it decides there (storedFamilyOnUpdate: the stored
+// family stays unless the write changes the main hex) — a family the owner picked by hand is never
+// moved by a save that does not change the main colour.
+//
+// prd.Color — the name the colourway goes by before the store derives product.color — is its own
+// name whenever it has one; the family's dictionary name is lent only to a colourway with none (the
+// pre-T45 request that carries nothing but a code, or nothing but a hex).
+func ResolveColorwayFamily(prd *entity.ColorwayInsert, mainHex, ownName string, create bool, colors cache.ColorDict) error {
+	if prd == nil {
+		return nil
+	}
+	body := &prd.ProductBodyInsert
+	ownName = strings.TrimSpace(ownName)
+	if ownName != "" {
+		body.Color = ownName
+	}
+	if body.ColorCode != "" || !create {
 		return nil
 	}
 	if nearest, ok := entity.NearestColourFamily(mainHex, colors.All()); ok {
-		prd.ProductBodyInsert.ColorCode = nearest.Code
-		prd.ProductBodyInsert.Color = nearest.Name
+		body.ColorCode = nearest.Code
+		if ownName == "" {
+			body.Color = nearest.Name
+		}
 		return nil
 	}
-	if !required {
-		return nil
+	if ownName == "" {
+		return entity.NewFieldViolation("development.name", "name_required", "",
+			"name the colourway (development.name); its colour family is then computed by the server")
 	}
-	return entity.NewFieldViolation("merchandising.color_code", "family_required", "",
-		"name the dictionary family (a colour code), or give the main colour a #RRGGBB hex "+
-			"(development.colours[0].hex or development.dev_hex) so the server can propose the nearest one")
+	unk, ok := colors.ByCode(entity.ColorCodeUnknown)
+	if !ok {
+		return fmt.Errorf("the team's colour dictionary has no %s placeholder (seeded by migration 0130), "+
+			"so a colourway with no colour family cannot be filed", entity.ColorCodeUnknown)
+	}
+	body.ColorCode = unk.Code
+	return nil
 }
 
 // ColorwayMainHex is the hex a family is proposed from: the palette's main colour when the patch
 // writes a palette, else the development dev_hex it writes, else "".
 func ColorwayMainHex(dev *entity.ColorwayDevelopmentPatch) string {
-	if main := dev.MainColour(); main != nil {
-		return main.Hex
-	}
-	if dev != nil && dev.DevHex != nil {
-		return strings.TrimSpace(*dev.DevHex)
-	}
-	return ""
+	return dev.MainHex()
 }
 
 // BuildColorwayInsertEntity assembles the colourway-owned write entity from the decomposed
