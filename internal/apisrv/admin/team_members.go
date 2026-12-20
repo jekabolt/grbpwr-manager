@@ -400,6 +400,7 @@ func (s *Server) ListTeamMembers(ctx context.Context, _ *pb_admin.ListTeamMember
 		out.JoinRequests = append(out.JoinRequests, &pb_admin.TeamJoinRequest{
 			RequestRef: JoinRequestRef(s.platform.cfg.TokenPepper, req.ID),
 			Email:      req.Email,
+			Name:       platformstore.DisplayName(req.FirstName, req.LastName),
 			CreatedAt:  timestamppb.New(req.CreatedAt),
 		})
 	}

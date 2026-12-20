@@ -16965,6 +16965,8 @@ message TeamJoinRequest {
   string request_ref = 1;
   string email = 2;
   google.protobuf.Timestamp created_at = 3;
+  // name is the requester's own name as their account has it (first and last name); empty when none.
+  string name = 4;
 }
 
 message InviteTeamMemberRequest {
