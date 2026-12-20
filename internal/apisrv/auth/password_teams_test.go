@@ -133,12 +133,13 @@ func (f *fakeCreds) LinkTeamOneAdmin(_ context.Context, handle, hash string, _ b
 	return platformstore.CredentialChange{}, nil
 }
 
-// gen is what tenantbind's storePlane.LegacyCredGen answers: the linked user's generation, else 0.
+// gen is what tenantbind's storePlane.LegacyCredGen answers: the generation of a live team #1
+// member, else LegacyGenGone (no platform user in team #1, membership or account not active).
 func (f *fakeCreds) gen(handle string) int64 {
-	if u := f.users[handle]; u != nil && u.teamOne {
+	if u := f.users[handle]; u != nil && u.teamOne && !u.disabled {
 		return u.gen
 	}
-	return 0
+	return platformstore.LegacyGenGone
 }
 
 // credsEdge caches like tenantbind.Binder: a session it saw live and a handle's generation stay as
@@ -406,20 +407,42 @@ func TestLegacyLoginTeamsMode(t *testing.T) {
 		require.Equal(t, codes.Unavailable, status.Code(err))
 	})
 
-	t.Run("handle collision: the stranger's password opens nothing, the admin's own works", func(t *testing.T) {
-		srv, _, _, creds := passwordServer(t)
+	t.Run("handle collision: neither the stranger's password nor the row's own opens anything", func(t *testing.T) {
+		srv, _, edge, creds := passwordServer(t)
+		tok, err := login(srv, password)
+		require.NoError(t, err)
+		requireLegacyOK(t, srv, tok, "a live member's token")
 		strangerHash, err := srv.pwhash.HashPassword("strangers-password")
 		require.NoError(t, err)
 		creds.users["u"] = &planeUser{hash: strangerHash, gen: 9}
+		delete(edge.cached, "u")
 		_, err = login(srv, "strangers-password")
 		require.Equal(t, codes.Unauthenticated, status.Code(err))
-		tok, err := login(srv, password)
-		require.NoError(t, err, "unlinked admin keeps its tenant password")
-		claims, err := authjwt.VerifyTeamToken(srv.JwtAuth, tok, nil)
-		require.NoError(t, err)
-		require.Zero(t, claims.CredGen)
-		requireLegacyOK(t, srv, tok, "unlinked admin's token (generation 0)")
+		_, err = login(srv, password)
+		require.Equal(t, codes.Unauthenticated, status.Code(err), "a row with no team #1 member behind it")
+		requireLegacyRefused(t, srv, tok, "its old token")
+		_, err = changePassword(srv)
+		require.Error(t, err, "no token from a password change")
 	})
+
+	// Codex on #183, finding 8: removed from team #1, or left it, and the admins row disable failed
+	// (the row stays enabled): the removal bumped the generation and the membership is not active, so
+	// the old login and the old token are both refused. (A leave is the same store change as a
+	// removal: TestLegacyCredGenNeedsLiveMember.)
+	{
+		t.Run("removed or left, row disable failed: old login and old token refused", func(t *testing.T) {
+			srv, _, edge, creds := passwordServer(t)
+			tok, err := login(srv, password)
+			require.NoError(t, err)
+			requireLegacyOK(t, srv, tok, "before")
+			u := creds.users["u"]
+			u.disabled, u.gen = true, u.gen+1
+			delete(edge.cached, "u") // the change's invalidateCredentials on this instance
+			_, err = login(srv, password)
+			require.Equal(t, codes.Unauthenticated, status.Code(err))
+			requireLegacyRefused(t, srv, tok, "old token")
+		})
+	}
 }
 
 // Generations are compared for equality with no clock: a legacy token minted in the same second as

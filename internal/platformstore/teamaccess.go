@@ -86,9 +86,10 @@ const teamOneUserSQL = `SELECT u.id, u.password_hash, u.credential_gen, u.status
 FROM platform_user u JOIN team_member m ON m.user_id = u.id AND m.team_id = 1
 WHERE u.handle = ?`
 
-// LegacyGenGone is the credential generation LegacyCredGen answers for a person whose team #1
-// membership is not active (removed, left, frozen, still joining): no token carries it, so every
-// legacy token of the handle is refused, and the edge caches the answer like any generation.
+// LegacyGenGone is the credential generation LegacyCredGen answers for a handle with no live team
+// #1 membership behind it (no platform user in team #1, the membership removed, left, frozen or
+// still joining, the account not active): no token carries it, so every legacy token of the
+// handle is refused, and the edge caches the answer like any generation.
 const LegacyGenGone int64 = math.MaxInt64
 
 // changeCredentialsTx is the one credential write: the hash (when given; password_changed_at is now
@@ -461,22 +462,21 @@ func (s *Store) TeamOneCredentials(ctx context.Context, handle string) (TeamOneC
 }
 
 // LegacyCredGen is the credential generation a legacy team #1 token must carry to be valid: the
-// linked platform user's credential_gen while the team #1 membership is active, LegacyGenGone when
-// it is not, 0 for a team #1 admin with no linked platform user.
+// linked platform user's credential_gen while the account and its team #1 membership are active,
+// else LegacyGenGone — also for an admins row with no platform user in team #1 behind it (Codex on
+// #183, finding 8: a removal whose row disable failed leaves such a row; it must not keep working).
 func (s *Store) LegacyCredGen(ctx context.Context, handle string) (int64, error) {
 	var rows []struct {
-		Gen    int64  `db:"credential_gen"`
-		Member string `db:"status"`
+		Gen     int64  `db:"credential_gen"`
+		Account string `db:"account"`
+		Member  string `db:"status"`
 	}
-	if err := s.db.SelectContext(ctx, &rows, `SELECT u.credential_gen, m.status
+	if err := s.db.SelectContext(ctx, &rows, `SELECT u.credential_gen, u.status AS account, m.status
 FROM platform_user u JOIN team_member m ON m.user_id = u.id AND m.team_id = 1
 WHERE u.handle = ?`, handle); err != nil {
 		return 0, fmt.Errorf("platformstore: credential generation: %w", err)
 	}
-	if len(rows) == 0 {
-		return 0, nil
-	}
-	if rows[0].Member != "active" {
+	if len(rows) == 0 || rows[0].Member != "active" || rows[0].Account != UserActive {
 		return LegacyGenGone, nil
 	}
 	return rows[0].Gen, nil

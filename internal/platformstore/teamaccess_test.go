@@ -148,7 +148,7 @@ VALUES ('x@example.test', 'x', 'h-stranger', 'active', UTC_TIMESTAMP(3))`); err 
 	if err := st.SetPasswordHashByHandle(ctx, "x", "h-evil"); !errors.Is(err, platformstore.ErrUserNotFound) {
 		t.Fatalf("mirror write by bare handle: %v", err)
 	}
-	if gen, err := st.LegacyCredGen(ctx, "x"); err != nil || gen != 0 {
+	if gen, err := st.LegacyCredGen(ctx, "x"); err != nil || gen != platformstore.LegacyGenGone {
 		t.Fatalf("LegacyCredGen(stranger) = %d, %v", gen, err)
 	}
 	if _, linked, err := st.TeamOneCredentials(ctx, "x"); err != nil || linked {

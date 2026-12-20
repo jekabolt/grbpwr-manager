@@ -44,8 +44,8 @@ type Edge interface {
 	RequestedTeam(ctx context.Context, host, xteam string) (team tenant.Team, named bool, err error)
 	Features(ctx context.Context, t tenant.Team) (map[feature.Key]bool, error)
 	Operator(ctx context.Context, userID int64) (bool, error)
-	// LegacyCredGen is the credential generation of the team #1 admin with this handle (0: no
-	// linked platform user). A legacy team #1 token carries no session, so one whose generation
+	// LegacyCredGen is the credential generation of the team #1 admin with this handle
+	// (platformstore.LegacyGenGone: no live team #1 member behind it; 0: teams mode off). A legacy team #1 token carries no session, so one whose generation
 	// is not this one is refused. atLeast is the token's own: a cache behind it reads again.
 	LegacyCredGen(ctx context.Context, handle string, atLeast int64) (int64, error)
 }
