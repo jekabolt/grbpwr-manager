@@ -337,7 +337,7 @@ func (s *Server) Login(ctx context.Context, req *auth.LoginRequest) (*auth.Login
 	}
 
 	// Teams mode: a linked team #1 admin's password is the control plane's (platform.go).
-	hash, gen, err := s.legacyCredentials(ctx, username, account.PasswordHash)
+	hash, gen, owner, err := s.legacyCredentials(ctx, username, account.PasswordHash)
 	if err != nil {
 		return nil, err
 	}
@@ -364,8 +364,9 @@ func (s *Server) Login(ctx context.Context, req *auth.LoginRequest) (*auth.Login
 		return nil, status.Errorf(codes.Unauthenticated, "not authenticated")
 	}
 
+	// Teams mode: super only for a team #1 owner now, whatever the mirror row still says.
 	token, err := jwt.NewAdminToken(s.JwtAuth, s.jwtTTL, username,
-		account.IsSuper, rbac.EncodePermissions(account.EffectivePermissions()), s.issueOpts(gen))
+		account.IsSuper && owner, rbac.EncodePermissions(account.EffectivePermissions()), s.issueOpts(gen))
 	if err != nil {
 		slog.Default().ErrorContext(ctx, "failed to create jwt token",
 			slog.String("err", err.Error()),
@@ -571,8 +572,12 @@ func (s *Server) ChangePassword(ctx context.Context, req *auth.ChangePasswordReq
 	// Re-issue the token after the change committed, with the account's current authorization (a
 	// password change never widens or drops the caller's permissions) and, in teams mode, the new
 	// credential generation, so it is valid at once while every older token is not.
+	super := account.IsSuper
+	if teams {
+		super = s.legacySuper(ctx, username, super)
+	}
 	token, err := jwt.NewAdminToken(s.JwtAuth, s.jwtTTL, username,
-		account.IsSuper, rbac.EncodePermissions(account.EffectivePermissions()), s.issueOpts(gen))
+		super, rbac.EncodePermissions(account.EffectivePermissions()), s.issueOpts(gen))
 	if err != nil {
 		slog.Default().ErrorContext(ctx, "failed to create jwt token",
 			slog.String("err", err.Error()),

@@ -108,24 +108,40 @@ func errNotLinked() error {
 // legacyCredentials is what the old /api/auth/login checks in teams mode: a linked team #1 admin's
 // control-plane hash and generation (the tenant admins row is only a mirror and may lag); an
 // unlinked one keeps the tenant hash and generation 0. Mode off: the tenant hash, no lookup.
-func (s *Server) legacyCredentials(ctx context.Context, username, tenantHash string) (hash string, gen int64, err error) {
+func (s *Server) legacyCredentials(ctx context.Context, username, tenantHash string) (hash string, gen int64, owner bool, err error) {
 	if s.creds == nil {
-		return tenantHash, 0, nil
+		return tenantHash, 0, true, nil
 	}
 	c, linked, err := s.creds.TeamOneCredentials(ctx, username)
 	if err != nil {
 		slog.Default().ErrorContext(ctx, "login: control plane lookup failed", slog.String("err", err.Error()))
-		return "", 0, status.Error(codes.Unavailable, "sign-in unavailable, try again")
+		return "", 0, false, status.Error(codes.Unavailable, "sign-in unavailable, try again")
 	}
 	if !linked {
-		return tenantHash, 0, nil
+		// No platform user behind the admins row: no team #1 role to judge, the row as before.
+		return tenantHash, 0, true, nil
 	}
 	if c.Disabled {
 		slog.Default().WarnContext(ctx, "login attempt for an account disabled on the platform",
 			slog.String("username", username))
-		return "", 0, status.Errorf(codes.Unauthenticated, "not authenticated")
+		return "", 0, false, status.Errorf(codes.Unauthenticated, "not authenticated")
 	}
-	return c.Hash, c.Gen, nil
+	return c.Hash, c.Gen, c.Owner, nil
+}
+
+// legacySuper is the super claim of a re-issued legacy token in teams mode: the admins row's flag
+// AND a team #1 owner now (Codex on #183, finding 5: a demotion commits before its mirror write; a
+// failed mirror must not leave a super login). A failed lookup is not super.
+func (s *Server) legacySuper(ctx context.Context, username string, rowSuper bool) bool {
+	if !rowSuper || s.creds == nil {
+		return rowSuper
+	}
+	c, linked, err := s.creds.TeamOneCredentials(ctx, username)
+	if err != nil {
+		slog.Default().ErrorContext(ctx, "token: control plane role lookup failed", slog.String("err", err.Error()))
+		return false
+	}
+	return !linked || c.Owner
 }
 
 // issueOpts is jwtIssueOpts plus the credential generation of a legacy team #1 token (claim cg,

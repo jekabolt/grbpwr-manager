@@ -24,7 +24,9 @@ type planeUser struct {
 	gen      int64
 	teamOne  bool
 	disabled bool
-	sids     []string
+	// member: the team #1 role is member (zero value: owner)
+	member bool
+	sids   []string
 }
 
 // fakeCreds is the control plane as platformstore.Store answers credentialPlane: every credential
@@ -114,7 +116,7 @@ func (f *fakeCreds) TeamOneCredentials(_ context.Context, handle string) (platfo
 	if u == nil || !u.teamOne {
 		return platformstore.TeamOneCred{}, false, nil
 	}
-	return platformstore.TeamOneCred{Hash: u.hash, Gen: u.gen, Disabled: u.disabled}, true, nil
+	return platformstore.TeamOneCred{Hash: u.hash, Gen: u.gen, Disabled: u.disabled, Owner: !u.member}, true, nil
 }
 
 func (f *fakeCreds) LinkTeamOneAdmin(_ context.Context, handle, hash string, _ bool, _ time.Time) (platformstore.CredentialChange, error) {
@@ -363,6 +365,30 @@ func TestLegacyLoginTeamsMode(t *testing.T) {
 		require.NoError(t, err)
 		require.EqualValues(t, 3, claims.CredGen)
 		requireLegacyOK(t, srv, tok, "token of the current generation")
+	})
+
+	// Codex on #183, finding 5: a demotion commits on the control plane before the admins row's
+	// super flag is mirrored; when the mirror fails the row still says super. The login and the
+	// password change re-issue a non-super token: the team #1 role decides.
+	t.Run("demoted, mirror failed: not super", func(t *testing.T) {
+		srv, as, _, creds := passwordServer(t)
+		tok, err := login(srv, password)
+		require.NoError(t, err)
+		claims, err := authjwt.VerifyTeamToken(srv.JwtAuth, tok, nil)
+		require.NoError(t, err)
+		require.True(t, claims.Super, "an owner with a super row")
+		creds.users["u"].member = true
+		tok, err = login(srv, password)
+		require.NoError(t, err)
+		claims, err = authjwt.VerifyTeamToken(srv.JwtAuth, tok, nil)
+		require.NoError(t, err)
+		require.False(t, claims.Super, "login after a demotion with a stale super row")
+		as.EXPECT().ChangePassword(mock.Anything, "u", mock.Anything).Return(nil).Once()
+		tok, err = changePassword(srv)
+		require.NoError(t, err)
+		claims, err = authjwt.VerifyTeamToken(srv.JwtAuth, tok, nil)
+		require.NoError(t, err)
+		require.False(t, claims.Super, "password change after a demotion with a stale super row")
 	})
 
 	t.Run("disabled on the platform: refused", func(t *testing.T) {

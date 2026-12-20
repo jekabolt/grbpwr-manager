@@ -93,7 +93,7 @@ func TestTeamSessionRevokeAndPassword(t *testing.T) {
 	if gen, err := st.LegacyCredGen(ctx, "boss"); err != nil || gen != 1 {
 		t.Fatalf("LegacyCredGen = %d, %v", gen, err)
 	}
-	if cred, linked, err := st.TeamOneCredentials(ctx, "boss"); err != nil || !linked || cred.Hash != "h-boss-2" || cred.Gen != 1 || cred.Disabled {
+	if cred, linked, err := st.TeamOneCredentials(ctx, "boss"); err != nil || !linked || cred.Hash != "h-boss-2" || cred.Gen != 1 || cred.Disabled || !cred.Owner {
 		t.Fatalf("TeamOneCredentials = %+v %v %v", cred, linked, err)
 	}
 	// An admin reset (no current password) bumps the generation again, through the guarded set.

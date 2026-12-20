@@ -76,11 +76,13 @@ type teamOneUser struct {
 	Status string `db:"status"`
 	// Member is the team #1 membership's status: only 'active' signs in.
 	Member string `db:"member_status"`
+	// Role is the team #1 membership's role.
+	Role string `db:"member_role"`
 }
 
 // teamOneUserSQL finds the platform user of a team #1 admin by handle THROUGH team #1 membership
 // (any membership status): a platform user who only shares the handle is never touched.
-const teamOneUserSQL = `SELECT u.id, u.password_hash, u.credential_gen, u.status, m.status AS member_status
+const teamOneUserSQL = `SELECT u.id, u.password_hash, u.credential_gen, u.status, m.status AS member_status, m.role AS member_role
 FROM platform_user u JOIN team_member m ON m.user_id = u.id AND m.team_id = 1
 WHERE u.handle = ?`
 
@@ -434,6 +436,9 @@ type TeamOneCred struct {
 	Hash     string
 	Gen      int64
 	Disabled bool
+	// Owner: the team #1 role is owner. Only an owner's legacy token is minted super: the tenant
+	// admins row's flag is a mirror and can lag a demotion.
+	Owner bool
 }
 
 // TeamOneCredentials reads the control-plane hash, credential generation and status of the team #1
@@ -451,7 +456,7 @@ func (s *Store) TeamOneCredentials(ctx context.Context, handle string) (TeamOneC
 	}
 	// A deleted account signs in nowhere, the legacy login included, until it is restored.
 	disabled := u.Status == UserDisabled || u.Status == UserDeleted || u.Member != "active"
-	return TeamOneCred{Hash: u.Hash, Gen: u.Gen, Disabled: disabled}, true, nil
+	return TeamOneCred{Hash: u.Hash, Gen: u.Gen, Disabled: disabled, Owner: u.Role == "owner"}, true, nil
 }
 
 // LegacyCredGen is the credential generation a legacy team #1 token must carry to be valid: the
