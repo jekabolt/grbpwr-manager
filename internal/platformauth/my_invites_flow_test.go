@@ -91,7 +91,7 @@ func TestAcceptMyInvite(t *testing.T) {
 	ctx := ctxFrom("10.12.0.1", "")
 	// eve joins the home team by letter: an account with a password, a member of one team.
 	tok, _ := j.invite(c2bEve, writeProducts)
-	if _, err := j.svc.AcceptInvite(ctx, &auth.AcceptInviteRequest{Token: tok, Password: "eve-password-1", Handle: "eve", TermsAccepted: true, Challenge: hsChallenge}); err != nil {
+	if _, err := j.svc.AcceptInvite(ctx, &auth.AcceptInviteRequest{Token: tok, Password: "eve-password-1", Handle: "eve", TermsAccepted: true}); err != nil {
 		t.Fatal(err)
 	}
 	si, err := j.svc.SignIn(ctxFrom("10.12.0.2", ""), &auth.SignInRequest{Login: c2bEve, Password: "eve-password-1", Target: auth.SignInTarget_SIGN_IN_TARGET_ROOT})
@@ -234,7 +234,7 @@ func TestAcceptMyInvite(t *testing.T) {
 	if p := j.teams.ensured["eve"]; len(p) != 1 || p[0].Section != "products" || p[0].Access != "read" {
 		t.Fatalf("rights staged = %v", p)
 	}
-	if won.GetTeam().GetSlug() != "c2b-other" || won.GetCode() != "" || won.GetUrl() != "" {
+	if won.GetTeam().GetSlug() != "c2b-other" {
 		t.Fatalf("answer = %v", won)
 	}
 

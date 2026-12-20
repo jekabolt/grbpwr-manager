@@ -94,7 +94,7 @@ func TestVerifyEmailSignsIn(t *testing.T) {
 	// By code: the slug and the hand-off as before, and a root token.
 	acode, alink := e.signUp(anna, "e1-anna", nil)
 	vr, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: anna, Code: acode})
-	if err != nil || vr.GetTeamSlug() != "e1-anna" || vr.GetHandoffCode() != "" || vr.GetAwaitingApproval() || vr.GetRootToken() == "" {
+	if err != nil || vr.GetTeamSlug() != "e1-anna" || vr.GetAwaitingApproval() || vr.GetRootToken() == "" {
 		t.Fatalf("verify by code = %v, %v", vr, err)
 	}
 	annaID := e.userID(anna)
@@ -177,7 +177,7 @@ WHERE u.email = ? AND e.purpose = 'verify'`, bob); n != 0 {
 		t.Fatalf("persistent source attempts = %d", n)
 	}
 	bv, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Token: blink})
-	if err != nil || bv.GetHandoffCode() != "" || bv.GetRootToken() == "" {
+	if err != nil || bv.GetRootToken() == "" {
 		t.Fatalf("verify by link = %v, %v", bv, err)
 	}
 	_, err = e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Token: blink})
@@ -211,7 +211,7 @@ WHERE u.email = ? AND e.purpose = 'verify'`, bob); n != 0 {
 		t.Fatalf("pending operator accounts = %d", n)
 	}
 	ov, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: op, Code: ocode})
-	if err != nil || ov.GetTeamSlug() != "e1-op" || ov.GetHandoffCode() != "" || ov.GetRootToken() != "" {
+	if err != nil || ov.GetTeamSlug() != "e1-op" || ov.GetRootToken() != "" {
 		t.Fatalf("operator verify = %v, %v", ov, err)
 	}
 	if n := e.sessions(op); n != 0 {
@@ -479,7 +479,7 @@ ON DUPLICATE KEY UPDATE user_id = user_id`, bobID, e.clock); err != nil {
 	}
 	before := e.sessions(anna)
 	vr, err := e.svc.VerifyEmail(e.ctx(), &auth.VerifyEmailRequest{Email: anna, Code: ncode})
-	if err != nil || vr.GetTeamSlug() != "e1-ranna2" || vr.GetHandoffCode() != "" || vr.GetRootToken() == "" {
+	if err != nil || vr.GetTeamSlug() != "e1-ranna2" || vr.GetRootToken() == "" {
 		t.Fatalf("verify by the resent letter = %v, %v", vr, err)
 	}
 	if n := e.count(`SELECT COUNT(*) FROM user_session WHERE user_id = ? AND aud = 'root' AND revoked_at IS NULL`, annaID); n != 1 || e.sessions(anna) != before+1 {

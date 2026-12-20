@@ -33,7 +33,7 @@ func TestTeamPasswordTargetRemoved(t *testing.T) {
 	seedProfiles(t, f)
 	n := f.sessionCount()
 	for _, password := range []string{"wrong", profPassword} {
-		r, err := f.svc.SignIn(ctxFrom(entryIP, "prof-alpha"), &auth.SignInRequest{Target: auth.SignInTarget_SIGN_IN_TARGET_TEAM, Login: "prof-anna", Password: password})
+		r, err := f.svc.SignIn(ctxFrom(entryIP, "prof-alpha"), &auth.SignInRequest{Target: auth.SignInTarget(2), Login: "prof-anna", Password: password})
 		wantCode(t, err, codes.InvalidArgument, "team target")
 		if r.GetToken() != "" || f.sessionCount() != n || f.count("SELECT COUNT(*) FROM auth_attempt") != 0 {
 			t.Fatal("removed target touched sign-in state")

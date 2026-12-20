@@ -128,14 +128,6 @@ func (s *Server) SignIn(ctx context.Context, req *auth.SignInRequest) (*auth.Sig
 	return svc.SignIn(ctx, req)
 }
 
-func (s *Server) IssueHandoff(ctx context.Context, req *auth.IssueHandoffRequest) (*auth.IssueHandoffResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "removed")
-}
-
-func (s *Server) ExchangeHandoff(ctx context.Context, req *auth.ExchangeHandoffRequest) (*auth.ExchangeHandoffResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "removed")
-}
-
 func (s *Server) SignOut(ctx context.Context, req *auth.SignOutRequest) (*auth.SignOutResponse, error) {
 	svc, err := s.identity()
 	if err != nil {
@@ -235,10 +227,6 @@ func (s *Server) ExchangeSignInCode(ctx context.Context, req *auth.ExchangeSignI
 		return nil, err
 	}
 	return svc.ExchangeSignInCode(ctx, req)
-}
-
-func (s *Server) IssueRootSignInCode(ctx context.Context, req *auth.IssueRootSignInCodeRequest) (*auth.IssueRootSignInCodeResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "removed")
 }
 
 func (s *Server) SetTeamLogo(ctx context.Context, req *auth.SetTeamLogoRequest) (*auth.SetTeamLogoResponse, error) {

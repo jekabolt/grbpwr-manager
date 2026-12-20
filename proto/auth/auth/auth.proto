@@ -114,22 +114,6 @@ service AuthService {
     };
   }
 
-  // IssueHandoff turns a root token into a single-use code for a team origin.
-  rpc IssueHandoff(IssueHandoffRequest) returns (IssueHandoffResponse) {
-    option (google.api.http) = {
-      post: "/api/auth/issue-handoff"
-      body: "*"
-    };
-  }
-
-  // ExchangeHandoff swaps a hand-off code for a team token; the slug travels in Grpc-Metadata-X-Team.
-  rpc ExchangeHandoff(ExchangeHandoffRequest) returns (ExchangeHandoffResponse) {
-    option (google.api.http) = {
-      post: "/api/auth/exchange-handoff"
-      body: "*"
-    };
-  }
-
   // ExchangeOperatorEntry spends the operator-only, one-use entry code issued by the console and
   // returns the person's workspace token. It needs no Bearer token: the code is bound to verifier
   // and to the workspace named by X-Team. Invalid, expired, used, wrong-verifier, wrong-workspace or
@@ -215,7 +199,7 @@ service AuthService {
   }
 
   // AcceptMyInvite joins a team the root session's account is invited to (ListMyTeamsResponse.invites)
-  // and hands the person into it (a full root session; a bridged one answers full_sign_in).
+  // and returns the workspace so the client can request entry. Requires a full account session.
   rpc AcceptMyInvite(AcceptMyInviteRequest) returns (AcceptMyInviteResponse) {
     option (google.api.http) = {
       post: "/api/auth/accept-my-invite"
@@ -239,10 +223,7 @@ service AuthService {
     };
   }
 
-  // ExchangeSignInCode swaps the one-time code of a provider sign-in, or of IssueRootSignInCode, for a
-  // root token (public). A root opened from IssueRootSignInCode is limited: it lists the teams, hands
-  // off into them and signs out; every other root call answers full_sign_in (FailedPrecondition) and
-  // the page asks for the site's own sign-in.
+  // ExchangeSignInCode exchanges a provider code and its browser verifier for a full account session.
   rpc ExchangeSignInCode(ExchangeSignInCodeRequest) returns (ExchangeSignInCodeResponse) {
     option (google.api.http) = {
       post: "/api/auth/exchange-sign-in-code"
@@ -254,22 +235,6 @@ service AuthService {
   rpc GetTeamCard(GetTeamCardRequest) returns (GetTeamCardResponse) {
     option (google.api.http) = {
       post: "/api/auth/get-team-card"
-      body: "*"
-    };
-  }
-
-  // IssueRootSignInCode trades a live team session for a one-time root sign-in code (60 seconds,
-  // single use, hashed at rest): the team host sends it to https://<base>/auth/oauth#code=<code>,
-  // where ExchangeSignInCode opens a root session of at most an hour on the same device (its
-  // chain: a device sign-out ends it, and nothing opened through it outlives the device's first
-  // session). Team token of a person only (X-Team names its team); root, console, operator-entry
-  // and legacy tokens are sign_in_again; a removed member or revoked session is unauthenticated;
-  // a deleted team is no access; per account at most 60 an hour. full_sign_in (FailedPrecondition)
-  // when the session cannot lend its device (the device's first session ended, or would outlive
-  // this token): the page opens the root's own sign-in instead.
-  rpc IssueRootSignInCode(IssueRootSignInCodeRequest) returns (IssueRootSignInCodeResponse) {
-    option (google.api.http) = {
-      post: "/api/auth/issue-root-sign-in-code"
       body: "*"
     };
   }
@@ -503,10 +468,9 @@ message ChangePasswordResponse {
 // SignInTarget is where a SignIn token is meant to be used.
 enum SignInTarget {
   SIGN_IN_TARGET_UNKNOWN = 0;
-  // root: lists teams, valid only for IssueHandoff.
+  reserved 2;
+  reserved "SIGN_IN_TARGET_TEAM";
   SIGN_IN_TARGET_ROOT = 1;
-  // team: the team named by Grpc-Metadata-X-Team.
-  SIGN_IN_TARGET_TEAM = 2;
   // console: the operator console.
   SIGN_IN_TARGET_CONSOLE = 3;
 }
@@ -593,16 +557,15 @@ message VerifyEmailRequest {
   string token = 1;
   string email = 2;
   string code = 3;
-  // challenge binds handoff_code to the browser that asked: 64 lowercase hex, sha256 of a random
-  // verifier the page keeps out of the address (a short cookie of the parent domain).
-  // Required: bad_challenge otherwise, and nothing is spent. ExchangeHandoff needs the verifier.
-  string challenge = 4;
+  reserved 4;
+  reserved "challenge";
 }
 
 message VerifyEmailResponse {
   string team_slug = 1;
-  string handoff_code = 2;
-  // awaiting_approval is true when the team waits for an operator's approval; handoff_code is empty then.
+  reserved 2;
+  reserved "handoff_code";
+  // awaiting_approval is true when the team waits for an operator's approval.
   bool awaiting_approval = 3;
   // root_token is a root token, valid for 30 days: the person is signed in on the root site after
   // confirming the email; set also while the team awaits approval.
@@ -680,31 +643,6 @@ message OperatorVerifyResponse {
   int32 recovery_codes_left = 2;
 }
 
-message IssueHandoffRequest {
-  string team_slug = 1;
-  // challenge binds the code to the browser that asked: 64 lowercase hex, sha256 of a random
-  // verifier the page keeps out of the address (a short cookie of the parent domain).
-  // Required: bad_challenge otherwise. ExchangeHandoff then needs that verifier.
-  string challenge = 2;
-}
-
-message IssueHandoffResponse {
-  string url = 1;
-  string code = 2;
-}
-
-message ExchangeHandoffRequest {
-  string code = 1;
-  // verifier is the value whose sha256 was the code's challenge (IssueHandoff, VerifyEmail,
-  // AcceptInvite, the console's EnterTeam): 43–128 characters of A–Z a–z 0–9 - . _ ~. Required: every
-  // hand-off code is spent only with it; a wrong one leaves the code for its own browser.
-  string verifier = 2;
-}
-
-message ExchangeHandoffResponse {
-  string token = 1;
-}
-
 message ExchangeOperatorEntryRequest {
   string code = 1;
   string verifier = 2;
@@ -768,15 +706,14 @@ message AcceptInviteRequest {
   // first space into first/last name (the rest goes to last; each at most 60 characters); at most 80
   // characters after trimming; a bad value refuses the request with bad_name.
   string name = 5;
-  // challenge binds handoff_code to the browser that asked: 64 lowercase hex, sha256 of a random
-  // verifier the page keeps out of the address (a short cookie of the parent domain).
-  // Required: bad_challenge otherwise, and nothing is spent. ExchangeHandoff needs the verifier.
-  string challenge = 6;
+  reserved 6;
+  reserved "challenge";
 }
 
 message AcceptInviteResponse {
   string team_slug = 1;
-  string handoff_code = 2;
+  reserved 2;
+  reserved "handoff_code";
 }
 
 message ListMyTeamsRequest {}
@@ -818,18 +755,14 @@ message InvitedTeam {
 message AcceptMyInviteRequest {
   // team_slug names the team of the invite (InvitedTeam.slug).
   string team_slug = 1;
-  // challenge binds the hand-off code to the browser that asked, as IssueHandoffRequest.challenge
-  // (required: bad_challenge otherwise, and nothing is spent).
-  string challenge = 2;
+  reserved 2;
+  reserved "challenge";
 }
 
-// AcceptMyInviteResponse is the joined team and a hand-off into it, as IssueHandoffResponse. The
-// person joins with the invite's role and rights, as an accept from the letter gives them. Refusals:
-// full_sign_in (a bridged root), no access (no live invite of this account to that team, the team
-// not active), team_read_only (a suspended team), already_member, try_again, updating.
+// AcceptMyInviteResponse identifies the joined workspace for EnterWorkspace.
 message AcceptMyInviteResponse {
-  string url = 1;
-  string code = 2;
+  reserved 1, 2;
+  reserved "url", "code";
   TeamRef team = 3;
 }
 
@@ -863,17 +796,15 @@ message GetSignInOptionsResponse {
 message ExchangeSignInCodeRequest {
   // code is the one-time code from the #code= fragment of /auth/oauth (60 seconds, single use).
   string code = 1;
-  // verifier is the value whose sha256 was the IssueRootSignInCode challenge (43–128 characters of A–Z a–z 0–9 - . _ ~); a code from the bridge is refused without it. A provider sign-in code ignores
-  // it; a malformed one is refused either way.
+  // verifier is the browser value bound to the provider challenge at sign-in.
   string verifier = 2;
 }
 
 message ExchangeSignInCodeResponse {
-  // token is a root token, valid for 30 days from sign-in; one from IssueRootSignInCode at most an
-  // hour, and no longer than the device it was issued on.
+  // token is a full account session.
   string token = 1;
   repeated TeamRef teams = 2;
-  // enter_team_slug names the team to enter (IssueHandoff) after a provider sign-in that went there:
+  // enter_team_slug names the team to enter (EnterWorkspace) after a provider sign-in that went there:
   // an invite accepted, a join link that let the person in, or a sign-in started on the address of a
   // team the person is a member of. Empty: stay on the site.
   string enter_team_slug = 3;
@@ -891,18 +822,6 @@ message GetTeamCardResponse {
   string name = 1;
   // logo_url is the team's logo; empty when it has none.
   string logo_url = 2;
-}
-
-message IssueRootSignInCodeRequest {
-  // challenge is required: 64 lowercase hex, sha256 of a random verifier the page keeps out of the
-  // address (a short cookie of the parent domain); ExchangeSignInCode needs that verifier, so a code
-  // planted in another browser cannot sign it in.
-  string challenge = 1;
-}
-
-message IssueRootSignInCodeResponse {
-  // code is spent by ExchangeSignInCode on the root host (in the #code= fragment, never a query).
-  string code = 1;
 }
 
 message SetTeamLogoRequest {

@@ -23,7 +23,7 @@ import (
 //
 // Auth: the only stored secret is a ROOT session token (30 days, revocable from the profile's
 // sessions list), kept in the macOS Keychain by `lekalo-mcp login`. Every hour it is exchanged for
-// a team token through the same hand-off the web app uses (issue-handoff → exchange-handoff).
+// a workspace token using the same account entry as the web app.
 type client struct {
 	api  string // https://api.beta.lekalo.studio
 	team string // team slug, e.g. grbpwr
@@ -56,7 +56,12 @@ func (c *client) raw(ctx context.Context, method, path, token, contentType strin
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	req.Header.Set("Grpc-Metadata-X-Team", c.team)
+	switch path {
+	case "/api/auth/sign-in", "/api/auth/sign-out", "/api/auth/workspace/enter":
+	// Account requests do not select a workspace via the header.
+	default:
+		req.Header.Set("Grpc-Metadata-X-Team", c.team)
+	}
 	if token != "" {
 		req.Header.Set("Grpc-Metadata-Authorization", "Bearer "+token)
 	}
@@ -145,8 +150,13 @@ func (c *client) teamToken(ctx context.Context, force bool) (string, error) {
 	if err != nil || root == "" {
 		return "", errNoLogin
 	}
+	return c.enterWorkspace(ctx, root)
+}
+
+// enterWorkspace runs under the token cache lock.
+func (c *client) enterWorkspace(ctx context.Context, root string) (string, error) {
 	body, _ := jsonBody(map[string]any{"team_slug": c.team})
-	b, err := c.raw(ctx, http.MethodPost, "/api/auth/issue-handoff", root, "application/json", body)
+	b, err := c.raw(ctx, http.MethodPost, "/api/auth/workspace/enter", root, "application/json", body)
 	if err != nil {
 		var ae *apiError
 		if errors.As(err, &ae) && ae.Status == http.StatusUnauthorized {
@@ -154,22 +164,11 @@ func (c *client) teamToken(ctx context.Context, force bool) (string, error) {
 		}
 		return "", err
 	}
-	var h struct {
-		Code string `json:"code"`
-	}
-	if err := json.Unmarshal(b, &h); err != nil || h.Code == "" {
-		return "", errors.New("hand-off returned no code")
-	}
-	body, _ = jsonBody(map[string]any{"code": h.Code})
-	b, err = c.raw(ctx, http.MethodPost, "/api/auth/exchange-handoff", "", "application/json", body)
-	if err != nil {
-		return "", err
-	}
 	var t struct {
 		Token string `json:"token"`
 	}
 	if err := json.Unmarshal(b, &t); err != nil || t.Token == "" {
-		return "", errors.New("hand-off exchange returned no token")
+		return "", errors.New("workspace entry returned no token")
 	}
 	c.teamTok = t.Token
 	c.teamUntil = jwtExpiry(t.Token).Add(-2 * time.Minute)

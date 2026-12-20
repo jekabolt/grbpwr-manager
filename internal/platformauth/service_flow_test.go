@@ -287,7 +287,6 @@ func TestCodeCoarseSourceLimitStopsAccountRotation(t *testing.T) {
 	for i := 1; i <= MaxCodeTriesPerIPHr+1; i++ {
 		_, err := f.svc.VerifyEmail(ctx, &auth.VerifyEmailRequest{
 			Email: fmt.Sprintf("missing-%d@example.test", i), Code: "000000",
-			Challenge: hsChallenge,
 		})
 		wantCode(t, err, codes.InvalidArgument, fmt.Sprintf("rotated code account %d", i))
 	}
@@ -416,7 +415,7 @@ func TestIdentityFlow(t *testing.T) {
 		wantCode(t, err, codes.InvalidArgument, "wrong code")
 	}
 	vr, err := f.svc.VerifyEmail(cctx, &auth.VerifyEmailRequest{Email: anna, Code: code})
-	if err != nil || vr.GetTeamSlug() != "atelier-anna" || vr.GetHandoffCode() != "" {
+	if err != nil || vr.GetTeamSlug() != "atelier-anna" {
 		t.Fatalf("verify after wrong codes = %v, %v", vr, err)
 	}
 	// The matching code consumed the whole letter, link included.
@@ -563,7 +562,7 @@ VALUES (?, ?, 'member', '[{"section":"products","access":"write"}]', ?, ?, ?)`, 
 	}
 	f.behind[teamID] = false
 	ai, err := f.svc.AcceptInvite(ctx, &auth.AcceptInviteRequest{Token: btok, Password: "bob-password-1", Handle: "bob.k", TermsAccepted: true})
-	if err != nil || ai.GetTeamSlug() != "atelier-anna" || ai.GetHandoffCode() != "" {
+	if err != nil || ai.GetTeamSlug() != "atelier-anna" {
 		t.Fatalf("accept = %v, %v", ai, err)
 	}
 	if p := f.teams.ensured["bob.k"]; len(p) != 1 || p[0].Section != "products" || p[0].Access != entity.AccessWrite || f.teams.disabled["bob.k"] {
@@ -749,7 +748,7 @@ func TestSignupApproval(t *testing.T) {
 	// signed in (one root session, its token in the answer).
 	_, link := signUp(anna, "Atelier Anna", "atelier-anna")
 	vr, err := f.svc.VerifyEmail(ctx, &auth.VerifyEmailRequest{Token: link})
-	if err != nil || vr.GetTeamSlug() != "atelier-anna" || vr.GetHandoffCode() != "" || !vr.GetAwaitingApproval() || vr.GetRootToken() == "" {
+	if err != nil || vr.GetTeamSlug() != "atelier-anna" || !vr.GetAwaitingApproval() || vr.GetRootToken() == "" {
 		t.Fatalf("verify under approval = %v, %v", vr, err)
 	}
 	var team struct {
@@ -795,7 +794,7 @@ func TestSignupApproval(t *testing.T) {
 	// A second click on the link answers the same and writes no second operator letter.
 	// It mints no second session: the repeat carries no token.
 	again, err := f.svc.VerifyEmail(ctx, &auth.VerifyEmailRequest{Token: link})
-	if err != nil || again.GetTeamSlug() != "atelier-anna" || again.GetHandoffCode() != "" || !again.GetAwaitingApproval() || again.GetRootToken() != "" {
+	if err != nil || again.GetTeamSlug() != "atelier-anna" || !again.GetAwaitingApproval() || again.GetRootToken() != "" {
 		t.Fatalf("second verify = %v, %v", again, err)
 	}
 	if n := len(f.teamLetters("team_request")); n != 1 {
@@ -808,7 +807,7 @@ func TestSignupApproval(t *testing.T) {
 	// Verify by code goes the same way.
 	bcode, _ := signUp(bob, "Bob Studio", "bob-studio")
 	bv, err := f.svc.VerifyEmail(ctx, &auth.VerifyEmailRequest{Email: bob, Code: bcode})
-	if err != nil || bv.GetHandoffCode() != "" || !bv.GetAwaitingApproval() || bv.GetRootToken() == "" {
+	if err != nil || !bv.GetAwaitingApproval() || bv.GetRootToken() == "" {
 		t.Fatalf("verify by code under approval = %v, %v", bv, err)
 	}
 	if n := len(f.teamLetters("team_request")); n != 2 {
@@ -840,8 +839,8 @@ func TestSignupApproval(t *testing.T) {
 		t.Fatalf("no-access answers differ: %v / %v", e1, e2)
 	}
 	// On the team's own host the review slug is an unknown team.
-	_, eh := f.svc.SignIn(ctxFrom("10.0.1.3", "atelier-anna"), &auth.SignInRequest{Login: anna, Password: pw, Target: auth.SignInTarget_SIGN_IN_TARGET_TEAM})
-	_, eu := f.svc.SignIn(ctxFrom("10.0.1.3", "no-such-team"), &auth.SignInRequest{Login: anna, Password: pw, Target: auth.SignInTarget_SIGN_IN_TARGET_TEAM})
+	_, eh := f.svc.SignIn(ctxFrom("10.0.1.3", "atelier-anna"), &auth.SignInRequest{Login: anna, Password: pw, Target: auth.SignInTarget(2)})
+	_, eu := f.svc.SignIn(ctxFrom("10.0.1.3", "no-such-team"), &auth.SignInRequest{Login: anna, Password: pw, Target: auth.SignInTarget(2)})
 	wantCode(t, eh, codes.InvalidArgument, "team target on a review slug")
 	if eu == nil || eh.Error() != eu.Error() {
 		t.Fatalf("team-host answers differ: %v / %v", eh, eu)
