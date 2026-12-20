@@ -151,6 +151,9 @@ func (s *Server) inviteSigner(ctx context.Context, p peopleCtx) string {
 
 func peopleErr(ctx context.Context, op string, err error) error {
 	switch {
+	case errors.Is(err, platformstore.ErrTryAgain):
+		// A deadlock victim three times over (the store retried it): the same request may go again.
+		return status.Error(codes.Aborted, "try_again")
 	case errors.Is(err, platformstore.ErrLastOwner):
 		return status.Error(codes.FailedPrecondition, "last_owner")
 	case errors.Is(err, platformstore.ErrNotOwner):

@@ -23,3 +23,15 @@ func (s *Store) SetVerifyCodePinnedHook(f func(teamID int64)) (undo func()) {
 	s.hooks.verifyCodePinned = f
 	return func() { s.hooks.verifyCodePinned = old }
 }
+
+// SetMemberRowsLockedHook installs f right after a member password action locks the two member rows
+// of its team, before it reads the account's other teams. Tests only: it lines two crossing actions
+// up so they meet in a deadlock.
+func (s *Store) SetMemberRowsLockedHook(f func(teamID int64)) (undo func()) {
+	old := s.hooks.memberRowsLocked
+	s.hooks.memberRowsLocked = f
+	return func() { s.hooks.memberRowsLocked = old }
+}
+
+// DeadlockVictims is how many transactions of this store were run again as a deadlock victim.
+func (s *Store) DeadlockVictims() int64 { return s.deadlockVictims.Load() }

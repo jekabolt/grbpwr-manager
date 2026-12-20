@@ -144,7 +144,7 @@ type MemberPasswordChange struct {
 // so two owners acting on each other at once wait in line. The checks keep their old precedence
 // (not an owner before not a member). The team status reads plainly before the account lock, so both
 // actions run in inTxFresh: their caps count after it.
-func memberPasswordTargetTx(ctx context.Context, tx *sqlx.Tx, p MemberPasswordParams) (User, TeamBrief, error) {
+func memberPasswordTargetTx(ctx context.Context, tx *sqlx.Tx, p MemberPasswordParams, rowsLocked func(teamID int64)) (User, TeamBrief, error) {
 	var team TeamBrief
 	st, err := shareTeamTx(ctx, tx, p.TeamID)
 	if err != nil {
@@ -173,6 +173,9 @@ func memberPasswordTargetTx(ctx context.Context, tx *sqlx.Tx, p MemberPasswordPa
 	if err := tx.GetContext(ctx, &rows, `SELECT COUNT(*) FROM team_member WHERE team_id = ? AND user_id IN (?, ?) FOR UPDATE`,
 		p.TeamID, p.Actor.UserID, p.UserID); err != nil {
 		return User{}, team, fmt.Errorf("platformstore: lock members: %w", err)
+	}
+	if rowsLocked != nil {
+		rowsLocked(p.TeamID)
 	}
 	if err := checkActorTx(ctx, tx, p.TeamID, p.Actor); err != nil {
 		return User{}, team, err
@@ -329,8 +332,9 @@ func (s *Store) SendMemberReset(ctx context.Context, p MemberPasswordParams) (st
 		return "", errors.New("platformstore: member reset without a letter")
 	}
 	var handle string
-	err := s.inTxFresh(ctx, func(tx *sqlx.Tx) error {
-		u, _, err := memberPasswordTargetTx(ctx, tx, p)
+	err := s.inTxFreshRetry(ctx, func(tx *sqlx.Tx) error {
+		handle = ""
+		u, _, err := memberPasswordTargetTx(ctx, tx, p, s.hooks.memberRowsLocked)
 		if err != nil {
 			return err
 		}
@@ -364,9 +368,9 @@ func (s *Store) SetMemberPassword(ctx context.Context, p MemberPasswordParams) (
 		return MemberPasswordChange{}, errors.New("platformstore: member password without a usable hash")
 	}
 	var out MemberPasswordChange
-	err := s.inTxFresh(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxFreshRetry(ctx, func(tx *sqlx.Tx) error {
 		out = MemberPasswordChange{}
-		u, team, err := memberPasswordTargetTx(ctx, tx, p)
+		u, team, err := memberPasswordTargetTx(ctx, tx, p, s.hooks.memberRowsLocked)
 		if err != nil {
 			return err
 		}

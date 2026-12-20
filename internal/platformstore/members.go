@@ -352,7 +352,7 @@ func (s *Store) SetMemberRole(ctx context.Context, p MemberChangeParams, role st
 func (s *Store) changeMember(ctx context.Context, p MemberChangeParams, role string) (MemberChange, error) {
 	var out MemberChange
 	teamID, userID := p.TeamID, p.UserID
-	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxRetry(ctx, func(tx *sqlx.Tx) error {
 		out = MemberChange{}
 		// The target's account comes first (team → account → membership, the joins' order: a join
 		// holds the account and asks for the membership row). A missing account locks nothing and

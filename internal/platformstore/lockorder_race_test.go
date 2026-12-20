@@ -82,9 +82,9 @@ func TestJoinAndOwnerActionsTakeOneLockOrder(t *testing.T) {
 
 	alfaJoin := func(t *testing.T, st *platformstore.Store, now time.Time) func() error {
 		t.Helper()
-		link, err := st.EnsureJoinLink(ctx, platformstore.JoinLinkChange{
-			TeamID: 5, Actor: platformstore.Actor{UserID: 106}, IP: "2001:db8::1", Now: now,
-		})
+		link, err := st.SetJoinLinkEnabled(ctx, platformstore.JoinLinkChange{
+			TeamID: 5, Actor: platformstore.Actor{UserID: 106}, IP: "2001:db8::1", Now: now.Add(-2 * time.Hour),
+		}, true)
 		if err != nil {
 			t.Fatal(err)
 		}

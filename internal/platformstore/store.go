@@ -322,6 +322,8 @@ type Store struct {
 	legacy atomic.Pointer[legacyGate]
 	// hooks: test-only synchronization points, installed through export_test.go; nil in production.
 	hooks testHooks
+	// deadlockVictims counts the transactions retryDeadlock ran again (a MySQL 1213 victim).
+	deadlockVictims atomic.Int64
 }
 
 // testHooks are per-store test synchronization points (export_test.go). Each runs, when set, at
@@ -330,6 +332,7 @@ type testHooks struct {
 	sweepLocked      func(teamID int64) // sweepPendingTeam, right after the team row is locked
 	verifyTeamLocked func(teamID int64) // a confirm, right after it locks its token's team
 	verifyCodePinned func(teamID int64) // VerifyByCode, after the unlocked team plan, before the tx
+	memberRowsLocked func(teamID int64) // memberPasswordTargetTx, right after the member rows lock
 }
 
 // ErrUserNotFound: no platform user with that handle.

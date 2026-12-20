@@ -52,7 +52,8 @@ func plannedTeamIDsContain(planned, actual []int64) bool {
 
 // withPendingAccountTeamLocks is the one lock order for operations that may replace or claim a
 // pending account: every affected team row in id order, then the account. beforeAccount runs after
-// the team locks (invite/join-link rows keep their established place before the account). A team
+// the team locks (join-link rows keep their established place before the account; an invite is
+// locked after the account and the membership row, in fn, as JoinTeam's order asks). A team
 // committed between the unlocked plan and the account lock is detected without taking it out of
 // order; the whole transaction is retried with a fresh plan.
 func (s *Store) withPendingAccountTeamLocks(ctx context.Context, email string,

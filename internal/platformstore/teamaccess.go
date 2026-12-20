@@ -235,7 +235,7 @@ func (s *Store) SetPasswordAndRevokeSessions(ctx context.Context, p TeamOneChang
 		return TeamOneChanged{}, errors.New("platformstore: a password change without the current password")
 	}
 	var out TeamOneChanged
-	err := s.inTxFresh(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxFreshRetry(ctx, func(tx *sqlx.Tx) error {
 		out = TeamOneChanged{}
 		team, err := shareTeamOneTx(ctx, tx)
 		if err != nil {
@@ -389,7 +389,7 @@ func (s *Store) ResetTeamOneByAdmin(ctx context.Context, handle, hash string, by
 		return CredentialChange{}, fmt.Errorf("platformstore: reset without a usable hash")
 	}
 	var c CredentialChange
-	err := s.inTxFresh(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxFreshRetry(ctx, func(tx *sqlx.Tx) error {
 		c = CredentialChange{}
 		team, err := shareTeamOneTx(ctx, tx)
 		if err != nil {

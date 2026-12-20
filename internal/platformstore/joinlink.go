@@ -348,7 +348,8 @@ type joinReservation struct {
 // JoinTeam decides an explicit request by a verified active account.
 func (s *Store) JoinTeam(ctx context.Context, p JoinDecisionParams) (JoinDecisionResult, error) {
 	var r joinReservation
-	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxRetry(ctx, func(tx *sqlx.Tx) error {
+		r = joinReservation{}
 		link, st, err := lockCurrentJoinLinkTx(ctx, tx, p.TeamID, p.Token, p.Pepper)
 		if err != nil {
 			return err
@@ -558,7 +559,7 @@ func (s *Store) finishJoinReservation(ctx context.Context, p JoinDecisionParams,
 }
 
 func (s *Store) activateJoinReservation(ctx context.Context, p JoinDecisionParams, r joinReservation) error {
-	return s.inTx(ctx, func(tx *sqlx.Tx) error {
+	return s.inTxRetry(ctx, func(tx *sqlx.Tx) error {
 		// Step one already made the link decision while holding its generation FOR SHARE. Once a
 		// request or invite is reserved, a later link rotation must not strand that four-step join.
 		st, err := shareTeamTx(ctx, tx, r.member.TeamID)
@@ -961,7 +962,8 @@ type JoinRequestDecisionParams struct {
 // the row. A retry of an approved unfinished request resumes the same four-step path.
 func (s *Store) ApproveJoinRequest(ctx context.Context, p JoinRequestDecisionParams) (JoinDecisionResult, error) {
 	var r joinReservation
-	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxRetry(ctx, func(tx *sqlx.Tx) error {
+		r = joinReservation{}
 		st, err := shareTeamTx(ctx, tx, p.TeamID)
 		if err != nil {
 			return err
@@ -979,23 +981,33 @@ func (s *Store) ApproveJoinRequest(ctx context.Context, p JoinRequestDecisionPar
 			}
 			return fmt.Errorf("platformstore: lock join link: %w", err)
 		}
+		// The person's account before any membership row, the actor's included (team → account →
+		// membership and requests, the joins' order): a second press of the link holds the account
+		// and asks for the request row, a role change or removal of this person holds the account and
+		// asks for the actor's row. The request's person never changes, so the plain read only finds
+		// whose account to lock; its refusals keep their place after the actor check.
+		var requester int64
+		reqErr := tx.GetContext(ctx, &requester, `SELECT user_id FROM team_join_request WHERE id = ? AND team_id = ?`,
+			p.RequestID, p.TeamID)
+		var u User
+		userErr := reqErr
+		if reqErr == nil {
+			u, userErr = shareUserByID(ctx, tx, requester)
+		}
+		if reqErr != nil && !isNoRows(reqErr) {
+			return fmt.Errorf("platformstore: join request: %w", reqErr)
+		}
+		if userErr != nil && !isNoRows(userErr) && !errors.Is(userErr, ErrUserNotFound) {
+			return userErr
+		}
 		if err := checkActorTx(ctx, tx, p.TeamID, p.Actor); err != nil {
 			return err
 		}
-		// The person's account before the request row (team → account → membership and requests, the
-		// joins' order): a second press of the link holds the account and asks for this row. The
-		// request's person never changes, so the plain read only finds whose account to lock.
-		var requester int64
-		if err := tx.GetContext(ctx, &requester, `SELECT user_id FROM team_join_request WHERE id = ? AND team_id = ?`,
-			p.RequestID, p.TeamID); err != nil {
-			if isNoRows(err) {
-				return ErrJoinRequestNotFound
-			}
-			return fmt.Errorf("platformstore: join request: %w", err)
+		if reqErr != nil {
+			return ErrJoinRequestNotFound
 		}
-		u, err := shareUserByID(ctx, tx, requester)
-		if err != nil {
-			return err
+		if userErr != nil {
+			return userErr
 		}
 		var row struct {
 			UserID int64  `db:"user_id"`
@@ -1072,7 +1084,7 @@ WHERE id = ?`, p.Now, p.Actor.UserID, p.RequestID); err != nil {
 }
 
 func (s *Store) DeclineJoinRequest(ctx context.Context, p JoinRequestDecisionParams) error {
-	return s.inTx(ctx, func(tx *sqlx.Tx) error {
+	return s.inTxRetry(ctx, func(tx *sqlx.Tx) error {
 		st, err := shareTeamTx(ctx, tx, p.TeamID)
 		if err != nil {
 			return err
