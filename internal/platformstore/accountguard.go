@@ -81,9 +81,11 @@ JOIN platform_user u ON u.id = m.user_id WHERE m.team_id = ? AND u.handle = ? FO
 // people change and SetTeamCreator take, the actor, the membership and the creator guard, all
 // re-checked under it. The team database write is the inner one (control plane outer, as everywhere).
 // A guard refusal writes nothing: ErrTeamNotFound, ErrNotOwner, ErrNotMember (LetsIn on a membership
-// that is not active), ErrCreatorTarget, ErrNoCreator.
+// that is not active), ErrCreatorTarget, ErrNoCreator. A deadlock victim is retried (inTxRetry),
+// then ErrTryAgain: the guard's locks are the only waits, so a victim dies before write ran, or
+// inside write's own team database statement, which rolled back; write runs again from the top.
 func (s *Store) GuardAccountWrite(ctx context.Context, g AccountGuard, write func() error) error {
-	return s.inTx(ctx, func(tx *sqlx.Tx) error {
+	return s.inTxRetry(ctx, func(tx *sqlx.Tx) error {
 		if _, err := guardAccountTx(ctx, tx, g); err != nil {
 			return err
 		}

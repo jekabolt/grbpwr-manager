@@ -230,8 +230,10 @@ func deleteTeamBrandTx(ctx context.Context, tx *sqlx.Tx, teamID int64) error {
 // team database's admins row write (disabled, the new rights) — runs under the locks after every
 // check has passed, then the member's sessions end, so the next call is refused and re-entry mints
 // the new claims; in team #1 the member's legacy tokens are retired too (credential_gen + 1: they
-// carry no session). One transaction in the global order: the team row (FOR UPDATE), the actor
-// (checkActorTx), the target's membership, the creator guard, stage, their sessions. A refusal runs
+// carry no session). One transaction in the global order: the team row (FOR UPDATE), the target's
+// account (FOR UPDATE), the actor (checkActorTx), the target's membership, the creator guard, stage,
+// their sessions. A deadlock victim is retried from the top (inTxRetry): stage then writes the same
+// disabled row again. A refusal runs
 // no stage — nothing is written for a guarded target: ErrTeamReadOnly is a suspended team,
 // ErrWrongTeamStatus any other unusable status, ErrNotOwner an actor who may no longer change
 // people, ErrNotMember a target who is no longer an active member, ErrOwnerTarget a target who is an
@@ -251,6 +253,15 @@ func (s *Store) RevokeMemberSessions(ctx context.Context, p MemberChangeParams, 
 		}
 		if st != "active" {
 			return ErrWrongTeamStatus
+		}
+		// The target's account before any membership row (team → account → membership): team #1
+		// retires the account's legacy tokens below, and a password set on the same person
+		// (memberPasswordTargetTx) holds the account and then asks for the membership rows.
+		if _, err := lockUserByID(ctx, tx, p.UserID); err != nil {
+			if errors.Is(err, ErrUserNotFound) {
+				return ErrNotMember
+			}
+			return err
 		}
 		if err := checkActorTx(ctx, tx, p.TeamID, p.Actor); err != nil {
 			return err

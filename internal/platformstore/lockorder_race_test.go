@@ -207,6 +207,58 @@ func TestJoinAndOwnerActionsTakeOneLockOrder(t *testing.T) {
 		}
 	})
 
+	t.Run("legacy account write and section rights", func(t *testing.T) {
+		// The old accounts screen's guarded write and a section-rights change both take the team, then
+		// the account, then membership rows: behind a held account and a role change, both end.
+		st := openFresh(t)
+		ids := seedTeamOneChange(t, st)
+		at := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+		boss := platformstore.Actor{UserID: ids["boss"]}
+		wrote := 0
+		errGuard, errRole := bothBehindAccount(t, st, ids["plain"], false, func() error {
+			return st.GuardAccountWrite(ctx, platformstore.AccountGuard{TeamID: 1, Handle: "plain", Actor: boss},
+				func() error { wrote++; return nil })
+		}, func() error {
+			_, err := st.SetMemberRole(ctx, platformstore.MemberChangeParams{TeamID: 1, UserID: ids["plain"],
+				Actor: boss, Now: at}, "owner")
+			return err
+		})
+		if errGuard != nil || errRole != nil || wrote != 1 {
+			t.Fatalf("guarded write = %v (ran %d), role change = %v: both must end, the write once", errGuard, wrote, errRole)
+		}
+		// A section-rights change (RevokeMemberSessions) waits for the person's account holding no
+		// membership row: a password set on the same person holds the account and asks for them.
+		st2 := openFresh(t)
+		ids2 := seedTeamOneChange(t, st2)
+		st2.DB().SetMaxOpenConns(8)
+		holder, err := st2.DB().Beginx()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = holder.Rollback() }()
+		var id int64
+		if err := holder.Get(&id, `SELECT id FROM platform_user WHERE id = ? FOR UPDATE`, ids2["plain"]); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := st2.RevokeMemberSessions(ctx, platformstore.MemberChangeParams{TeamID: 1, UserID: ids2["plain"],
+				Actor: platformstore.Actor{UserID: ids2["boss"]}, Now: at}, nil)
+			done <- err
+		}()
+		waitLockWaiters(t, st2, "platform_user", 1)
+		if n := countRows(t, st2, `SELECT COUNT(*) FROM performance_schema.data_locks
+WHERE OBJECT_SCHEMA = DATABASE() AND OBJECT_NAME = 'team_member' AND LOCK_TYPE = 'RECORD'`); n != 0 {
+			t.Fatalf("the rights change holds %d membership locks while it waits for the account", n)
+		}
+		if err := holder.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := recv(t, "rights change", done); err != nil {
+			t.Fatalf("rights change: %v", err)
+		}
+	})
+
 	t.Run("owners on each other", func(t *testing.T) {
 		// Two owners setting each other's password at once: each locks the other's account, then both
 		// membership rows in one statement, so neither holds a row the other waits for.

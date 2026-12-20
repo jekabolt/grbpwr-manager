@@ -78,6 +78,9 @@ func storeErr(ctx context.Context, op string, err error) error {
 		return status.Error(codes.FailedPrecondition, "wrong_status")
 	case errors.Is(err, platformstore.ErrSlugTaken):
 		return status.Error(codes.AlreadyExists, "slug_taken")
+	case errors.Is(err, platformstore.ErrTryAgain):
+		// A deadlock victim three times over (the store retried it): the same request may go again.
+		return status.Error(codes.Aborted, "try_again")
 	}
 	slog.Default().ErrorContext(ctx, "platform: "+op, slog.String("err", err.Error()))
 	return status.Error(codes.Internal, "internal error")

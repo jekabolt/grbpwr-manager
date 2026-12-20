@@ -16,9 +16,9 @@ var ErrCreatorNotOwner = errors.New("platformstore: the creator must be an activ
 // made on the platform records it at CreateTeam). handle must be an active owner of the team. The
 // team row is locked first, then the membership (the order of RevokeMemberSessions). Returns the
 // handle recorded before ("" = none) and the new creator's user id. Recording the same person again
-// changes nothing.
+// changes nothing. A deadlock victim is retried (inTxRetry), then ErrTryAgain.
 func (s *Store) SetTeamCreator(ctx context.Context, teamID int64, handle string) (prev string, userID int64, err error) {
-	err = s.inTx(ctx, func(tx *sqlx.Tx) error {
+	err = s.inTxRetry(ctx, func(tx *sqlx.Tx) error {
 		prev, userID = "", 0
 		var by sql.NullInt64
 		if err := tx.GetContext(ctx, &by, `SELECT created_by FROM team WHERE id = ? FOR UPDATE`, teamID); err != nil {

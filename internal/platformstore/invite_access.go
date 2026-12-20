@@ -31,10 +31,11 @@ type InviteAccessParams struct {
 // The accept stages the member's row inside the commit that consumes the invite, under that invite
 // lock: an accept that locks first consumed the invite (ErrInviteNotFound here, after it); one that
 // locks after this commit stages what is saved here (AcceptInvite). The member never joins with
-// access the owner replaced.
+// access the owner replaced. A deadlock victim is retried (inTxRetry), then ErrTryAgain.
 func (s *Store) SetInviteAccess(ctx context.Context, p InviteAccessParams) (TeamInvite, error) {
 	var out TeamInvite
-	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxRetry(ctx, func(tx *sqlx.Tx) error {
+		out = TeamInvite{}
 		if err := lockActiveTeamTx(ctx, tx, p.TeamID); err != nil {
 			return err
 		}
