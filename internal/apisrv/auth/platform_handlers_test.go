@@ -37,7 +37,11 @@ func TestPlatformRPCsOffWithoutControlPlane(t *testing.T) {
 			_, err := s.ExchangeHandoff(ctx, &auth.ExchangeHandoffRequest{Verifier: hsVerifier})
 			return err
 		},
-		"SignOut":              func() error { _, err := s.SignOut(ctx, &auth.SignOutRequest{}); return err },
+		"SignOut": func() error { _, err := s.SignOut(ctx, &auth.SignOutRequest{}); return err },
+		"RefreshTeamSession": func() error {
+			_, err := s.RefreshTeamSession(ctx, &auth.RefreshTeamSessionRequest{})
+			return err
+		},
 		"RequestPasswordReset": func() error { _, err := s.RequestPasswordReset(ctx, &auth.RequestPasswordResetRequest{}); return err },
 		"ResetPassword":        func() error { _, err := s.ResetPassword(ctx, &auth.ResetPasswordRequest{}); return err },
 		"GetInvite":            func() error { _, err := s.GetInvite(ctx, &auth.GetInviteRequest{}); return err },

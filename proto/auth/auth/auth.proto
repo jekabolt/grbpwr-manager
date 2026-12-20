@@ -140,6 +140,19 @@ service AuthService {
     };
   }
 
+  // RefreshTeamSession swaps a team token that a change of the person's rights in the team ended (an
+  // admin toggled their sections or role) for a new one carrying the current rights, without a new
+  // sign-in. The old token goes in the Authorization header as usual. Single use: the old session is
+  // spent. Refused (unauthenticated) when the old token expired, was ended for any other reason (sign-out,
+  // other devices, password change or reset, removal), its device chain is gone, or the person is no
+  // longer an active member of an active team.
+  rpc RefreshTeamSession(RefreshTeamSessionRequest) returns (RefreshTeamSessionResponse) {
+    option (google.api.http) = {
+      post: "/api/auth/team-session/refresh"
+      body: "*"
+    };
+  }
+
   // RequestPasswordReset sends a reset letter (generic response).
   rpc RequestPasswordReset(RequestPasswordResetRequest) returns (RequestPasswordResetResponse) {
     option (google.api.http) = {
@@ -669,6 +682,13 @@ message SignOutRequest {
 }
 
 message SignOutResponse {}
+
+message RefreshTeamSessionRequest {}
+
+message RefreshTeamSessionResponse {
+  // token is the new team token, with the person's current rights.
+  string token = 1;
+}
 
 message RequestPasswordResetRequest {
   string email = 1;

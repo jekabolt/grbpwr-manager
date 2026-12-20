@@ -542,7 +542,7 @@ WHERE m.team_id = ? AND m.user_id = ? AND m.status = 'active' FOR UPDATE OF m`, 
 		if err := retireTeamOneTokensTx(ctx, tx, teamID, userID); err != nil {
 			return err
 		}
-		revoked, err := revokeTeamSessionsTx(ctx, tx, userID, teamID, p.Now)
+		revoked, err := revokeTeamSessionsTx(ctx, tx, userID, teamID, p.Now, role != "")
 		if err != nil {
 			return err
 		}
@@ -568,15 +568,29 @@ func otherWorkingOwner(owners, mirror []int64, userID int64) bool {
 }
 
 // revokeTeamSessionsTx revokes every live session of the user in the team and returns the sids.
-func revokeTeamSessionsTx(ctx context.Context, tx *sqlx.Tx, userID, teamID int64, now time.Time) ([]string, error) {
+// rights: the person's rights in the team changed (sections or role) and the membership stays: the
+// revoked sessions are marked (rights_revoked_at) and each may be swapped once for a session with the
+// current rights (RefreshTeamSession). Any other reason (removal, a fresh join) also clears the marks
+// older revocations left in the team, so nothing from before it can be swapped.
+func revokeTeamSessionsTx(ctx context.Context, tx *sqlx.Tx, userID, teamID int64, now time.Time, rights bool) ([]string, error) {
+	if !rights {
+		if _, err := tx.ExecContext(ctx, `UPDATE user_session SET rights_revoked_at = NULL
+WHERE user_id = ? AND team_id = ? AND rights_revoked_at IS NOT NULL`, userID, teamID); err != nil {
+			return nil, fmt.Errorf("platformstore: clear rights marks: %w", err)
+		}
+	}
 	var sids []string
 	if err := tx.SelectContext(ctx, &sids, `SELECT sid FROM user_session
 WHERE user_id = ? AND team_id = ? AND revoked_at IS NULL FOR UPDATE`, userID, teamID); err != nil {
 		return nil, fmt.Errorf("platformstore: list team sessions: %w", err)
 	}
 	if len(sids) > 0 {
-		if _, err := tx.ExecContext(ctx, `UPDATE user_session SET revoked_at = ?
-WHERE user_id = ? AND team_id = ? AND revoked_at IS NULL`, now.UTC(), userID, teamID); err != nil {
+		var mark any
+		if rights {
+			mark = now.UTC()
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE user_session SET revoked_at = ?, rights_revoked_at = ?
+WHERE user_id = ? AND team_id = ? AND revoked_at IS NULL`, now.UTC(), mark, userID, teamID); err != nil {
 			return nil, fmt.Errorf("platformstore: revoke team sessions: %w", err)
 		}
 	}

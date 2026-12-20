@@ -152,6 +152,14 @@ func (s *Server) SignOut(ctx context.Context, req *auth.SignOutRequest) (*auth.S
 	return svc.SignOut(ctx, bearer(ctx), req.GetDevice())
 }
 
+func (s *Server) RefreshTeamSession(ctx context.Context, _ *auth.RefreshTeamSessionRequest) (*auth.RefreshTeamSessionResponse, error) {
+	svc, err := s.identity()
+	if err != nil {
+		return nil, err
+	}
+	return svc.RefreshTeamSession(ctx, bearer(ctx))
+}
+
 func (s *Server) RequestPasswordReset(ctx context.Context, req *auth.RequestPasswordResetRequest) (*auth.RequestPasswordResetResponse, error) {
 	svc, err := s.identity()
 	if err != nil {

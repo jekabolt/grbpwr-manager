@@ -717,7 +717,7 @@ func finishInviteTx(ctx context.Context, tx *sqlx.Tx, p AcceptParams, inv Invite
 	// A membership coming back (joining → active) starts clean: every older session of the person
 	// in this team is revoked, so nothing from before a removal comes back to life with it. A
 	// membership that starts owes the first entry (P0 §4).
-	if _, err := revokeTeamSessionsTx(ctx, tx, userID, inv.TeamID, p.Now); err != nil {
+	if _, err := revokeTeamSessionsTx(ctx, tx, userID, inv.TeamID, p.Now, false); err != nil {
 		return err
 	}
 	r, err := tx.ExecContext(ctx, `UPDATE team_member SET role = ?, entry_pending = 1, status = 'active'

@@ -484,6 +484,10 @@ WHERE user_id = ? AND revoked_at IS NULL AND COALESCE(parent_sid, sid) <> ? FOR 
 		}
 	}
 	out.Devices = len(liveChains)
+	if _, err := tx.ExecContext(ctx, `UPDATE user_session SET rights_revoked_at = NULL
+WHERE user_id = ? AND rights_revoked_at IS NOT NULL AND COALESCE(parent_sid, sid) <> ?`, userID, keep); err != nil {
+		return DevicesSignedOut{}, fmt.Errorf("platformstore: other devices: rights marks: %w", err)
+	}
 	if len(rows) > 0 {
 		if _, err := tx.ExecContext(ctx, `UPDATE user_session SET revoked_at = ?
 WHERE user_id = ? AND revoked_at IS NULL AND COALESCE(parent_sid, sid) <> ?`, now, userID, keep); err != nil {

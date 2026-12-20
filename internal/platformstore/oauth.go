@@ -667,6 +667,10 @@ func (s *Store) SignOutRoot(ctx context.Context, sid string, userID int64, now t
 // UPDATE.
 func revokeChainTx(ctx context.Context, tx *sqlx.Tx, userID int64, sid string, now time.Time) ([]string, error) {
 	now = now.UTC()
+	if _, err := tx.ExecContext(ctx, `UPDATE user_session SET rights_revoked_at = NULL
+WHERE user_id = ? AND (sid = ? OR parent_sid = ?) AND rights_revoked_at IS NOT NULL`, userID, sid, sid); err != nil {
+		return nil, fmt.Errorf("platformstore: device sign-out: rights marks: %w", err)
+	}
 	var sids []string
 	if err := tx.SelectContext(ctx, &sids, `SELECT sid FROM user_session
 WHERE user_id = ? AND (sid = ? OR parent_sid = ?) AND revoked_at IS NULL FOR UPDATE`, userID, sid, sid); err != nil {

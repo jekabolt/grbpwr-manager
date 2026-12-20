@@ -52,6 +52,8 @@ type TeamClaims struct {
 	// CredGen is a legacy token's credential generation (claim "cg", 0 when absent). The edge in
 	// teams mode refuses a legacy token whose generation is not the account's current one.
 	CredGen int64
+	// Expires is the token's exp, as verified.
+	Expires time.Time
 }
 
 var errTeamClaims = errors.New("jwt: bad platform token claims")
@@ -137,7 +139,7 @@ func VerifyTeamToken(a *jwtauth.JWTAuth, token string, exp *Expectations) (TeamC
 	_, hasUID := m[claimUserID]
 	_, hasTID := m[claimTeamID]
 
-	c := TeamClaims{Handle: t.Subject()}
+	c := TeamClaims{Handle: t.Subject(), Expires: t.Expiration()}
 	c.Super, c.Perms = authzClaims(m)
 
 	if !hasUID && platformAud == "" {

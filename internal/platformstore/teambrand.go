@@ -291,7 +291,7 @@ WHERE m.team_id = ? AND m.user_id = ? AND m.status = 'active' FOR UPDATE OF m`, 
 		if err := retireTeamOneTokensTx(ctx, tx, p.TeamID, p.UserID); err != nil {
 			return err
 		}
-		revoked, err := revokeTeamSessionsTx(ctx, tx, p.UserID, p.TeamID, p.Now)
+		revoked, err := revokeTeamSessionsTx(ctx, tx, p.UserID, p.TeamID, p.Now, true)
 		if err != nil {
 			return err
 		}

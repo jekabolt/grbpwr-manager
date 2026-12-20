@@ -137,6 +137,11 @@ password_changed_at = ? WHERE id = ?`, hash, changed, userID); err != nil {
 		`SELECT sid FROM user_session WHERE user_id = ? AND revoked_at IS NULL FOR UPDATE`, userID); err != nil {
 		return CredentialChange{}, fmt.Errorf("platformstore: live sessions: %w", err)
 	}
+	// A session a rights change ended can no longer be swapped for a new one (RefreshTeamSession).
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE user_session SET rights_revoked_at = NULL WHERE user_id = ? AND rights_revoked_at IS NOT NULL`, userID); err != nil {
+		return CredentialChange{}, fmt.Errorf("platformstore: clear rights marks: %w", err)
+	}
 	if len(c.SIDs) > 0 {
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE user_session SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`, now, userID); err != nil {
@@ -178,6 +183,11 @@ func changeCredentialsKeepChainTx(ctx context.Context, tx *sqlx.Tx, userID int64
 	if _, err := tx.ExecContext(ctx, `UPDATE platform_user SET password_hash = ?, credential_gen = credential_gen + 1,
 password_changed_at = ? WHERE id = ?`, hash, now, userID); err != nil {
 		return keptChainChange{}, fmt.Errorf("platformstore: change password: %w", err)
+	}
+	// Other devices may stay signed in, but no session a rights change ended can be swapped any more.
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE user_session SET rights_revoked_at = NULL WHERE user_id = ? AND rights_revoked_at IS NOT NULL`, userID); err != nil {
+		return keptChainChange{}, fmt.Errorf("platformstore: clear rights marks: %w", err)
 	}
 	var c keptChainChange
 	if err := tx.GetContext(ctx, &c.Gen, `SELECT credential_gen FROM platform_user WHERE id = ?`, userID); err != nil {

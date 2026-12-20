@@ -614,7 +614,7 @@ WHERE team_id = ? AND user_id = ? FOR UPDATE`, r.member.TeamID, r.member.UserID)
 				return fmt.Errorf("platformstore: stage join member: %w", err)
 			}
 		}
-		if _, err := revokeTeamSessionsTx(ctx, tx, r.member.UserID, r.member.TeamID, p.Now); err != nil {
+		if _, err := revokeTeamSessionsTx(ctx, tx, r.member.UserID, r.member.TeamID, p.Now, false); err != nil {
 			return err
 		}
 		rr, err := tx.ExecContext(ctx, `UPDATE team_member SET role = ?, entry_pending = 1, status = 'active'
