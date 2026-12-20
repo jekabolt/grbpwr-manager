@@ -34,7 +34,7 @@ import (
 // on a team's address (team=<slug>) and a join link (target=join_link) end there too: the code
 // carries the team (handler_team.go), and a join link adds &join=<already_member|joined|pending>. A Google connect
 // from the profile (target=link, Google only, P0 §3.7) ends on the profile of the host its ticket was
-// issued on — the workspace profile, or https://<base>/profile for a root token — with
+// issued on — the workspace profile, or https://<base>/me for a root token — with
 // ?google=<key>: linked, taken, already_linked, unverified, cancelled, expired, reset_password_first
 // or try_again.
 const (
@@ -44,7 +44,7 @@ const (
 	// ResultPath is the one root page every sign-in and invite callback lands on.
 	ResultPath = "/auth/oauth"
 	// ProfilePath is the page a Google connect returns to, on the host its ticket names.
-	ProfilePath = "/profile"
+	ProfilePath = "/me"
 
 	maxBodyBytes = 16 << 10
 	// perMinute is the strict limit of the two steps that cost something: a start writing a state
@@ -596,18 +596,14 @@ func note(r *http.Request, provider string, o outcome) {
 
 // profileURL is the profile a Google connect returns to: the workspace address of slug, or the root
 // profile for "" (or a slug that is not one host label). The slug comes from the spent state row,
-// never from the callback request. Path style fixes the former workspace /profile target to /me.
+// never from the callback request.
 func (h *Handler) profileURL(slug, key string) string {
 	q := url.Values{"google": {key}}
 	if key == "" {
 		q = nil
 	}
 	if hostLabel(slug) {
-		path := ProfilePath
-		if platformurl.WorkspaceStyle == platformurl.PathStyle {
-			path = platformurl.Path("me")
-		}
-		if out := platformurl.Workspace(h.base, slug, path, q, ""); out != "" {
+		if out := platformurl.Workspace(h.base, slug, ProfilePath, q, ""); out != "" {
 			return out
 		}
 	}

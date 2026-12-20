@@ -19,9 +19,7 @@ const (
 )
 
 // WorkspaceStyle is the one cutover switch for workspace addresses.
-//
-// Keep SubdomainStyle until the coordinated one-origin cutover.
-var WorkspaceStyle = SubdomainStyle
+var WorkspaceStyle = PathStyle
 
 // Path builds an absolute URL path from escaped path segments. Empty segments are omitted, so the
 // result never contains a double slash. With no non-empty segments it returns "/".

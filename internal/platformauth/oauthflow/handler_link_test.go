@@ -17,7 +17,7 @@ import (
 // fakeExpires is the expiry the fake gives a state row (the store sets the real one).
 var fakeExpires = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 
-const acmeProfile = "https://acme.beta.lekalo.studio/profile"
+const acmeProfile = "https://beta.lekalo.studio/acme/me"
 
 // fakeLinkSID is the session the fake's tickets were started from.
 const fakeLinkSID = "0123456789abcdef0123456789abcdef"
@@ -147,7 +147,7 @@ func TestLinkStartOrigin(t *testing.T) {
 	r.flow.linkTeam = tenant.Team{}
 	rec, cookie := r.start(t, "google", "target=link&ticket=link-ticket-value", rootOrigin)
 	code, state := r.authorize(t, rec.Header().Get("Location"))
-	wantProfile(t, r.serve(googleCallback(code, state, cookie)), "https://beta.lekalo.studio/profile", "linked")
+	wantProfile(t, r.serve(googleCallback(code, state, cookie)), "https://beta.lekalo.studio/me", "linked")
 }
 
 // Client mistakes answer 4xx without touching the ticket; a dead ticket lands on the result page.
@@ -205,14 +205,14 @@ func TestProfileURL(t *testing.T) {
 	h := New(Deps{BaseDomain: "Beta.Lekalo.Studio."})
 	defer h.Close()
 	for slug, want := range map[string]string{
-		"acme":        "https://acme.beta.lekalo.studio/profile",
-		"a-1":         "https://a-1.beta.lekalo.studio/profile",
-		"":            "https://beta.lekalo.studio/profile",
-		"evil.com/x":  "https://beta.lekalo.studio/profile",
-		"-bad":        "https://beta.lekalo.studio/profile",
-		"UPPER":       "https://beta.lekalo.studio/profile",
-		"a@b":         "https://beta.lekalo.studio/profile",
-		"x.evil.test": "https://beta.lekalo.studio/profile",
+		"acme":        "https://beta.lekalo.studio/acme/me",
+		"a-1":         "https://beta.lekalo.studio/a-1/me",
+		"":            "https://beta.lekalo.studio/me",
+		"evil.com/x":  "https://beta.lekalo.studio/me",
+		"-bad":        "https://beta.lekalo.studio/me",
+		"UPPER":       "https://beta.lekalo.studio/me",
+		"a@b":         "https://beta.lekalo.studio/me",
+		"x.evil.test": "https://beta.lekalo.studio/me",
 	} {
 		if got := h.profileURL(slug, ""); got != want {
 			t.Errorf("profileURL(%q) = %q, want %q", slug, got, want)
@@ -232,7 +232,7 @@ func TestPathStyleGoogleLinkReturn(t *testing.T) {
 
 	h := New(Deps{BaseDomain: "beta.lekalo.studio"})
 	defer h.Close()
-	if got := h.profileURL("", "linked"); got != "https://beta.lekalo.studio/profile?google=linked" {
+	if got := h.profileURL("", "linked"); got != "https://beta.lekalo.studio/me?google=linked" {
 		t.Fatalf("root profile moved to %q", got)
 	}
 }
