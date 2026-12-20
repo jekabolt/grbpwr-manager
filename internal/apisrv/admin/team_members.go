@@ -826,8 +826,8 @@ func (s *Server) LeaveTeam(ctx context.Context, _ *pb_admin.LeaveTeamRequest) (*
 	}
 	s.dropSessions(ch.RevokedSessions)
 	// Fail closed: a team #1 token without a session is checked against this admins row only, so
-	// the leave is not done while the row works. The membership is gone already; a repeat call
-	// (no longer a member) finishes the disable in finishLeave.
+	// the leave is not done while the row works. The membership is gone already: the call answers
+	// the error.
 	if err := teamsync.DisableAdmin(ctx, s.repo.Admin(), ch.Handle); err != nil {
 		return nil, peopleErr(ctx, "leave team: disable admin", err)
 	}
@@ -835,9 +835,9 @@ func (s *Server) LeaveTeam(ctx context.Context, _ *pb_admin.LeaveTeamRequest) (*
 	return &pb_admin.LeaveTeamResponse{}, nil
 }
 
-// finishLeave answers LeaveTeam for a caller who is no longer a member: when the team database
-// still has their admins row working (an earlier leave failed to disable it), it disables it now
-// and the leave is done; otherwise not_member.
+// finishLeave answers LeaveTeam for a caller who is no longer a member: an admins row still working
+// in the team database is disabled; otherwise not_member. A failed leave is not promised to finish
+// on a repeat (the caller may not reach this path again).
 func (s *Server) finishLeave(ctx context.Context, p peopleCtx) (*pb_admin.LeaveTeamResponse, error) {
 	handle := strings.TrimSpace(p.handle)
 	if handle == "" {

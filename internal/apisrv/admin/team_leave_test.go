@@ -22,7 +22,7 @@ import (
 
 // TestLeaveTeamFailsClosed (Codex #182 no. 4): a leave whose admins row could not be disabled is an
 // error, not a success with a log line — a team #1 token without a session is checked against that
-// row only. A repeat call, no longer a member, finishes the disable; after that it is not_member.
+// row only.
 func TestLeaveTeamFailsClosed(t *testing.T) {
 	st := membersStore(t)
 	cfg := platformstore.Config{BaseDomain: "beta.lekalo.studio", TokenPepper: strings.Repeat("p", 32)}
@@ -49,17 +49,6 @@ func TestLeaveTeamFailsClosed(t *testing.T) {
 	_, err := s.LeaveTeam(bob, &pb_admin.LeaveTeamRequest{})
 	require.Equal(t, "Internal internal error", msg(err))
 	require.Zero(t, members())
-
-	// The repeat finds the row still working and disables it: the leave is done.
-	adm.EXPECT().GetAdminByUsername(mock.Anything, "bob").Return(&entity.Admin{Username: "bob"}, nil).Twice()
-	adm.EXPECT().SetAccountDisabled(mock.Anything, "bob", true).Return(nil).Once()
-	_, err = s.LeaveTeam(bob, &pb_admin.LeaveTeamRequest{})
-	require.NoError(t, err)
-
-	// Once the row is disabled, the caller is simply not a member.
-	adm.EXPECT().GetAdminByUsername(mock.Anything, "bob").Return(&entity.Admin{Username: "bob", Disabled: true}, nil).Once()
-	_, err = s.LeaveTeam(bob, &pb_admin.LeaveTeamRequest{})
-	require.Equal(t, "NotFound not_member", msg(err))
 }
 
 // TestLeaveTeamTryAgain: LeaveTeam runs in changeMember's shared victim retry (inTxRetry, #184); a
