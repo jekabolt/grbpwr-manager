@@ -21,7 +21,7 @@ func TestOAuthStateSpentOnce(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	in := platformstore.OAuthState{StateHash: hex64('a'), BinderHash: hex64('b'), Provider: platformstore.ProviderGoogle,
-		Target: platformstore.OAuthTargetSignIn, PKCEVerifier: "verifier", Nonce: "nonce"}
+		Target: platformstore.OAuthTargetSignIn, PKCEVerifier: "verifier", Nonce: "nonce", Challenge: hsChallenge}
 	if err := st.CreateOAuthState(ctx, in, now); err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,8 @@ func TestOAuthStateSpentOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.BinderHash != hex64('b') || got.PKCEVerifier != "verifier" || got.Nonce != "nonce" || got.Target != platformstore.OAuthTargetSignIn {
+	if got.BinderHash != hex64('b') || got.PKCEVerifier != "verifier" || got.Nonce != "nonce" || got.Target != platformstore.OAuthTargetSignIn ||
+		got.Challenge != hsChallenge {
 		t.Fatalf("consumed state %+v", got)
 	}
 	if _, err := st.ConsumeOAuthState(ctx, hex64('a'), now.Add(time.Minute)); !errors.Is(err, platformstore.ErrOAuthStateInvalid) {
@@ -86,6 +87,8 @@ func TestOAuthStateSpentOnce(t *testing.T) {
 			t.Errorf("%s: stored", what)
 		}
 	}
+	bad("a sign-in without the page's challenge", func(b *platformstore.OAuthState) { b.Challenge = "" })
+	bad("a malformed challenge", func(b *platformstore.OAuthState) { b.Challenge = strings.ToUpper(hsChallenge) + "0" })
 	bad("join link without a team", func(b *platformstore.OAuthState) { b.Target, b.JoinLink = platformstore.OAuthTargetJoinLink, "x" })
 	bad("join link without a link", func(b *platformstore.OAuthState) { b.Target, b.ReturnSlug = platformstore.OAuthTargetJoinLink, "acme" })
 	bad("a link on a sign-in", func(b *platformstore.OAuthState) { b.JoinLink, b.ReturnSlug = "x", "acme" })
@@ -316,21 +319,42 @@ func TestSignInCodeOnce(t *testing.T) {
 	if _, err := st.CompleteProviderSignIn(ctx, google("s-ann", "ann@x.io", true, true), providerParams("ann@x.io", now, '1')); err != nil {
 		t.Fatal(err)
 	}
-	ex, err := st.ExchangeSignInCode(ctx, hex64('1'), "sroot000000000000000000000000001", "", platformstore.SessionLiveness{}, now.Add(10*time.Second))
+	// Unbound, the code is never spent (with or without a verifier).
+	for _, v := range []string{"", hsVerifier} {
+		if _, err := st.ExchangeSignInCode(ctx, hex64('1'), "sroot000000000000000000000000009", v, platformstore.SessionLiveness{}, now.Add(time.Second)); !errors.Is(err, platformstore.ErrTokenInvalid) {
+			t.Fatalf("unbound code exchanged (verifier %t): %v", v != "", err)
+		}
+	}
+	if err := st.BindSignInCode(ctx, hex64('1'), hsChallenge, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BindSignInCode(ctx, hex64('1'), hsChallenge, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+		t.Fatalf("bound twice: %v, want ErrTokenInvalid", err)
+	}
+	// Bound: not without its verifier, nor with another browser's; the code stays for its own.
+	for _, v := range []string{"", strings.Repeat("A", 43)} {
+		if _, err := st.ExchangeSignInCode(ctx, hex64('1'), "sroot000000000000000000000000009", v, platformstore.SessionLiveness{}, now.Add(2*time.Second)); !errors.Is(err, platformstore.ErrTokenInvalid) {
+			t.Fatalf("bound code exchanged with verifier %q: %v", v, err)
+		}
+	}
+	ex, err := st.ExchangeSignInCode(ctx, hex64('1'), "sroot000000000000000000000000001", hsVerifier, platformstore.SessionLiveness{}, now.Add(10*time.Second))
 	if err != nil || ex.User.ID != 101 || ex.EnterTeamID != 0 {
 		t.Fatalf("exchange: %+v %v", ex, err)
 	}
 	if _, live, err := st.RootSessionChain(ctx, "sroot000000000000000000000000001", 101, platformstore.SessionLiveness{RootNotBefore: now.Add(-time.Hour)}); err != nil || !live {
 		t.Fatalf("root session not live: %v %v", live, err)
 	}
-	if _, err := st.ExchangeSignInCode(ctx, hex64('1'), "sroot000000000000000000000000002", "", platformstore.SessionLiveness{}, now.Add(11*time.Second)); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeSignInCode(ctx, hex64('1'), "sroot000000000000000000000000002", hsVerifier, platformstore.SessionLiveness{}, now.Add(11*time.Second)); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("second exchange: %v, want ErrTokenInvalid", err)
 	}
 	// A fresh code, exchanged a moment after its 60 s.
 	if _, err := st.CompleteProviderSignIn(ctx, google("s-ann", "ann@x.io", true, true), providerParams("ann@x.io", now, '2')); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.ExchangeSignInCode(ctx, hex64('2'), "sroot000000000000000000000000003", "", platformstore.SessionLiveness{}, now.Add(time.Minute+time.Millisecond)); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if err := st.BindSignInCode(ctx, hex64('2'), hsChallenge, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ExchangeSignInCode(ctx, hex64('2'), "sroot000000000000000000000000003", hsVerifier, platformstore.SessionLiveness{}, now.Add(time.Minute+time.Millisecond)); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("late exchange: %v, want ErrTokenInvalid", err)
 	}
 	var sessions int
@@ -338,14 +362,17 @@ func TestSignInCodeOnce(t *testing.T) {
 		t.Fatalf("root sessions = %d %v, want 1", sessions, err)
 	}
 	// After an invite: the code names the team to enter.
-	if err := st.IssueSignInCode(ctx, 101, 2, platformstore.NewToken{TokenHash: hex64('3'), ExpiresAt: now.Add(time.Minute)}, now); err != nil {
+	if err := st.IssueSignInCode(ctx, 101, 2, platformstore.NewToken{TokenHash: hex64('5'), ExpiresAt: now.Add(time.Minute)}, now); err == nil {
+		t.Fatal("a sign-in code without the browser's challenge was issued")
+	}
+	if err := st.IssueSignInCode(ctx, 101, 2, platformstore.NewToken{TokenHash: hex64('3'), CodeHash: hsChallenge, ExpiresAt: now.Add(time.Minute)}, now); err != nil {
 		t.Fatal(err)
 	}
-	if ex, err := st.ExchangeSignInCode(ctx, hex64('3'), "sroot000000000000000000000000004", "", platformstore.SessionLiveness{}, now); err != nil || ex.EnterTeamID != 2 {
+	if ex, err := st.ExchangeSignInCode(ctx, hex64('3'), "sroot000000000000000000000000004", hsVerifier, platformstore.SessionLiveness{}, now); err != nil || ex.EnterTeamID != 2 {
 		t.Fatalf("invite exchange: %+v %v", ex, err)
 	}
 	// An operator gets no code.
-	if err := st.IssueSignInCode(ctx, 103, 0, platformstore.NewToken{TokenHash: hex64('4'), ExpiresAt: now.Add(time.Minute)}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if err := st.IssueSignInCode(ctx, 103, 0, platformstore.NewToken{TokenHash: hex64('4'), CodeHash: hsChallenge, ExpiresAt: now.Add(time.Minute)}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("operator code: %v, want ErrTokenInvalid", err)
 	}
 }

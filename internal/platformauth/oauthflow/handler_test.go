@@ -43,7 +43,10 @@ type fakeFlow struct {
 
 	code, key string
 	signIns   []platformstore.ProviderSignIn
-	accepts   []acceptCall
+	// BindSignInCode: what it was called with, and its answer.
+	binds   []bindCall
+	bindErr error
+	accepts []acceptCall
 
 	// The Google connect (handler_link_test.go): the live ticket, whom it connects and where it
 	// returns, the completion's key and what it was called with.
@@ -58,6 +61,8 @@ type fakeFlow struct {
 	// The team-address flows (handler_team_test.go).
 	team teamSide
 }
+
+type bindCall struct{ code, challenge string }
 
 type acceptCall struct {
 	inviteHash, terms string
@@ -123,6 +128,13 @@ func (f *fakeFlow) CompleteProviderSignIn(_ context.Context, in platformstore.Pr
 		return "", f.key
 	}
 	return f.code, ""
+}
+
+func (f *fakeFlow) BindSignInCode(_ context.Context, code, challenge string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.binds = append(f.binds, bindCall{code: code, challenge: challenge})
+	return f.bindErr
 }
 
 func (f *fakeFlow) AcceptInviteWithProvider(_ context.Context, inviteHash, terms string, in platformstore.ProviderSignIn) (string, string) {
@@ -197,7 +209,14 @@ func from(req *http.Request, ip string) *http.Request {
 	return req
 }
 
+// pageChallenge is the starting page's challenge every start below carries unless its body names
+// one itself ("challenge=" with any value, an empty one included) or is a Google connect.
+var pageChallenge = strings.Repeat("c", 64)
+
 func formReq(method, target, body, origin string) *http.Request {
+	if strings.HasSuffix(target, "/start") && !strings.Contains(body, "challenge=") && !strings.Contains(body, "target=link") {
+		body += "&challenge=" + pageChallenge
+	}
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if origin != "" {

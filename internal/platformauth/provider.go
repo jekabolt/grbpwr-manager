@@ -118,11 +118,33 @@ func (s *Service) completeProviderSignIn(ctx context.Context, in platformstore.P
 	return raw, res.UserID, ""
 }
 
+// BindSignInCode binds a provider completion's sign-in code to the challenge of the page that
+// started the flow (the store's BindSignInCode); when it cannot, the code is spent, so it never
+// leaves the server unbound.
+func (s *Service) BindSignInCode(ctx context.Context, code, challenge string) error {
+	if err := s.usable(); err != nil {
+		return err
+	}
+	now := s.now()
+	err := s.d.Store.BindSignInCode(ctx, HashToken(code), challenge, now)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, platformstore.ErrTokenInvalid) {
+		s.log(ctx, "bind sign-in code", err)
+	}
+	if berr := s.d.Store.BurnSignInCode(ctx, HashToken(code), now); berr != nil {
+		s.log(ctx, "bind sign-in code: burn", berr)
+	}
+	return err
+}
+
 // IssueSignInCode gives an active, non-operator account a fresh sign-in code (60 s) outside a
 // provider completion — lane O3's invite path, after the invite was accepted: enterTeamID > 0 makes
-// the exchange answer that team as enter_team_slug. Returns the raw code; ErrTokenInvalid (from the
-// store) when the account may not sign in this way.
-func (s *Service) IssueSignInCode(ctx context.Context, userID, enterTeamID int64) (string, error) {
+// the exchange answer that team as enter_team_slug; challenge is the asking page's (64 hex): the
+// exchange needs its verifier. Returns the raw code; ErrTokenInvalid (from the store) when the
+// account may not sign in this way.
+func (s *Service) IssueSignInCode(ctx context.Context, userID, enterTeamID int64, challenge string) (string, error) {
 	if err := s.usable(); err != nil {
 		return "", err
 	}
@@ -132,7 +154,7 @@ func (s *Service) IssueSignInCode(ctx context.Context, userID, enterTeamID int64
 		return "", err
 	}
 	if err := s.d.Store.IssueSignInCode(ctx, userID, enterTeamID, platformstore.NewToken{
-		Purpose: PurposeSignIn, TokenHash: hash, ExpiresAt: now.Add(SignInCodeTTL),
+		Purpose: PurposeSignIn, TokenHash: hash, CodeHash: challenge, ExpiresAt: now.Add(SignInCodeTTL),
 	}, now); err != nil {
 		return "", err
 	}
