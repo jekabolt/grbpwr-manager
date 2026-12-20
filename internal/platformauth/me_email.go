@@ -133,7 +133,10 @@ func (s *Service) ConfirmMyEmail(ctx context.Context, token string, req *auth.Co
 		s.log(ctx, "confirm email", err)
 		return nil, errInternal()
 	}
-	if len(added.SIDs) > 0 && s.d.Hooks.SessionsRevoked != nil {
+	// credential_gen moved: drop the cached legacy generation of the handle with the sessions.
+	if s.d.Hooks.CredentialsRevoked != nil {
+		s.d.Hooks.CredentialsRevoked(ctx, added.Handle, added.SIDs)
+	} else if len(added.SIDs) > 0 && s.d.Hooks.SessionsRevoked != nil {
 		s.d.Hooks.SessionsRevoked(ctx, added.SIDs)
 	}
 	s.audit(ctx, c.UserID, c.TeamID, "email_added", map[string]string{"signed_out": strconv.Itoa(added.Devices)})

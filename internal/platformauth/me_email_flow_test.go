@@ -1,6 +1,7 @@
 package platformauth
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
@@ -13,6 +14,8 @@ import (
 // letter.
 
 const profBorisRootSID = "profborisroot0000000000000000000"
+
+var ctx0 = context.Background()
 
 // emaillessBoris takes account 302's email away and gives it anna's password (profPassword).
 func (f *flow) emaillessBoris() {
@@ -50,6 +53,14 @@ func TestAddEmailFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	borisPhone := profToken(t, f, 302, "prof-boris", profBorisRootSID, 0, false)
+	// Boris is also a team #1 admin: his legacy grbpwr tokens carry this generation.
+	if _, err := f.st.DB().Exec(`INSERT INTO team_member (team_id, user_id, role, status) VALUES (1, 302, 'member', 'active')`); err != nil {
+		t.Fatal(err)
+	}
+	legacyGen, err := f.st.LegacyCredGen(ctx0, "prof-boris")
+	if err != nil {
+		t.Fatal(err)
+	}
 	add := func(tok, email, password string) error {
 		_, err := f.svc.AddMyEmail(alpha, tok, &auth.AddMyEmailRequest{Email: email, CurrentPassword: password})
 		return err
@@ -67,7 +78,7 @@ func TestAddEmailFlow(t *testing.T) {
 	}
 
 	// No email: delete is refused, no restore letter could reach the account.
-	_, err := f.svc.DeleteMyAccount(alpha, boris, &auth.DeleteMyAccountRequest{ConfirmUsername: "@prof-boris"})
+	_, err = f.svc.DeleteMyAccount(alpha, boris, &auth.DeleteMyAccountRequest{ConfirmUsername: "@prof-boris"})
 	wantKey(t, err, codes.FailedPrecondition, "email_required", "delete without an email")
 
 	// Another account's address: {} and no letter.
@@ -113,6 +124,17 @@ func TestAddEmailFlow(t *testing.T) {
 	}
 	if _, err := f.svc.GetMyProfile(alpha, boris, &auth.GetMyProfileRequest{}); err != nil {
 		t.Fatalf("the confirming device was signed out: %v", err)
+	}
+	// Codex #182 pass 2, no. 4: a legacy team #1 token of the old generation no longer matches (the
+	// edge refuses cg != LegacyCredGen), and the edge dropped its cached generation of the handle.
+	if g, err := f.st.LegacyCredGen(ctx0, "prof-boris"); err != nil || g == legacyGen {
+		t.Fatalf("legacy generation after confirm = %d (was %d), %v", g, legacyGen, err)
+	}
+	f.teams.mu.Lock()
+	dropped := f.teams.dropped["prof-boris"]
+	f.teams.mu.Unlock()
+	if len(dropped) != 1 || dropped[0] != profBorisRootSID {
+		t.Fatalf("edge drop for the handle = %v", dropped)
 	}
 	_, err = f.svc.ConfirmMyEmail(alpha, boris, &auth.ConfirmMyEmailRequest{Code: code})
 	wantKey(t, err, codes.FailedPrecondition, "email_set", "the code a second time")

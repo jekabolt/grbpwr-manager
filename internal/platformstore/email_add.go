@@ -150,6 +150,9 @@ type EmailAddConfirm struct {
 // out (an address that can reset the password now exists, so no other device keeps the account).
 type EmailAdded struct {
 	Email string
+	// Handle is the account's handle: credential_gen moved, so the edge drops its cached legacy
+	// team #1 generation for it (Hooks.CredentialsRevoked) along with the revoked sessions.
+	Handle string
 	DevicesSignedOut
 }
 
@@ -233,7 +236,12 @@ ORDER BY id DESC LIMIT 1 FOR UPDATE`, u.ID, c.Chain, now)
 			if err != nil {
 				return err
 			}
-			out.Email = t.Email.String
+			// Legacy team #1 tokens have no session row to revoke: they die by the generation (Codex
+			// #182 pass 2, no. 4). Platform sessions read it only when opened, so this device stays.
+			if _, err := tx.ExecContext(ctx, `UPDATE platform_user SET credential_gen = credential_gen + 1 WHERE id = ?`, u.ID); err != nil {
+				return fmt.Errorf("platformstore: email add: bump credentials: %w", err)
+			}
+			out.Email, out.Handle = t.Email.String, u.Handle
 			return nil
 		}
 		if !found {
