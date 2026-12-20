@@ -99,6 +99,7 @@ type Worker struct {
 	sender   Sender // nil with the mailer on: rows wait (ErrNotConfigured)
 	cfg      Config
 	tpl      *templates
+	known    string // kindsSQL(letterKinds): the kinds claim takes
 	now      func() time.Time
 	interval time.Duration
 }
@@ -114,7 +115,7 @@ func New(db *sqlx.DB, sender Sender, cfg Config) (*Worker, error) {
 	}
 	cfg.BaseDomain = strings.ToLower(strings.Trim(strings.TrimSpace(cfg.BaseDomain), "./"))
 	cfg.From = senderFrom(cfg.From)
-	return &Worker{db: db, sender: sender, cfg: cfg, tpl: tpl, now: time.Now, interval: defaultInterval}, nil
+	return &Worker{db: db, sender: sender, cfg: cfg, tpl: tpl, known: kindsSQL(letterKinds), now: time.Now, interval: defaultInterval}, nil
 }
 
 // SenderName is the name the inbox shows for a PLATFORM_MAIL_FROM that carries only an address.
@@ -324,7 +325,7 @@ func (w *Worker) claim(ctx context.Context, afterID int64, now time.Time) (r out
   e.team_id IS NOT NULL AS team_letter,
   COALESCE((SELECT t.status FROM team t WHERE t.id = e.team_id), '') AS team_status
 FROM platform_email e
-WHERE e.status = 'pending' AND e.id > ? AND (e.next_attempt_at IS NULL OR e.next_attempt_at <= ?) AND (e.lease_until IS NULL OR e.lease_until <= ?)
+WHERE e.status = 'pending' AND e.template IN (`+w.known+`) AND e.id > ? AND (e.next_attempt_at IS NULL OR e.next_attempt_at <= ?) AND (e.lease_until IS NULL OR e.lease_until <= ?)
 ORDER BY e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED`, now.Add(-w.suppressComplaintFor()), now.Add(-w.suppressBounceFor()), afterID, now, now); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return outboxRow{}, m, lease, false, nil
@@ -354,7 +355,7 @@ ORDER BY e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED`, now.Add(-w.suppressComplaint
 			SuppressedError+r.Suppressed, r.ID)
 	}
 	var p Payload
-	if err := json.Unmarshal(r.Payload, &p); err != nil || p.Link == "" {
+	if err := json.Unmarshal(r.Payload, &p); err != nil || !sendable(r.Template, p) {
 		return r, m, lease, true, set(`UPDATE platform_email SET status = 'failed', last_error = ?, lease_until = NULL WHERE id = ?`,
 			"expired before send", r.ID)
 	}
@@ -382,14 +383,15 @@ WHERE id = ? AND status = 'pending' AND lease_until = ?`, args...)
 	return nil
 }
 
-// Sweep blanks code and link in payloads whose letter has expired: verify after 24 h, reset and
-// restore after 1 h, invite after 7 days. No live secret sits in plain text past its expiry.
+// Sweep blanks code and link in payloads whose letter has expired: verify after 24 h; reset,
+// restore and an added address's code after 1 h; invite after 7 days. No live secret sits in plain
+// text past its expiry.
 func (w *Worker) Sweep(ctx context.Context) (int64, error) {
 	now := w.clock()
 	r, err := w.db.ExecContext(ctx, `UPDATE platform_email SET payload = JSON_REMOVE(payload, '$.code', '$.link')
 WHERE JSON_CONTAINS_PATH(payload, 'one', '$.code', '$.link')
   AND ((template IN ('verify','join_code') AND created_at < ?) OR (template = 'reset' AND created_at < ?) OR (template = 'invite' AND created_at < ?)
-    OR (template = 'restore' AND created_at < ?))`,
+    OR (template IN ('restore','email_add') AND created_at < ?))`,
 		now.Add(-24*time.Hour), now.Add(-time.Hour), now.Add(-7*24*time.Hour), now.Add(-time.Hour))
 	if err != nil {
 		return 0, fmt.Errorf("platformmail: sweep: %w", err)
@@ -455,6 +457,26 @@ const (
 	KindEmailAdd = "email_add"
 )
 
+// letterKinds are the kinds this worker has templates for. claim takes only these from the queue: a
+// letter of a kind an older worker does not know (a rollout runs both for minutes) stays pending for
+// the new one instead of being marked failed.
+var letterKinds = []string{KindVerify, KindReset, KindInvite, KindJoinCode, KindJoinRequest, KindJoinApproved, KindTeamRequest,
+	KindTeamApproved, KindRestore, KindAccountDeleted, KindOperatorSetup, KindOperatorAlert, KindTaskDigest, KindTaskDue,
+	KindPasswordSet, KindPasswordChanged, KindEmailAdd}
+
+// kindsSQL is a quoted SQL list of kinds for claim (constants: no user input).
+func kindsSQL(kinds []string) string { return "'" + strings.Join(kinds, "', '") + "'" }
+
+// sendable reports whether a payload still carries what its letter prints as the way in: the code
+// of an added address (email_add has no link), the link of every other letter. Sweep blanks both
+// once a letter has expired.
+func sendable(kind string, p Payload) bool {
+	if kind == KindEmailAdd {
+		return p.Code != ""
+	}
+	return p.Link != ""
+}
+
 type buttonData struct{ Link, Label string }
 
 type letterData struct {
@@ -486,7 +508,7 @@ func day(t *time.Time) string {
 func parseTemplates() (*templates, error) {
 	t := &templates{html: map[string]*htmltemplate.Template{}, text: map[string]*texttemplate.Template{}}
 	funcs := htmltemplate.FuncMap{"button": func(link, label string) buttonData { return buttonData{link, label} }}
-	for _, k := range []string{KindVerify, KindReset, KindInvite, KindJoinCode, KindJoinRequest, KindJoinApproved, KindTeamRequest, KindTeamApproved, KindRestore, KindAccountDeleted, KindOperatorSetup, KindOperatorAlert, KindTaskDigest, KindTaskDue, KindPasswordSet, KindPasswordChanged, KindEmailAdd} {
+	for _, k := range letterKinds {
 		h, err := htmltemplate.New("layout").Funcs(funcs).ParseFS(templateFS, "templates/layout.html.gohtml", "templates/"+k+".html.gohtml")
 		if err != nil {
 			return nil, fmt.Errorf("platformmail: parse %s html: %w", k, err)

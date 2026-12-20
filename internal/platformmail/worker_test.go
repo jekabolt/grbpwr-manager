@@ -3,6 +3,7 @@ package platformmail
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -279,5 +280,98 @@ func TestWorkerUnconfiguredAndLease(t *testing.T) {
 	}
 	if len(fs.keys) != 1 || fs.keys[0] != fmt.Sprintf("platform-email-%d", r.ID) {
 		t.Fatalf("keys = %v", fs.keys)
+	}
+}
+
+// TestWorkerSendsCodeOnlyAndNewKinds: the added address's letter carries only a code and is sent
+// (Codex #182 no. 2: a link-only check failed it forever), the «password changed» letter is sent,
+// an expired code is blanked by Sweep and then fails as expired; a worker that does not know a kind
+// (an older one during a rollout) leaves its letters pending for the one that does (no. 5).
+func TestWorkerSendsCodeOnlyAndNewKinds(t *testing.T) {
+	st := openOutbox(t)
+	ctx := context.Background()
+	// EnqueueLetter takes the four sign-in kinds only; these two are queued by their store calls
+	// with the same payload shape.
+	enqueue := func(to, kind string, p Payload) {
+		b, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.DB().ExecContext(ctx, `INSERT INTO platform_email (to_email, template, payload, status, created_at)
+VALUES (?, ?, ?, 'pending', UTC_TIMESTAMP(3))`, to, kind, string(b)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enqueue("delivered+addcode@resend.dev", KindEmailAdd, Payload{Code: "604217"})
+	enqueue("delivered+pwchanged@resend.dev", KindPasswordChanged,
+		Payload{Link: "https://beta.lekalo.studio/reset#email=delivered%2Bpwchanged%40resend.dev"})
+	cfg := Config{Enabled: true, From: "lekalo <no-reply@lekalo.studio>", BaseDomain: "beta.lekalo.studio"}
+	now := time.Now().UTC()
+
+	// The older worker: every kind but the two new ones.
+	fs := &fakeSender{}
+	old, err := New(st.DB(), fs, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.SetClock(func() time.Time { return now })
+	var older []string
+	for _, k := range letterKinds {
+		if k != KindEmailAdd && k != KindPasswordChanged {
+			older = append(older, k)
+		}
+	}
+	old.known = kindsSQL(older)
+	if _, err := old.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, to := range []string{"delivered+addcode@resend.dev", "delivered+pwchanged@resend.dev"} {
+		if r := rowOf(t, st, to); r.Status != "pending" || r.Attempts != 0 {
+			t.Fatalf("older worker touched %s: %+v", to, r)
+		}
+	}
+	if len(fs.sent) != 0 {
+		t.Fatalf("older worker sent %+v", fs.sent)
+	}
+
+	w, err := New(st.DB(), fs, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.SetClock(func() time.Time { return now })
+	if _, err := w.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r := rowOf(t, st, "delivered+addcode@resend.dev"); r.Status != "sent" || r.Attempts != 1 {
+		t.Fatalf("email_add row = %+v", r)
+	}
+	if r := rowOf(t, st, "delivered+pwchanged@resend.dev"); r.Status != "sent" || r.Attempts != 1 {
+		t.Fatalf("password_changed row = %+v", r)
+	}
+	subjects := map[string]string{}
+	for _, m := range fs.sent {
+		subjects[m.To] = m.Subject
+	}
+	if subjects["delivered+addcode@resend.dev"] != "604 217 · confirm email" || subjects["delivered+pwchanged@resend.dev"] != "password changed" {
+		t.Fatalf("subjects = %v", subjects)
+	}
+
+	// An add-email code past its hour is blanked, and a letter left with no code fails as expired.
+	enqueue("delivered+addlate@resend.dev", KindEmailAdd, Payload{Code: "771203"})
+	if _, err := st.DB().Exec(`UPDATE platform_email SET created_at = ? WHERE to_email = 'delivered+addlate@resend.dev'`,
+		now.Add(-61*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r := rowOf(t, st, "delivered+addlate@resend.dev"); strings.Contains(r.Payload, "771203") {
+		t.Fatalf("expired code kept: %s", r.Payload)
+	}
+	if _, err := w.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r := rowOf(t, st, "delivered+addlate@resend.dev"); r.Status != "failed" || r.LastErr.String != "expired before send" {
+		t.Fatalf("expired row = %+v", r)
 	}
 }
