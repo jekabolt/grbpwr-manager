@@ -852,6 +852,9 @@ message ChangeMyPasswordResponse {
 message AddMyEmailRequest {
   // email is the new address (bad_email when it is not one).
   string email = 1;
+  // current_password is the account's password (wrong_password; password_required when the
+  // account has none yet: set one first).
+  string current_password = 2;
 }
 
 message AddMyEmailResponse {}

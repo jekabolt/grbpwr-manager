@@ -43,6 +43,12 @@ type EmailAddRequest struct {
 	// Letter builds the token (code hash bound to the user) and the letter; its Purpose and
 	// Template are set here.
 	Letter MakeLetter
+	// Chain is the requesting device's chain: only a session of that chain confirms the code
+	// (ConfirmEmailAdd), so a session taken from another device cannot spend it.
+	Chain string
+	// Verify checks the typed current password against the stored hash under the account's row
+	// lock (set: the account has a password); an error refuses with ErrPasswordMismatch.
+	Verify func(stored string, set bool) error
 }
 
 // RequestEmailAdd queues an add-email code for the locked account, to the new address. It reports
@@ -51,7 +57,7 @@ type EmailAddRequest struct {
 // account's earlier unused codes. ErrEmailPresent when the account has an email.
 func (s *Store) RequestEmailAdd(ctx context.Context, r EmailAddRequest) (bool, error) {
 	now := r.Now.UTC().Truncate(time.Millisecond)
-	if r.Letter == nil || r.Email == "" || r.MaxPerHour <= 0 {
+	if r.Letter == nil || r.Email == "" || r.MaxPerHour <= 0 || r.Chain == "" || r.Verify == nil {
 		return false, fmt.Errorf("platformstore: email add: bad request")
 	}
 	sent := false
@@ -67,6 +73,13 @@ func (s *Store) RequestEmailAdd(ctx context.Context, r EmailAddRequest) (bool, e
 		}
 		if u.Email.Valid && u.Email.String != "" {
 			return ErrEmailPresent
+		}
+		set, err := passwordSet(ctx, tx, u.ID, u.PasswordHash)
+		if err != nil {
+			return err
+		}
+		if err := r.Verify(u.PasswordHash, set); err != nil {
+			return fmt.Errorf("%w: %w", ErrPasswordMismatch, err)
 		}
 		held, err := emailHeldTx(ctx, tx, r.Email, 0)
 		if err != nil {
@@ -90,7 +103,7 @@ WHERE to_email = ? AND template = 'email_add' AND created_at > ?`, r.Email, now.
 		if err != nil {
 			return err
 		}
-		tok.Purpose, tok.TeamID = PurposeEmailAdd, 0
+		tok.Purpose, tok.TeamID, tok.ParentSID = PurposeEmailAdd, 0, r.Chain
 		if err := insertTokenTx(ctx, tx, u.ID, tok, now); err != nil {
 			return err
 		}
@@ -118,9 +131,13 @@ func emailAddCapKey(email string) string {
 }
 
 // EmailAddConfirm is ConfirmMyEmail's check: the typed code against the account's newest live
-// add-email letter.
+// add-email letter requested from the caller's device.
 type EmailAddConfirm struct {
-	UserID     int64
+	UserID int64
+	// Chain is the caller's device chain; a code requested from another device is not looked at.
+	Chain string
+	// Live tells live sessions from dead ones for the devices count of the sign-out.
+	Live       SessionLiveness
 	Now        time.Time
 	AttemptKey string
 	Policy     AuthAttemptPolicy
@@ -129,18 +146,28 @@ type EmailAddConfirm struct {
 	Match func(userID int64, storedHash string) bool
 }
 
+// EmailAdded is ConfirmEmailAdd's result: the account's new email and the other devices it signed
+// out (an address that can reset the password now exists, so no other device keeps the account).
+type EmailAdded struct {
+	Email string
+	DevicesSignedOut
+}
+
 // ConfirmEmailAdd checks the typed code and, when it is right, sets the letter's address as the
-// account's confirmed email in the same transaction and returns it. A wrong code counts against the
-// attempt key and answers ErrTokenInvalid; a right code for an address another account took
-// meanwhile spends the letter and answers ErrEmailTaken. ErrEmailPresent when the account has an
-// email already.
-func (s *Store) ConfirmEmailAdd(ctx context.Context, c EmailAddConfirm) (string, error) {
+// account's confirmed email and signs out every other device in the same transaction. Only a code
+// requested from the caller's device chain counts. A wrong code counts against the attempt key and
+// answers ErrTokenInvalid; a right code for an address another account took meanwhile spends the
+// letter and answers ErrEmailTaken. ErrEmailPresent when the account has an email already.
+func (s *Store) ConfirmEmailAdd(ctx context.Context, c EmailAddConfirm) (EmailAdded, error) {
 	if err := validAttempt(c.AttemptKey, c.Policy); err != nil {
-		return "", err
+		return EmailAdded{}, err
+	}
+	if c.Chain == "" {
+		return EmailAdded{}, errors.New("platformstore: email add: confirm needs the caller's device")
 	}
 	now := c.Now.UTC().Truncate(time.Millisecond)
 	wrong, taken := false, false
-	email := ""
+	var out EmailAdded
 	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
 		blocked, err := lockAuthAttemptBlockedTx(ctx, tx, c.AttemptKey, now)
 		if err != nil {
@@ -169,8 +196,9 @@ func (s *Store) ConfirmEmailAdd(ctx context.Context, c EmailAddConfirm) (string,
 			Email    sql.NullString `db:"email"`
 		}
 		err = tx.GetContext(ctx, &t, `SELECT id, code_hash, email FROM email_token
-WHERE user_id = ? AND purpose = 'email_add' AND used_at IS NULL AND expires_at > ? AND code_hash IS NOT NULL
-ORDER BY id DESC LIMIT 1 FOR UPDATE`, u.ID, now)
+WHERE user_id = ? AND purpose = 'email_add' AND parent_sid = ? AND used_at IS NULL AND expires_at > ?
+  AND code_hash IS NOT NULL
+ORDER BY id DESC LIMIT 1 FOR UPDATE`, u.ID, c.Chain, now)
 		found := err == nil
 		if err != nil && !isNoRows(err) {
 			return fmt.Errorf("platformstore: email add: lock code: %w", err)
@@ -201,7 +229,11 @@ ORDER BY id DESC LIMIT 1 FOR UPDATE`, u.ID, now)
 				}
 				return fmt.Errorf("platformstore: email add: set email: %w", err)
 			}
-			email = t.Email.String
+			out.DevicesSignedOut, err = revokeOtherDevicesTx(ctx, tx, u.ID, c.Chain, c.Live, now)
+			if err != nil {
+				return err
+			}
+			out.Email = t.Email.String
 			return nil
 		}
 		if !found {
@@ -214,18 +246,18 @@ ORDER BY id DESC LIMIT 1 FOR UPDATE`, u.ID, now)
 		return nil
 	})
 	if err != nil {
-		return "", err
+		return EmailAdded{}, err
 	}
 	if wrong {
 		if err := cleanAuthAttempts(ctx, s.db, now); err != nil {
-			return "", err
+			return EmailAdded{}, err
 		}
-		return "", ErrTokenInvalid
+		return EmailAdded{}, ErrTokenInvalid
 	}
 	if taken {
-		return "", ErrEmailTaken
+		return EmailAdded{}, ErrEmailTaken
 	}
-	return email, nil
+	return out, nil
 }
 
 // emailHeldTx reports whether an account other than except holds the address (any status: a
