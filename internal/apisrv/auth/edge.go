@@ -15,6 +15,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/feature"
 	"github.com/jekabolt/grbpwr-manager/internal/observability"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 	"github.com/jekabolt/grbpwr-manager/internal/rbac"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	"google.golang.org/grpc"
@@ -199,8 +200,11 @@ func (s *Server) adminChain(ctx context.Context, call adminCall) (context.Contex
 			return ctx, err
 		}
 		root, baseOrigin := s.edge.(interface{ RootOriginAllowed(string) bool })
-		if baseOrigin && root.RootOriginAllowed(call.origin) && strings.TrimSpace(call.xteam) == "" {
-			slog.Default().WarnContext(ctx, "admin call from base origin without X-Team",
+		// A same-origin GET need not send Origin. In path mode only the explicit
+		// workspace header selects the target, even on the API host.
+		pathMember := platformurl.WorkspaceStyle == platformurl.PathStyle && !claims.Legacy
+		if (pathMember || (baseOrigin && root.RootOriginAllowed(call.origin))) && strings.TrimSpace(call.xteam) == "" {
+			slog.Default().WarnContext(ctx, "admin call without required X-Team",
 				slog.Int64("tid", team.ID))
 			return ctx, status.Error(codes.PermissionDenied, msgTeamMismatch)
 		}

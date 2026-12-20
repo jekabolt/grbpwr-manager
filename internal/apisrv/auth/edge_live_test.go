@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	authjwt "github.com/jekabolt/grbpwr-manager/internal/auth/jwt"
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -166,5 +167,24 @@ func TestEdgeForwardedHostTrustedOnlyFromTheGateway(t *testing.T) {
 	own := map[string]string{":authority": "acme.lekalo.studio:443"}
 	if _, err := callAdminFrom(srv, readMethod, acme, "", "", remotePeer, own); err != nil {
 		t.Fatalf("direct call on the own host: %v", err)
+	}
+}
+
+func TestEdgePathWorkspaceWithoutOrigin(t *testing.T) {
+	before := platformurl.WorkspaceStyle
+	platformurl.WorkspaceStyle = platformurl.PathStyle
+	t.Cleanup(func() { platformurl.WorkspaceStyle = before })
+	srv := newEdgeServer(t, newEdge())
+	tok := teamToken(t, srv, authjwt.TeamClaims{TeamID: 7, Audience: authjwt.AudTeam, Super: true})
+	for _, host := range []string{"lekalo.studio", "api.lekalo.studio", "acme.lekalo.studio", ""} {
+		for _, slug := range []string{"", "   ", "grbpwr", "acme"} {
+			_, err := callAdminAs(srv, readMethod, tok, "", host, slug)
+			if (slug == "acme" && err != nil) || (slug != "acme" && status.Code(err) != codes.PermissionDenied) {
+				t.Errorf("host %q workspace %q: %v", host, slug, err)
+			}
+		}
+	}
+	if _, err := callAdminAs(srv, readMethod, legacyToken(t, srv), legacyOrigin, "", ""); err != nil {
+		t.Fatalf("legacy: %v", err)
 	}
 }
