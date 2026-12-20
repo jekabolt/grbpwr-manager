@@ -492,3 +492,119 @@ func TestTeamMembersOffGate(t *testing.T) {
 		})
 	}
 }
+
+// TestUnitSettleRole: two role writes to one person race — the control plane commits both in one
+// order, the admins row may be written in the other. Whoever writes the row last reads the plane
+// after its write, so the row ends on the plane's role either way.
+func TestUnitSettleRole(t *testing.T) {
+	zones := []entity.AdminPermission{{Section: rbac.SectionModels, Access: entity.AccessWrite}}
+	fb := []entity.AdminPermission{{Section: rbac.SectionTasks, Access: entity.AccessWrite}}
+	newServer := func(t *testing.T, row *adminRow) (*Server, context.Context) {
+		adm := mocks.NewMockAdmin(t)
+		repo := mocks.NewMockRepository(t)
+		repo.EXPECT().Admin().Return(adm).Maybe()
+		row.wire(adm)
+		s := &Server{repo: repo}
+		s.SetAdminAuthInvalidator(func(string) {})
+		team := tenant.Team{ID: 2, Slug: "acme", DBName: "lk_t_acme0001", Status: tenant.StatusActive}
+		return s, tenant.With(context.Background(), team)
+	}
+	// plane: the control plane's current role of the person, read afresh each time.
+	type plane struct {
+		role  string
+		reads int
+		// onRead runs inside a read, before it answers: another request landing between this
+		// request's mirror write and its re-read.
+		onRead func()
+	}
+	reader := func(pl *plane) accessPlane {
+		return accessPlane{role: func() (string, bool, error) {
+			pl.reads++
+			if f := pl.onRead; f != nil {
+				pl.onRead = nil
+				f()
+			}
+			return pl.role, pl.role != "", nil
+		}}
+	}
+
+	t.Run("promotion paused before its mirror loses to a later step down", func(t *testing.T) {
+		row := &adminRow{exists: true, perms: zones}
+		s, ctx := newServer(t, row)
+		pl := &plane{role: roleOwner} // A: the plane took admin, A stops before its mirror
+		pl.role = roleMember          // B: the plane took team
+		require.NoError(t, s.settleRole(ctx, "bob", roleMember, fb, reader(pl)))
+		require.False(t, row.super)
+		// A wakes and writes its stale admin: the re-read turns the row back.
+		require.NoError(t, s.settleRole(ctx, "bob", roleOwner, fb, reader(pl)))
+		require.False(t, row.super, "the row follows the plane: team")
+		require.Equal(t, zones, row.perms, "the sections came back with the step down")
+	})
+
+	t.Run("step down paused before its mirror loses to a later promotion", func(t *testing.T) {
+		row := &adminRow{exists: true, super: true}
+		s, ctx := newServer(t, row)
+		pl := &plane{role: roleMember} // A: the plane took team, A stops before its mirror
+		pl.role = roleOwner            // B: the plane took admin
+		require.NoError(t, s.settleRole(ctx, "bob", roleOwner, fb, reader(pl)))
+		require.True(t, row.super)
+		require.NoError(t, s.settleRole(ctx, "bob", roleMember, fb, reader(pl)))
+		require.True(t, row.super, "the row follows the plane: admin")
+	})
+
+	t.Run("no access: a stale promotion undone leaves no sections", func(t *testing.T) {
+		row := &adminRow{exists: true}
+		s, ctx := newServer(t, row)
+		pl := &plane{role: roleMember} // A promoted, then B stepped down on the plane
+		require.NoError(t, s.settleRole(ctx, "bob", roleMember, fb, reader(pl)))
+		require.NoError(t, s.settleRole(ctx, "bob", roleOwner, fb, reader(pl)))
+		require.False(t, row.super)
+		require.Empty(t, row.perms, "the undo round grants nothing")
+	})
+
+	t.Run("a role change between the mirror write and the re-read", func(t *testing.T) {
+		row := &adminRow{exists: true, perms: zones}
+		s, ctx := newServer(t, row)
+		pl := &plane{role: roleOwner}
+		// A mirrored admin; B steps down on the plane and mirrors before A re-reads.
+		pl.onRead = func() {
+			pl.role = roleMember
+			require.NoError(t, s.settleRole(ctx, "bob", roleMember, fb, reader(pl)))
+		}
+		require.NoError(t, s.settleRole(ctx, "bob", roleOwner, fb, reader(pl)))
+		require.False(t, row.super)
+		require.Equal(t, zones, row.perms)
+	})
+
+	t.Run("no longer a member: the row is disabled", func(t *testing.T) {
+		row := &adminRow{exists: true, perms: zones}
+		s, ctx := newServer(t, row)
+		require.NoError(t, s.settleRole(ctx, "bob", roleOwner, fb, reader(&plane{})))
+		require.True(t, row.disabled)
+	})
+
+	t.Run("a role that never settles is an error", func(t *testing.T) {
+		row := &adminRow{exists: true, perms: zones}
+		s, ctx := newServer(t, row)
+		flip := roleMember
+		err := s.settleRole(ctx, "bob", roleOwner, fb, accessPlane{role: func() (string, bool, error) {
+			if row.super {
+				flip = roleMember
+			} else {
+				flip = roleOwner
+			}
+			return flip, true, nil
+		}})
+		require.Equal(t, codes.Internal, status.Code(err))
+	})
+
+	t.Run("a failed re-read is an error and disables nothing", func(t *testing.T) {
+		row := &adminRow{exists: true, perms: zones}
+		s, ctx := newServer(t, row)
+		err := s.settleRole(ctx, "bob", roleMember, fb, accessPlane{role: func() (string, bool, error) {
+			return "", false, errors.New("boom")
+		}})
+		require.Equal(t, codes.Internal, status.Code(err))
+		require.False(t, row.disabled)
+	})
+}

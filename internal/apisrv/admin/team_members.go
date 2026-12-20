@@ -1020,6 +1020,51 @@ func (s *Server) SetTeamMemberRole(ctx context.Context, req *pb_admin.SetTeamMem
 	return &pb_admin.SetTeamMemberRoleResponse{}, nil
 }
 
+// settleTries bounds settleRole's re-mirror loop: each extra round needs another role change landing
+// between this request's mirror write and its re-read.
+const settleTries = 4
+
+// settleRole mirrors role into handle's admins row and then reads the control plane again: a role
+// change that committed after this request's own (its mirror write may land before or after this
+// one) leaves the row on the role the plane holds now, so it is mirrored again and re-read, until the
+// row and the plane agree. Whatever the order of two role writes, the last one to write the row
+// re-reads after its write, so the row ends on the plane's role. A target no longer a member has the
+// row disabled. Out of tries or a failed read is an internal error, never silence.
+//
+// The new member's grant (fallback) goes with this request's own write only: a later round undoes a
+// stale write, and the super flag it found there is that stale write's, not a real admin's, so a
+// person with no sections stays with none.
+func (s *Server) settleRole(ctx context.Context, handle, role string, fallback []entity.AdminPermission, plane accessPlane) error {
+	internal := func(op string, err error) error {
+		slog.Default().ErrorContext(ctx, "team members: "+op, slog.String("err", err.Error()))
+		return status.Error(codes.Internal, "internal error")
+	}
+	for range settleTries {
+		err := teamsync.MirrorRole(ctx, s.repo.Admin(), handle, role == roleOwner, fallback)
+		fallback = nil
+		s.invalidateAccountAuth(handle)
+		if err != nil {
+			return internal("mirror role", err)
+		}
+		now, member, err := plane.role()
+		if err != nil {
+			return internal("membership re-read", err)
+		}
+		if !member {
+			if err := teamsync.DisableAdmin(ctx, s.repo.Admin(), handle); err != nil {
+				slog.Default().ErrorContext(ctx, "team members: re-disable", slog.String("err", err.Error()))
+			}
+			s.invalidateAccountAuth(handle)
+			return nil
+		}
+		if now == role {
+			return nil
+		}
+		role = now
+	}
+	return internal("role settle", errors.New("the role kept changing"))
+}
+
 // setRole sets member m's role (p is a changer, creatorGuard passed): the control plane (never the
 // last working owner; sessions revoked), then the admins row, audited when the role changed.
 func (s *Server) setRole(ctx context.Context, p peopleCtx, m platformstore.ConsoleMember, role string) error {
@@ -1036,13 +1081,7 @@ func (s *Server) setRole(ctx context.Context, p peopleCtx, m platformstore.Conso
 	// behind the super flag, a step down gives them back (or the new member's grant when there were
 	// none), and the row is never turned on here, so a row an access write staged, a removal or a
 	// manual disable turned off stays off.
-	err = teamsync.MirrorRole(ctx, s.repo.Admin(), ch.Handle, role == roleOwner, DefaultInvitePermissions(p.w.Features))
-	s.invalidateAccountAuth(ch.Handle)
-	if err != nil {
-		slog.Default().ErrorContext(ctx, "team members: mirror role", slog.String("err", err.Error()))
-		return status.Error(codes.Internal, "internal error")
-	}
-	if err := s.refence(ctx, ch.Handle, s.memberPlane(ctx, p, m)); err != nil {
+	if err := s.settleRole(ctx, ch.Handle, role, DefaultInvitePermissions(p.w.Features), s.memberPlane(ctx, p, m)); err != nil {
 		return err
 	}
 	if m.Role != role {
