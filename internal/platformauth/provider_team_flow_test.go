@@ -97,9 +97,9 @@ func (j *joinTeam) setStatus(st string) {
 
 func (j *joinTeam) joinLink() string {
 	j.t.Helper()
-	link, err := j.st.EnsureJoinLink(context.Background(), platformstore.JoinLinkChange{
+	link, err := j.st.SetJoinLinkEnabled(context.Background(), platformstore.JoinLinkChange{
 		TeamID: j.teamID, Actor: platformstore.Actor{UserID: j.ownerID}, IP: "10.6.0.1", Now: time.Now(),
-	})
+	}, true)
 	if err != nil {
 		j.t.Fatal(err)
 	}
