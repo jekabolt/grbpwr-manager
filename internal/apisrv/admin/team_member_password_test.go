@@ -248,7 +248,7 @@ func TestTeamMemberPasswordFlow(t *testing.T) {
 	require.Zero(t, count(`SELECT COUNT(*) FROM email_token WHERE user_id = 103 AND purpose = 'reset' AND used_at IS NULL`),
 		"the set expired the reset links")
 	own, err := st.RequestPasswordReset(context.Background(), "carl@x.io", time.Now().UTC(), platformauth.MaxLettersPerEmailHr,
-		platformauth.ResetLetter(cfg, "carl@x.io", "", time.Now().UTC()))
+		platformauth.ResetLetter(cfg, "carl@x.io", "", "", time.Now().UTC()))
 	require.NoError(t, err)
 	require.True(t, own, "the person's own reset letter")
 	require.Equal(t, "OK", msg(reset(ann, "carl")))

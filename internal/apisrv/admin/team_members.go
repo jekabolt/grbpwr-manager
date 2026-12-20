@@ -148,10 +148,8 @@ func (s *Server) inviteSigner(ctx context.Context, p peopleCtx) string {
 	return platformstore.DisplayName(prof.FirstName, prof.LastName)
 }
 
-// inviterName is the «from» of an invite letter: the inviter's first + last name, else their
+// inviterName is the «from» of a password-set letter: the inviter's first + last name, else their
 // @username, else the handle. A failed profile read falls back to the handle, never fails the invite.
-//
-//nolint:unused // the member password-set letter (#168) signs with it.
 func (s *Server) inviterName(ctx context.Context, p peopleCtx) string {
 	prof, err := s.platform.store.Profile(ctx, p.userID)
 	if err != nil {
