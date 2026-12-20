@@ -161,10 +161,22 @@ WHERE sid = ? AND revoked_at IS NULL AND last_seen_at < ?`, now, sid, now.Add(-T
 
 // SessionLiveness is when an unrevoked session stops being live: a root session created at or
 // before RootNotBefore (its absolute lifetime), a team session at or before TeamNotBefore (its
-// token's lifetime; a team token is never renewed). Console sessions are never devices.
+// token's lifetime; a team token is never renewed). Console sessions are never devices, but a
+// console session created at or before ConsoleNotBefore (its token's fixed lifetime) is no head a
+// hand-off may still lean on (headLive). A zero value counts every session live.
 type SessionLiveness struct {
-	RootNotBefore time.Time
-	TeamNotBefore time.Time
+	RootNotBefore    time.Time
+	TeamNotBefore    time.Time
+	ConsoleNotBefore time.Time
+}
+
+// headLive: the session a hand-off was issued from (a root or a console session) is still within
+// its own lifetime, so the session the code opens can lean on it.
+func (l SessionLiveness) headLive(aud string, created time.Time) bool {
+	if aud == SessionConsole {
+		return created.After(l.ConsoleNotBefore)
+	}
+	return l.live(aud, created)
 }
 
 func (l SessionLiveness) live(aud string, created time.Time) bool {

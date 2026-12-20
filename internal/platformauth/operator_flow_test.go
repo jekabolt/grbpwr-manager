@@ -88,3 +88,47 @@ VALUES (501, 50, 'handoff', ?, ?, ?)`, lhash, f.clock.Add(10*time.Minute), f.clo
 		t.Fatalf("operator_signin audit %d %v", n, err)
 	}
 }
+
+// The console session lasts TeamTTL from its opening and is never renewed: an operator's token
+// minted from a code issued in its last minutes lives only until the console ends, and a code
+// exchanged after that opens nothing.
+func TestOperatorTokenNeverOutlivesItsConsole(t *testing.T) {
+	f := newFlow(t)
+	ctx := context.Background()
+	for _, q := range []string{
+		`INSERT INTO platform_user (id, email, handle, password_hash, status, is_operator) VALUES (511, 'op2@x.io', 'opy', 'h', 'active', 1)`,
+		`INSERT INTO team (id, slug, name, db_name, status) VALUES (51, 'opteam2', 'Op Team 2', 'lkb_t_opteam02', 'active')`,
+	} {
+		if _, err := f.st.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	console := fmt.Sprintf("sroot%027d", 511)
+	opened := f.clock.Add(-55 * time.Minute) // TeamTTL is an hour: five minutes left
+	if _, err := f.st.DB().Exec(`INSERT INTO user_session (sid, user_id, team_id, aud, created_at, last_seen_at) VALUES (?, 511, NULL, 'console', ?, ?)`,
+		console, opened, opened); err != nil {
+		t.Fatal(err)
+	}
+	issue := func() string {
+		t.Helper()
+		code, hash, err := NewOperatorCode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.st.IssueHandoff(ctx, 511, console, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 51, TokenHash: hash, ExpiresAt: f.clock.Add(10 * time.Minute)}, f.clock); err != nil {
+			t.Fatal(err)
+		}
+		return code
+	}
+	late := issue()
+	ex, err := f.svc.ExchangeHandoff(ctxFrom("10.0.9.2", "opteam2"), &auth.ExchangeHandoffRequest{Code: issue(), Verifier: hsVerifier})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := f.tokenExp(ex.GetToken()), opened.Add(f.svc.d.TeamTTL); got.After(want) {
+		t.Fatalf("operator token ends %v, after its console (%v)", got, want)
+	}
+	f.clock = f.clock.Add(6 * time.Minute)
+	_, err = f.svc.ExchangeHandoff(ctxFrom("10.0.9.2", "opteam2"), &auth.ExchangeHandoffRequest{Code: late, Verifier: hsVerifier})
+	wantCode(t, err, codes.InvalidArgument, "operator code after its console ended")
+}

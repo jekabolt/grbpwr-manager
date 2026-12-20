@@ -392,6 +392,9 @@ func (s *Store) DeclineTeam(ctx context.Context, teamID int64) error {
 type OperatorHandoff struct {
 	User User
 	Team tenant.Team
+	// Console is the console session the code was issued from: the operator's token never
+	// outlives it.
+	Console BridgeHead
 }
 
 // ExchangeOperatorHandoff consumes an operator-entry hand-off for teamID and opens a team session
@@ -402,7 +405,7 @@ type OperatorHandoff struct {
 // DeleteTeam): a delete either commits first (refused) or waits and revokes the session.
 // Everything wrong is ErrTokenInvalid (a provisioning team: ErrTeamNotReady, the code stays alive).
 // The code is spent only with the verifier of its challenge (a wrong one leaves it alive).
-func (s *Store) ExchangeOperatorHandoff(ctx context.Context, tokenHash, verifier string, teamID int64, sid string, now time.Time) (OperatorHandoff, error) {
+func (s *Store) ExchangeOperatorHandoff(ctx context.Context, tokenHash, verifier string, teamID int64, sid string, l SessionLiveness, now time.Time) (OperatorHandoff, error) {
 	uid, err := s.handoffUser(ctx, tokenHash)
 	if err != nil {
 		return OperatorHandoff{}, err
@@ -447,13 +450,14 @@ WHERE token_hash = ? AND purpose = 'handoff' FOR UPDATE`, tokenHash); err != nil
 			return ErrTokenInvalid
 		}
 		// The console session the code was issued from must still be live: a code outlives neither
-		// its sign-out nor its eviction (the account lock above orders this against capSessionsTx).
-		var heads []string
-		if err := tx.SelectContext(ctx, &heads, `SELECT sid FROM user_session
+		// its sign-out, nor its eviction (the account lock above orders this against capSessionsTx),
+		// nor its lifetime (l.ConsoleNotBefore).
+		var heads []BridgeHead
+		if err := tx.SelectContext(ctx, &heads, `SELECT aud, created_at FROM user_session
 WHERE sid = ? AND user_id = ? AND aud = ? AND revoked_at IS NULL FOR SHARE`, t.ParentSID.String, u.ID, SessionConsole); err != nil {
 			return fmt.Errorf("platformstore: operator hand-off console: %w", err)
 		}
-		if !t.ParentSID.Valid || len(heads) == 0 {
+		if !t.ParentSID.Valid || len(heads) == 0 || !l.headLive(SessionConsole, heads[0].CreatedAt) {
 			return ErrTokenInvalid
 		}
 		if err := consumeTx(ctx, tx, t.ID, now); err != nil {
@@ -462,7 +466,7 @@ WHERE sid = ? AND user_id = ? AND aud = ? AND revoked_at IS NULL FOR SHARE`, t.P
 		if err := createSessionTx(ctx, tx, sid, u.ID, teamID, SessionTeam, t.ParentSID.String, u.CredGen, now); err != nil {
 			return err
 		}
-		res = OperatorHandoff{User: u, Team: tr.team()}
+		res = OperatorHandoff{User: u, Team: tr.team(), Console: heads[0]}
 		return nil
 	})
 	return res, err

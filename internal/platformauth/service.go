@@ -1008,7 +1008,7 @@ func (s *Service) ExchangeHandoff(ctx context.Context, req *auth.ExchangeHandoff
 		}
 		return nil, errCode()
 	}
-	tok, err := s.mint(ctx, res.User, sid, team.ID, jwt.AudTeam, s.bridgedTTL(res.Bridge, s.d.TeamTTL, now), acc.Super, rbac.EncodePermissions(acc.Perms), now)
+	tok, err := s.mint(ctx, res.User, sid, team.ID, jwt.AudTeam, s.bridgedTTL(res.Head, s.d.TeamTTL, now), acc.Super, rbac.EncodePermissions(acc.Perms), now)
 	if err != nil {
 		return nil, err
 	}

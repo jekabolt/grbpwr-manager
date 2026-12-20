@@ -446,11 +446,11 @@ func TestOperatorHandoff(t *testing.T) {
 	}
 	h := func(c string) string { return strings.Repeat(c, 64) }
 	issue(op, 2, h("1"))
-	res, err := st.ExchangeOperatorHandoff(ctx, h("1"), hsVerifier, 2, "sop00000000000000000000000000000", now)
+	res, err := st.ExchangeOperatorHandoff(ctx, h("1"), hsVerifier, 2, "sop00000000000000000000000000000", platformstore.SessionLiveness{}, now)
 	if err != nil || res.User.ID != op || res.Team.ID != 2 {
 		t.Fatalf("operator hand-off %+v %v", res, err)
 	}
-	if _, err := st.ExchangeOperatorHandoff(ctx, h("1"), hsVerifier, 2, "sop10000000000000000000000000000", now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeOperatorHandoff(ctx, h("1"), hsVerifier, 2, "sop10000000000000000000000000000", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("single use: %v", err)
 	}
 	var n int
@@ -458,15 +458,15 @@ func TestOperatorHandoff(t *testing.T) {
 		t.Fatalf("operator entry made a membership: %d %v", n, err)
 	}
 	issue(ann, 2, h("2"))
-	if _, err := st.ExchangeOperatorHandoff(ctx, h("2"), hsVerifier, 2, "sop20000000000000000000000000000", now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeOperatorHandoff(ctx, h("2"), hsVerifier, 2, "sop20000000000000000000000000000", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("non-operator: %v", err)
 	}
 	issue(op, 4, h("3"))
-	if _, err := st.ExchangeOperatorHandoff(ctx, h("3"), hsVerifier, 4, "sop30000000000000000000000000000", now); !errors.Is(err, platformstore.ErrTeamNotReady) {
+	if _, err := st.ExchangeOperatorHandoff(ctx, h("3"), hsVerifier, 4, "sop30000000000000000000000000000", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTeamNotReady) {
 		t.Fatalf("provisioning team: %v", err)
 	}
 	issue(op, 2, h("4"))
-	if _, err := st.ExchangeOperatorHandoff(ctx, h("4"), hsVerifier, 4, "sop40000000000000000000000000000", now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.ExchangeOperatorHandoff(ctx, h("4"), hsVerifier, 4, "sop40000000000000000000000000000", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("code for another team: %v", err)
 	}
 }
