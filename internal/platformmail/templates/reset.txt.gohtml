@@ -1,9 +1,12 @@
 reset password
-
+{{if .Team}}requested by {{.Team}}
+{{end}}
 {{.Code}}
 
 set new password: {{.Link}}
 
 valid 1 h
+
+not expecting this? ignore it
 
 {{.Base}}
