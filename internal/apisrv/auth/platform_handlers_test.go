@@ -8,6 +8,7 @@ import (
 
 	pb_admin "github.com/jekabolt/grbpwr-manager/proto/gen/admin"
 	"github.com/jekabolt/grbpwr-manager/proto/gen/auth"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -37,6 +38,10 @@ func TestPlatformRPCsOffWithoutControlPlane(t *testing.T) {
 			_, err := s.ExchangeHandoff(ctx, &auth.ExchangeHandoffRequest{Verifier: hsVerifier})
 			return err
 		},
+		"ExchangeOperatorEntry": func() error {
+			_, err := s.ExchangeOperatorEntry(ctx, &auth.ExchangeOperatorEntryRequest{Verifier: hsVerifier})
+			return err
+		},
 		"SignOut": func() error { _, err := s.SignOut(ctx, &auth.SignOutRequest{}); return err },
 		"RefreshTeamSession": func() error {
 			_, err := s.RefreshTeamSession(ctx, &auth.RefreshTeamSessionRequest{})
@@ -50,6 +55,7 @@ func TestPlatformRPCsOffWithoutControlPlane(t *testing.T) {
 			return err
 		},
 		"ListMyTeams":         func() error { _, err := s.ListMyTeams(ctx, &auth.ListMyTeamsRequest{}); return err },
+		"EnterWorkspace":      func() error { _, err := s.EnterWorkspace(ctx, &auth.EnterWorkspaceRequest{}); return err },
 		"CreateTeam":          func() error { _, err := s.CreateTeam(ctx, &auth.CreateTeamRequest{}); return err },
 		"GetSignInOptions":    func() error { _, err := s.GetSignInOptions(ctx, &auth.GetSignInOptionsRequest{}); return err },
 		"ExchangeSignInCode":  func() error { _, err := s.ExchangeSignInCode(ctx, &auth.ExchangeSignInCodeRequest{}); return err },
@@ -61,6 +67,50 @@ func TestPlatformRPCsOffWithoutControlPlane(t *testing.T) {
 		if c := status.Code(call()); c != codes.Unimplemented {
 			t.Errorf("%s with teams mode off = %v, want Unimplemented", name, c)
 		}
+	}
+}
+
+// The additive entry RPCs are explicit server methods, and their generated handlers take the same
+// unary interceptor path as the established RPC beside each one in AuthService.
+func TestAdditiveEntryRPCsUseNeighbourInterceptorPath(t *testing.T) {
+	s := &Server{}
+	methods := map[string]grpc.MethodDesc{}
+	for _, method := range auth.AuthService_ServiceDesc.Methods {
+		methods[method.MethodName] = method
+	}
+
+	cases := []struct {
+		name   string
+		reason string
+	}{
+		{name: "ExchangeHandoff", reason: "teams mode is off"},
+		{name: "ExchangeOperatorEntry", reason: "operator entry is not implemented"},
+		{name: "ListMyTeams", reason: "teams mode is off"},
+		{name: "EnterWorkspace", reason: "workspace entry is not implemented"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			method, ok := methods[tc.name]
+			if !ok {
+				t.Fatalf("%s is not registered", tc.name)
+			}
+			intercepted := false
+			_, err := method.Handler(s, context.Background(), func(any) error { return nil },
+				func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+					intercepted = true
+					if want := "/auth.AuthService/" + tc.name; info.FullMethod != want {
+						t.Errorf("full method = %q, want %q", info.FullMethod, want)
+					}
+					return handler(ctx, req)
+				})
+			if !intercepted {
+				t.Fatal("unary interceptor was bypassed")
+			}
+			st := status.Convert(err)
+			if st.Code() != codes.Unimplemented || st.Message() != tc.reason {
+				t.Fatalf("answer = %s %q, want Unimplemented %q", st.Code(), st.Message(), tc.reason)
+			}
+		})
 	}
 }
 
