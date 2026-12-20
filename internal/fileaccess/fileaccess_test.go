@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -542,4 +543,23 @@ func TestPublicLinkTextForNotes(t *testing.T) {
 	if _, ok := body["text"]; ok {
 		t.Fatal("no reader means no text field")
 	}
+}
+
+type previewStore struct{ fakeReader }
+
+func (*previewStore) OpenLibraryObject(_ context.Context, key string) (io.ReadCloser, int64, error) {
+	if key != linkTarget(7, 1).ObjectKey {
+		return nil, 0, sql.ErrNoRows
+	}
+	return io.NopCloser(strings.NewReader("%PDF-1.7")), 8, nil
+}
+func TestPublicFilePDF(t *testing.T) {
+	files := &fakeFiles{rows: map[int]*entity.LibraryFileLinkTarget{7: linkTarget(7, 1)}}
+	svc := newTestServiceWithReader(t, files, &fakePresign{}, &previewStore{})
+	url := "/api/f/" + svc.minter.Mint(patterntoken.ScopeFile, 7, 1) + "?mode=pdf"
+	if w := serveFile(svc, http.MethodGet, url); w.Code != 200 || w.Body.String() != "%PDF-1.7" {
+		t.Fatalf("preview status %d", w.Code)
+	}
+	files.rows[7].Epoch++
+	assertBare404(t, serveFile(svc, http.MethodGet, url), "stale link")
 }

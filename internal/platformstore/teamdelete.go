@@ -27,8 +27,8 @@ type DeletedTeam struct {
 //     order —, SetTeamReadOnly, RenameTeam, ApproveTeam, DeclineTeam, UpsertInvite, ClaimSpare,
 //     the pending sweep, EnsureTeamOne, SetTeamLogo, SetTeamBrand) or where a status read must hold
 //     until commit (RevokeMemberSessions: a member's rights changed); FOR SHARE where something is created that lives only
-//     while the team is usable (CreateTeamSession, IssueHandoff — member and operator entry —,
-//     ExchangeHandoff, ExchangeOperatorHandoff, both commits of AcceptInvite), so sign-ins of one
+//     while the team is usable (EnterWorkspace, IssueOperatorEntry,
+//     ExchangeOperatorEntry, both commits of AcceptInvite), so sign-ins of one
 //     team do not queue behind each other, but none of them can start or finish across a status
 //     change: a session, code or membership made after a delete committed sees status deleted
 //     and is refused, and DeleteTeam revokes whatever committed before it; CreateTeam (root

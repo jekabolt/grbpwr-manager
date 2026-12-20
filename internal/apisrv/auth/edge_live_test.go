@@ -67,6 +67,7 @@ func TestEdgeLiveControlTuple(t *testing.T) {
 	// The same decision guards WithAuth (/api/admin mount).
 	req := httptest.NewRequest(http.MethodGet, "/api/admin/x", nil)
 	req.Header.Set(AuthMetadataKey, "Bearer "+tok)
+	req.Header.Set("Grpc-Metadata-X-Team", "acme")
 	rec := httptest.NewRecorder()
 	srv.WithAuth(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("removed member reached the handler") })).ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
@@ -89,8 +90,6 @@ func TestEdgeRequestedTeamMustBeTheTokenTeam(t *testing.T) {
 	ok := []struct{ name, tok, origin, host, xteam string }{
 		{"base origin, own X-Team", acme, baseOrigin, "lekalo.studio", "acme"},
 		{"api host, own X-Team", acme, acmeOrigin, "api.lekalo.studio", "acme"},
-		{"own team host", acme, acmeOrigin, "acme.lekalo.studio", ""},
-		{"no host, no header", acme, acmeOrigin, "", ""},
 		{"legacy, team one header", legacy, legacyOrigin, "", "grbpwr"},
 	}
 	for _, c := range ok {
@@ -99,6 +98,8 @@ func TestEdgeRequestedTeamMustBeTheTokenTeam(t *testing.T) {
 		}
 	}
 	bad := []struct{ name, tok, origin, host, xteam string }{
+		{"own team host without X-Team", acme, acmeOrigin, "acme.lekalo.studio", ""},
+		{"no host, no header", acme, acmeOrigin, "", ""},
 		{"base origin without X-Team", acme, baseOrigin, "acme.lekalo.studio", ""},
 		{"base origin with blank X-Team", acme, baseOrigin, "acme.lekalo.studio", "   "},
 		{"base origin, X-Team of B", acme, baseOrigin, "lekalo.studio", "grbpwr"},
@@ -125,7 +126,8 @@ func TestEdgeRequestedTeamOnUploadRoutes(t *testing.T) {
 		host, xteam string
 		want        int
 	}{
-		{"acme.lekalo.studio", "", http.StatusOK},
+		{"acme.lekalo.studio", "", http.StatusForbidden},
+		{"acme.lekalo.studio", "acme", http.StatusOK},
 		{"api.lekalo.studio", "acme", http.StatusOK},
 		{"grbpwr.lekalo.studio", "", http.StatusForbidden},
 		{"api.lekalo.studio", "grbpwr", http.StatusForbidden},
@@ -165,7 +167,7 @@ func TestEdgeForwardedHostTrustedOnlyFromTheGateway(t *testing.T) {
 	}
 	// A direct call on its own team's address is fine.
 	own := map[string]string{":authority": "acme.lekalo.studio:443"}
-	if _, err := callAdminFrom(srv, readMethod, acme, "", "", remotePeer, own); err != nil {
+	if _, err := callAdminFrom(srv, readMethod, acme, "", "acme", remotePeer, own); err != nil {
 		t.Fatalf("direct call on the own host: %v", err)
 	}
 }

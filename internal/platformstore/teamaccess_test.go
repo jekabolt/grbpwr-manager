@@ -83,14 +83,10 @@ func TestTeamSessionRevokeAndPassword(t *testing.T) {
 
 	// A hand-off issued from boss's live root session before the change.
 	const root = "r1000000000000000000000000000000"
-	if _, err := st.DB().Exec(`INSERT INTO user_session (sid, user_id, team_id, aud) VALUES (?, ?, NULL, 'root')`, root, boss); err != nil {
+	if _, err := st.DB().Exec(`INSERT INTO user_session (sid, user_id, team_id, aud,cred_gen) VALUES (?, ?, NULL, 'root',0)`, root, boss); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Truncate(time.Second)
-	if err := st.IssueHandoff(ctx, boss, root, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 1, TokenHash: "handoff-before", ExpiresAt: now.Add(time.Hour)}, now); err != nil {
-		t.Fatalf("hand-off from a live root session: %v", err)
-	}
-
 	c, err := st.SetPasswordAndRevokeSessions(ctx, teamOneChange("boss", "h-boss-2", sameHash("h-boss"), now))
 	if err != nil || len(c.SIDs) != 3 || c.Gen != 1 {
 		t.Fatalf("SetPasswordAndRevokeSessions: %+v %v", c, err)
@@ -103,12 +99,8 @@ func TestTeamSessionRevokeAndPassword(t *testing.T) {
 	if err := st.DB().Get(&live, `SELECT COUNT(*) FROM user_session WHERE user_id = ? AND revoked_at IS NULL`, boss); err != nil || live != 0 {
 		t.Fatalf("%d live sessions after a password change (%v)", live, err)
 	}
-	// The issued hand-off died with the password; a new one from the revoked root session is refused.
-	if _, err := st.ExchangeHandoff(ctx, "handoff-before", hsVerifier, 1, "s4000000000000000000000000000000", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
-		t.Fatalf("hand-off issued before the change: %v", err)
-	}
-	if err := st.IssueHandoff(ctx, boss, root, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 1, TokenHash: "handoff-after", ExpiresAt: now.Add(time.Hour)}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
-		t.Fatalf("hand-off from a revoked root session: %v", err)
+	if _, err := openMember(ctx, st, boss, 1, root, "s4000000000000000000000000000000", now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+		t.Fatalf("workspace entry after password change: %v", err)
 	}
 	// A sign-in that checked the old password (generation 0) opens no session; the new one does.
 	if err := st.CreateSession(ctx, "s5000000000000000000000000000000", boss, 1, platformstore.SessionTeam, 0, now); !errors.Is(err, platformstore.ErrCredentialsChanged) {

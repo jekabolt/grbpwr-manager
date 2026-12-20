@@ -337,8 +337,8 @@ func (s *Server) EnterTeam(ctx context.Context, req *pb_admin.EnterTeamRequest) 
 	now := s.nowUTC()
 	// Issued only while the operator's console session is live (a password change revokes it and
 	// expires unused hand-offs in one transaction).
-	err = s.st.IssueHandoff(ctx, c.UserID, c.SessionID, platformstore.NewToken{
-		TeamID: t.ID, TokenHash: hash, CodeHash: req.GetChallenge(), ExpiresAt: now.Add(platformauth.HandoffLongTTL),
+	err = s.st.IssueOperatorEntry(ctx, c.UserID, c.SessionID, platformstore.NewToken{
+		TeamID: t.ID, TokenHash: hash, CodeHash: req.GetChallenge(), ExpiresAt: now.Add(platformauth.OperatorEntryCodeTTL),
 	}, now)
 	if errors.Is(err, platformstore.ErrTokenInvalid) {
 		return nil, status.Error(codes.Unauthenticated, "unauthorized")

@@ -4301,7 +4301,7 @@ func (c *Client) VoidShippingLabel(ctx context.Context, in *admin.VoidShippingLa
 	return out, nil
 }
 
-// ---- auth (48 rpc) ----
+// ---- auth (45 rpc) ----
 
 func (c *Client) AuthAcceptInvite(ctx context.Context, in *auth.AcceptInviteRequest) (*auth.AcceptInviteResponse, error) {
 	out := new(auth.AcceptInviteResponse)
@@ -4407,14 +4407,6 @@ func (c *Client) AuthEnterWorkspace(ctx context.Context, in *auth.EnterWorkspace
 	return out, nil
 }
 
-func (c *Client) AuthExchangeHandoff(ctx context.Context, in *auth.ExchangeHandoffRequest) (*auth.ExchangeHandoffResponse, error) {
-	out := new(auth.ExchangeHandoffResponse)
-	if err := c.call(ctx, "POST", "/api/auth/exchange-handoff", in, out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 func (c *Client) AuthExchangeOperatorEntry(ctx context.Context, in *auth.ExchangeOperatorEntryRequest) (*auth.ExchangeOperatorEntryResponse, error) {
 	out := new(auth.ExchangeOperatorEntryResponse)
 	if err := c.call(ctx, "POST", "/api/auth/operator-entry/exchange", in, out); err != nil {
@@ -4466,22 +4458,6 @@ func (c *Client) AuthGetSignInOptions(ctx context.Context, in *auth.GetSignInOpt
 func (c *Client) AuthGetTeamCard(ctx context.Context, in *auth.GetTeamCardRequest) (*auth.GetTeamCardResponse, error) {
 	out := new(auth.GetTeamCardResponse)
 	if err := c.call(ctx, "POST", "/api/auth/get-team-card", in, out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *Client) AuthIssueHandoff(ctx context.Context, in *auth.IssueHandoffRequest) (*auth.IssueHandoffResponse, error) {
-	out := new(auth.IssueHandoffResponse)
-	if err := c.call(ctx, "POST", "/api/auth/issue-handoff", in, out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *Client) AuthIssueRootSignInCode(ctx context.Context, in *auth.IssueRootSignInCodeRequest) (*auth.IssueRootSignInCodeResponse, error) {
-	out := new(auth.IssueRootSignInCodeResponse)
-	if err := c.call(ctx, "POST", "/api/auth/issue-root-sign-in-code", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil

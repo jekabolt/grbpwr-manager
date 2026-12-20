@@ -38,7 +38,7 @@ func TestOperatorEntryExchange(t *testing.T) {
 		if _, err := f.st.DB().Exec(`INSERT IGNORE INTO user_session (sid, user_id, team_id, aud, cred_gen) VALUES (?, ?, NULL, 'console', 0)`, root, uid); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.st.IssueHandoff(ctx, uid, root, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 50, TokenHash: hash, ExpiresAt: f.clock.Add(10 * time.Minute)}, f.clock); err != nil {
+		if err := f.st.IssueOperatorEntry(ctx, uid, root, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 50, TokenHash: hash, ExpiresAt: f.clock.Add(10 * time.Minute)}, f.clock); err != nil {
 			t.Fatal(err)
 		}
 		return code
@@ -48,16 +48,16 @@ func TestOperatorEntryExchange(t *testing.T) {
 	other := strings.Repeat("o", 43)
 	code := issue(501)
 	for _, wrong := range []string{"", hsVerifier[:42], hsVerifier + "!"} {
-		_, err := f.svc.ExchangeHandoff(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeHandoffRequest{Code: code, Verifier: wrong})
+		_, err := f.svc.ExchangeOperatorEntry(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeOperatorEntryRequest{Code: code, Verifier: wrong})
 		wantCode(t, err, codes.InvalidArgument, "operator code with verifier "+wrong)
 	}
 	wrong := issue(501)
-	_, err := f.svc.ExchangeHandoff(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeHandoffRequest{Code: wrong, Verifier: other})
+	_, err := f.svc.ExchangeOperatorEntry(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeOperatorEntryRequest{Code: wrong, Verifier: other})
 	wantCode(t, err, codes.InvalidArgument, "operator code with another browser's verifier")
-	_, err = f.svc.ExchangeHandoff(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeHandoffRequest{Code: wrong, Verifier: hsVerifier})
+	_, err = f.svc.ExchangeOperatorEntry(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeOperatorEntryRequest{Code: wrong, Verifier: hsVerifier})
 	wantCode(t, err, codes.InvalidArgument, "operator code spent by another browser")
 
-	ex, err := f.svc.ExchangeHandoff(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeHandoffRequest{Code: code, Verifier: hsVerifier})
+	ex, err := f.svc.ExchangeOperatorEntry(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeOperatorEntryRequest{Code: code, Verifier: hsVerifier})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,11 +68,11 @@ func TestOperatorEntryExchange(t *testing.T) {
 	if !c.Operator || !c.Super || c.Handle != OperatorActor || c.UserID != 501 || c.TeamID != 50 || c.Audience != jwt.AudTeam || c.SessionID == "" {
 		t.Fatalf("claims %+v", c)
 	}
-	_, err = f.svc.ExchangeHandoff(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeHandoffRequest{Code: code, Verifier: hsVerifier})
+	_, err = f.svc.ExchangeOperatorEntry(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeOperatorEntryRequest{Code: code, Verifier: hsVerifier})
 	wantCode(t, err, codes.InvalidArgument, "operator code reused")
 	_, err = f.svc.ExchangeOperatorEntry(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeOperatorEntryRequest{Code: code, Verifier: hsVerifier})
 	wantCode(t, err, codes.InvalidArgument, "operator code already spent through the old RPC")
-	_, err = f.svc.ExchangeHandoff(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeHandoffRequest{Code: issue(502), Verifier: hsVerifier})
+	_, err = f.svc.ExchangeOperatorEntry(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeOperatorEntryRequest{Code: issue(502), Verifier: hsVerifier})
 	wantCode(t, err, codes.InvalidArgument, "non-operator's op code")
 	// No hand-off is stored without a challenge, and one left from before (code_hash NULL) is never
 	// spent, whatever the verifier.
@@ -80,7 +80,7 @@ func TestOperatorEntryExchange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.st.IssueHandoff(ctx, 501, fmt.Sprintf("sroot%027d", 501), platformstore.NewToken{TeamID: 50, TokenHash: lhash, ExpiresAt: f.clock.Add(10 * time.Minute)}, f.clock); err == nil {
+	if err := f.st.IssueOperatorEntry(ctx, 501, fmt.Sprintf("sroot%027d", 501), platformstore.NewToken{TeamID: 50, TokenHash: lhash, ExpiresAt: f.clock.Add(10 * time.Minute)}, f.clock); err == nil {
 		t.Fatal("a hand-off without a challenge was stored")
 	}
 	if _, err := f.st.DB().Exec(`INSERT INTO email_token (user_id, team_id, purpose, token_hash, expires_at, created_at)
@@ -88,7 +88,7 @@ VALUES (501, 50, 'handoff', ?, ?, ?)`, lhash, f.clock.Add(10*time.Minute), f.clo
 		t.Fatal(err)
 	}
 	for _, v := range []string{hsVerifier, other} {
-		_, err = f.svc.ExchangeHandoff(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeHandoffRequest{Code: legacy, Verifier: v})
+		_, err = f.svc.ExchangeOperatorEntry(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeOperatorEntryRequest{Code: legacy, Verifier: v})
 		wantCode(t, err, codes.InvalidArgument, "an operator code without a challenge")
 	}
 	var n int
@@ -123,13 +123,13 @@ func TestOperatorTokenNeverOutlivesItsConsole(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := f.st.IssueHandoff(ctx, 511, console, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 51, TokenHash: hash, ExpiresAt: f.clock.Add(10 * time.Minute)}, f.clock); err != nil {
+		if err := f.st.IssueOperatorEntry(ctx, 511, console, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 51, TokenHash: hash, ExpiresAt: f.clock.Add(10 * time.Minute)}, f.clock); err != nil {
 			t.Fatal(err)
 		}
 		return code
 	}
 	late := issue()
-	ex, err := f.svc.ExchangeHandoff(ctxFrom("10.0.9.2", "opteam2"), &auth.ExchangeHandoffRequest{Code: issue(), Verifier: hsVerifier})
+	ex, err := f.svc.ExchangeOperatorEntry(ctxFrom("10.0.9.2", "opteam2"), &auth.ExchangeOperatorEntryRequest{Code: issue(), Verifier: hsVerifier})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,17 +137,16 @@ func TestOperatorTokenNeverOutlivesItsConsole(t *testing.T) {
 		t.Fatalf("operator token ends %v, after its console (%v)", got, want)
 	}
 	f.clock = f.clock.Add(6 * time.Minute)
-	_, err = f.svc.ExchangeHandoff(ctxFrom("10.0.9.2", "opteam2"), &auth.ExchangeHandoffRequest{Code: late, Verifier: hsVerifier})
+	_, err = f.svc.ExchangeOperatorEntry(ctxFrom("10.0.9.2", "opteam2"), &auth.ExchangeOperatorEntryRequest{Code: late, Verifier: hsVerifier})
 	wantCode(t, err, codes.InvalidArgument, "operator code after its console ended")
 }
 
 // What is left of a head is rounded down to the second: a token never ends after its head, and
 // under a second left the exchange is refused as for an ended head, its new session closed.
-func TestBridgedTTLRoundsDownAndRefusesAtZero(t *testing.T) {
+func TestOperatorTTLRoundsDownAndRefusesAtZero(t *testing.T) {
 	f := newFlow(t)
 	ctx := context.Background()
 	opened := time.Date(2026, 12, 20, 4, 0, 0, 0, time.UTC)
-	head := &platformstore.BridgeHead{Aud: platformstore.SessionConsole, CreatedAt: opened}
 	deadline := opened.Add(f.svc.d.TeamTTL)
 	for _, c := range []struct {
 		left time.Duration
@@ -161,7 +160,8 @@ func TestBridgedTTLRoundsDownAndRefusesAtZero(t *testing.T) {
 		{-time.Second, 0, false},
 	} {
 		now := deadline.Add(-c.left)
-		got, ok := f.svc.bridgedTTL(head, time.Hour, now)
+		got := f.svc.operatorTokenTTL(opened, now)
+		ok := got >= time.Second
 		if ok != c.ok || (ok && got != c.want) {
 			t.Fatalf("%v left: ttl %v ok %v, want %v %v", c.left, got, ok, c.want, c.ok)
 		}
@@ -188,12 +188,12 @@ func TestBridgedTTLRoundsDownAndRefusesAtZero(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.st.IssueHandoff(ctx, 512, console, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 52, TokenHash: hash, ExpiresAt: f.clock.Add(10 * time.Minute)}, f.clock); err != nil {
+	if err := f.st.IssueOperatorEntry(ctx, 512, console, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 52, TokenHash: hash, ExpiresAt: f.clock.Add(10 * time.Minute)}, f.clock); err != nil {
 		t.Fatal(err)
 	}
 	// the console is still live by the store (400 ms left), but no whole second is
 	f.clock = opened.Add(f.svc.d.TeamTTL - 400*time.Millisecond)
-	_, err = f.svc.ExchangeHandoff(ctxFrom("10.0.9.3", "opteam3"), &auth.ExchangeHandoffRequest{Code: code, Verifier: hsVerifier})
+	_, err = f.svc.ExchangeOperatorEntry(ctxFrom("10.0.9.3", "opteam3"), &auth.ExchangeOperatorEntryRequest{Code: code, Verifier: hsVerifier})
 	wantCode(t, err, codes.InvalidArgument, "operator code with under a second of its console left")
 	var open int
 	if err := f.st.DB().Get(&open, `SELECT COUNT(*) FROM user_session WHERE user_id = 512 AND team_id = 52 AND revoked_at IS NULL`); err != nil {
@@ -204,8 +204,7 @@ func TestBridgedTTLRoundsDownAndRefusesAtZero(t *testing.T) {
 	}
 }
 
-// While both receivers exist they must race on the same row. Either may win.
-func TestOperatorEntryOneSpendAcrossRPCs(t *testing.T) {
+func TestOperatorEntryOneSpendAcrossCalls(t *testing.T) {
 	f, _ := operatorEntryFlow(t)
 	code := f.issueEntry()
 	ctx := ctxFrom("10.0.9.4", "opteam")
@@ -216,7 +215,7 @@ func TestOperatorEntryOneSpendAcrossRPCs(t *testing.T) {
 	done := make(chan error, 2)
 	go func() {
 		<-start
-		_, err := f.svc.ExchangeHandoff(ctx, &auth.ExchangeHandoffRequest{Code: code, Verifier: hsVerifier})
+		_, err := f.svc.ExchangeOperatorEntry(ctx, &auth.ExchangeOperatorEntryRequest{Code: code, Verifier: hsVerifier})
 		done <- err
 	}()
 	go func() {
@@ -241,17 +240,17 @@ func TestOperatorEntryOneSpendAcrossRPCs(t *testing.T) {
 func TestExchangeOperatorEntryRejectsOtherCodes(t *testing.T) {
 	f := newFlow(t)
 	seedProfiles(t, f)
-	root := profToken(t, f, 301, "prof-anna", profAnnaRootSID, 0, false)
-	member, err := f.svc.IssueHandoff(context.Background(), root, &auth.IssueHandoffRequest{TeamSlug: "prof-alpha", Challenge: hsChallenge})
+	member, hash, err := NewToken()
 	if err != nil {
 		t.Fatal(err)
 	}
+	entryExec(t, f, "INSERT INTO email_token(user_id,team_id,purpose,token_hash,code_hash,parent_sid,expires_at) VALUES (301,30,'handoff',?,?,?,?)", hash, hsChallenge, profAnnaRootSID, f.clock.Add(time.Hour))
 	provider, err := f.svc.IssueSignInCode(context.Background(), 301, 30, hsChallenge)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := ctxFrom("10.0.9.2", "prof-alpha")
-	for kind, raw := range map[string]string{"member": member.GetCode(), "provider": provider} {
+	for kind, raw := range map[string]string{"member": member, "provider": provider} {
 		for _, code := range []string{raw, OperatorCodePrefix + raw} {
 			_, err := f.svc.ExchangeOperatorEntry(ctx, &auth.ExchangeOperatorEntryRequest{Code: code, Verifier: hsVerifier})
 			wantStatus(t, err, codes.InvalidArgument, "invalid or expired code", kind)

@@ -10,8 +10,6 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/middleware"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
-	"github.com/jekabolt/grbpwr-manager/internal/tenant"
-	"github.com/jekabolt/grbpwr-manager/proto/gen/auth"
 )
 
 // Operator entry (teams §23): a console operator opens a team's workspace with no membership.
@@ -33,17 +31,6 @@ func NewOperatorCode() (code, hash string, err error) {
 	}
 	code = OperatorCodePrefix + tok
 	return code, HashToken(code), nil
-}
-
-// exchangeOperator adapts the operator token to the old ExchangeHandoff response until cutover.
-func (s *Service) exchangeOperator(ctx context.Context, team tenant.Team, code, verifier string) (*auth.ExchangeHandoffResponse, error) {
-	tok, err := s.exchangeOperatorToken(ctx, platformstore.OperatorEntry{
-		TeamID: team.ID, TeamSlug: team.Slug, TokenHash: HashToken(code), Verifier: verifier,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &auth.ExchangeHandoffResponse{Token: tok}, nil
 }
 
 func isOperatorCode(code string) bool { return strings.HasPrefix(code, OperatorCodePrefix) }

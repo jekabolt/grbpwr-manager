@@ -17,6 +17,12 @@ func serveStatusz(srv *Server, token, origin string) (int, string, bool) {
 	}
 	if origin != "" {
 		req.Header.Set("Origin", origin)
+		switch origin {
+		case acmeOrigin:
+			req.Header.Set("Grpc-Metadata-X-Team", "acme")
+		case "https://grbpwr.lekalo.studio":
+			req.Header.Set("Grpc-Metadata-X-Team", "grbpwr")
+		}
 	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)

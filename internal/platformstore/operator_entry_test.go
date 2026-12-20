@@ -35,7 +35,7 @@ func newOperatorEntryFixture(t *testing.T) operatorEntryFixture {
 func (f operatorEntryFixture) issue(t *testing.T, c byte, teamID int64, parent string) string {
 	t.Helper()
 	hash := strings.Repeat(string(c), 64)
-	if err := f.st.IssueHandoff(context.Background(), f.op, parent, platformstore.NewToken{
+	if err := f.st.IssueOperatorEntry(context.Background(), f.op, parent, platformstore.NewToken{
 		CodeHash: hsChallenge, TeamID: teamID, TokenHash: hash, ExpiresAt: f.now.Add(time.Minute),
 	}, f.now); err != nil {
 		t.Fatal(err)

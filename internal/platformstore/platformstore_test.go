@@ -111,8 +111,8 @@ func openFresh(t *testing.T) *platformstore.Store {
 	// + 0025 password set mark (three platform_user columns) + 0026 oauth join link (S4: an ENUM member
 	// and a column) + 0027 join link enabled (one column) + 0028 account email (P: ENUM members and a
 	// column) + 0029 oauth code challenge (one column) + 0030 open invites narrowed to workshop (data only)
-	// + 0031 session rights refresh (D1, one column).
-	if err := st.DB().Get(&n, `SELECT COUNT(*) FROM platform_migrations`); err != nil || n != 30 {
+	// + 0031 session rights refresh (D1, two columns) + 0032 one-origin cutover (data only).
+	if err := st.DB().Get(&n, `SELECT COUNT(*) FROM platform_migrations`); err != nil || n != 31 {
 		t.Fatalf("platform_migrations rows = %d, %v", n, err)
 	}
 	if err := st.DB().Get(&n, `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()`); err != nil || n != 37 {

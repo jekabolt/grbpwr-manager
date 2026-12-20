@@ -164,10 +164,7 @@ func (s *Service) IssueSignInCode(ctx context.Context, userID, enterTeamID int64
 	return raw, nil
 }
 
-// ExchangeSignInCode swaps the one-time code of a provider sign-in for a root token (30 days from
-// now, never renewed; one from IssueRootSignInCode at most BridgeRootTTL, never past its device's
-// deadline, and spent only with the verifier of its challenge; a malformed verifier is refused for
-// any code), with the account's teams;
+// ExchangeSignInCode spends a verifier-bound provider code for a full account session.
 // enter_team_slug names the team an invite just let the person into, when that membership is live.
 // On the code-per-IP limiter; every refusal is the generic code answer.
 func (s *Service) ExchangeSignInCode(ctx context.Context, req *auth.ExchangeSignInCodeRequest) (*auth.ExchangeSignInCodeResponse, error) {
@@ -197,13 +194,6 @@ func (s *Service) ExchangeSignInCode(ctx context.Context, req *auth.ExchangeSign
 		return nil, errInternal()
 	}
 	ttl, by := RootSessionTTL, "provider"
-	if res.Bridge != nil {
-		var ok bool
-		if ttl, ok = s.bridgedTTL(res.Bridge, BridgeRootTTL, now); !ok {
-			return nil, s.refuseEndedHead(ctx, sid, now)
-		}
-		by = "team"
-	}
 	tok, err := s.mint(ctx, res.User, sid, 0, jwt.AudRoot, ttl, false, nil, now)
 	if err != nil {
 		return nil, err
@@ -222,7 +212,7 @@ func (s *Service) ExchangeSignInCode(ctx context.Context, req *auth.ExchangeSign
 }
 
 // enterableSlug is the team's address when the person can enter it now, "" otherwise: the same
-// conditions as a hand-off that ends in a team session (IssueHandoff, ExchangeHandoff) — an active
+// membership requirements as EnterWorkspace — an active
 // membership of a team that is active or suspended (read-only), and an account in the team's base
 // that is there and not disabled (a staged join counts: its exchange enables it). Read only, fresh:
 // the membership query reads the team's status itself. A miss or an error lands the person on the
@@ -243,7 +233,7 @@ func (s *Service) enterableSlug(ctx context.Context, u platformstore.User, teamI
 		return ""
 	}
 	if s.schemaBehind(team) {
-		return m.Slug // the hand-off answers «updating», as it does from the site's list
+		return m.Slug // workspace entry answers «updating», as it does from the site's list
 	}
 	acc, found, err := s.d.Hooks.TeamAccount(ctx, team, u.Handle)
 	if err != nil {

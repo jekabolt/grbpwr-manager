@@ -12,12 +12,12 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// TestIssueHandoffDeletedTeam (teams D1b, found end to end on beta): a member signed in at the root
-// asks for a hand-off into their team after it was deleted. No code is issued and no email_token
+// TestEnterWorkspaceDeletedTeam (teams D1b, found end to end on beta): a member signed in at the root
+// asks for a workspace entry into their team after it was deleted. No code is issued and no email_token
 // row is written; the answer is the same no-access a non-member gets. Also when this instance's
 // directory still holds the team as active (a delete made by another instance): the store refuses
 // under the team-row lock. A code issued before the delete does not come back with a restore.
-func TestIssueHandoffDeletedTeam(t *testing.T) {
+func TestEnterWorkspaceDeletedTeam(t *testing.T) {
 	f := newFlow(t)
 	ctx := context.Background()
 	const pw = "Member-Pass-7712"
@@ -43,19 +43,20 @@ func TestIssueHandoffDeletedTeam(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	issue := func(slug string) (*auth.IssueHandoffResponse, error) {
-		return f.svc.IssueHandoff(sctx, si.GetToken(), &auth.IssueHandoffRequest{TeamSlug: slug, Challenge: hsChallenge})
+	f.teams.ensured["del7"] = nil
+	issue := func(slug string) (*auth.EnterWorkspaceResponse, error) {
+		return f.svc.EnterWorkspace(sctx, si.GetToken(), &auth.EnterWorkspaceRequest{TeamSlug: slug})
 	}
 	tokens := func() (all, live int) {
 		t.Helper()
-		if err := f.st.DB().QueryRow(`SELECT COUNT(*), COALESCE(SUM(used_at IS NULL), 0) FROM email_token
-WHERE team_id = 70 AND purpose = 'handoff'`).Scan(&all, &live); err != nil {
+		if err := f.st.DB().QueryRow(`SELECT COUNT(*), COALESCE(SUM(revoked_at IS NULL), 0) FROM user_session
+WHERE team_id = 70 AND aud = 'team'`).Scan(&all, &live); err != nil {
 			t.Fatal(err)
 		}
 		return all, live
 	}
-	if ih, err := issue("gone-soon"); err != nil || ih.GetCode() == "" {
-		t.Fatalf("hand-off into the live team: %v %v", ih, err)
+	if ih, err := issue("gone-soon"); err != nil || ih.GetToken() == "" {
+		t.Fatalf("workspace entry into the live team: %v %v", ih, err)
 	}
 	_, noAccess := issue("no-such-team")
 	if status.Code(noAccess) != codes.PermissionDenied {
@@ -66,14 +67,14 @@ WHERE team_id = 70 AND purpose = 'handoff'`).Scan(&all, &live); err != nil {
 		t.Fatal(err)
 	}
 	if all, live := tokens(); all != 1 || live != 0 {
-		t.Fatalf("after delete: %d hand-offs, %d live (the earlier code is consumed)", all, live)
+		t.Fatalf("after delete: %d workspace entrys, %d live (the earlier code is consumed)", all, live)
 	}
 	ih, err := issue("gone-soon")
-	if err == nil || err.Error() != noAccess.Error() || ih.GetCode() != "" {
-		t.Fatalf("hand-off into a deleted team: %v %v, want %v", ih, err, noAccess)
+	if err == nil || err.Error() != noAccess.Error() || ih.GetToken() != "" {
+		t.Fatalf("workspace entry into a deleted team: %v %v, want %v", ih, err, noAccess)
 	}
 	if all, _ := tokens(); all != 1 {
-		t.Fatalf("a hand-off row was written for a deleted team: %d", all)
+		t.Fatalf("a workspace entry row was written for a deleted team: %d", all)
 	}
 
 	// Restored: the code from before the delete stays dead.
@@ -81,7 +82,7 @@ WHERE team_id = 70 AND purpose = 'handoff'`).Scan(&all, &live); err != nil {
 		t.Fatal(err)
 	}
 	if _, live := tokens(); live != 0 {
-		t.Fatalf("a hand-off came back with the restore: %d live", live)
+		t.Fatalf("a workspace entry came back with the restore: %d live", live)
 	}
 	// A delete in flight on another instance: the slug still resolves here and the membership read
 	// (no lock) still sees the team active, because the delete holds the team row and has not
@@ -106,7 +107,7 @@ WHERE team_id = 70 AND purpose = 'handoff'`).Scan(&all, &live); err != nil {
 		t.Fatal(err)
 	}
 	type issued struct {
-		ih  *auth.IssueHandoffResponse
+		ih  *auth.EnterWorkspaceResponse
 		err error
 	}
 	done := make(chan issued, 1)
@@ -116,7 +117,7 @@ WHERE team_id = 70 AND purpose = 'handoff'`).Scan(&all, &live); err != nil {
 	}()
 	select {
 	case r := <-done:
-		t.Fatalf("hand-off did not wait for the delete holding the team row: %v %v", r.ih, r.err)
+		t.Fatalf("workspace entry did not wait for the delete holding the team row: %v %v", r.ih, r.err)
 	case <-time.After(400 * time.Millisecond):
 	}
 	if err := del.Commit(); err != nil {
@@ -126,12 +127,12 @@ WHERE team_id = 70 AND purpose = 'handoff'`).Scan(&all, &live); err != nil {
 	select {
 	case r = <-done:
 	case <-time.After(30 * time.Second):
-		t.Fatal("hand-off still waits after the delete committed")
+		t.Fatal("workspace entry still waits after the delete committed")
 	}
-	if r.err == nil || r.err.Error() != noAccess.Error() || r.ih.GetCode() != "" {
-		t.Fatalf("hand-off racing a delete: %v %v, want %v", r.ih, r.err, noAccess)
+	if r.err == nil || r.err.Error() != noAccess.Error() || r.ih.GetToken() != "" {
+		t.Fatalf("workspace entry racing a delete: %v %v, want %v", r.ih, r.err, noAccess)
 	}
 	if all, _ := tokens(); all != 1 {
-		t.Fatalf("a hand-off row was written while the delete held the team: %d", all)
+		t.Fatalf("a workspace entry row was written while the delete held the team: %d", all)
 	}
 }

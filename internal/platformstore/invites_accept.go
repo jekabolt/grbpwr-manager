@@ -76,7 +76,7 @@ type AcceptParams struct {
 	NewPasswordHash string
 	// Handle is the chosen handle for a new account ("" = derive from HandleBase).
 	Handle, HandleBase string
-	Handoff            NewToken
+	ProviderCode       NewToken
 	// Stage writes the member's admins row in the team's database DISABLED, with the invite's
 	// rights. It runs inside the commit that consumes the invite, while that commit holds the live
 	// invite and the 'joining' membership: only the access the invite carries at that moment is ever
@@ -144,14 +144,14 @@ type AcceptResult struct {
 //
 //  1. reserve (one commit): the account (existing → its password must match; pending → left as it
 //     is, claimed in step 2; none → created with the chosen handle, email counted verified) and a
-//     'joining' membership (sign-in and hand-off read only 'active'); an invite for a person who is
+//     'joining' membership (workspace entry reads only 'active'); an invite for a person who is
 //     already an active member is refused (ErrAlreadyMember) and changes nothing;
 //  2. accept (one commit): the team, the invite and the reservation are locked again, and under
 //     those locks the member's admins row is staged DISABLED with the invite's rights as locked
 //     there, with the team-side join_pending marker (Stage); a pending account is claimed (activated
 //     with the new password, or made a provider account with the identity linked; what its sign-up
 //     left waiting dropped) in the same commit, so a join that fails before it leaves the sign-up
-//     whole; the membership becomes active, the invite consumed, the hand-off inserted;
+//     whole; the membership becomes active, the invite consumed;
 //  3. Enable re-reads the membership and enables the row through the team-side compare-and-set.
 //
 // An owner's change of the invite's access (SetInviteAccess) either commits before step 2 locks the
@@ -705,7 +705,7 @@ email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?`, p.NewPasswordH
 
 // finishInviteTx is the rest of step 2, once the invite and the account are checked under lock: the
 // reservation is locked, the row staged (stage), the membership turns active, the invite is consumed,
-// the hand-off inserted.
+// a provider code issued only for a provider join.
 func finishInviteTx(ctx context.Context, tx *sqlx.Tx, p AcceptParams, inv Invite, userID int64, stage func(Invite) error) error {
 	var prev string
 	if err := tx.GetContext(ctx, &prev, `SELECT status FROM team_member WHERE team_id = ? AND user_id = ? FOR UPDATE`,
@@ -753,11 +753,10 @@ WHERE team_id = ? AND user_id = ? AND status = 'joining'`, inv.Role, inv.TeamID,
 	if err := closePendingJoinRequestsTx(ctx, tx, inv.TeamID, userID, p.Now); err != nil {
 		return err
 	}
-	h := p.Handoff
-	h.Purpose, h.TeamID = "handoff", inv.TeamID // h.CodeHash: the accepting browser's challenge
-	if p.Provider != nil {
-		// The provider path lands on the root page: a sign-in code that names the team.
-		h.Purpose, h.CodeHash, h.ParentSID = "signin", "", ""
+	if p.Provider == nil {
+		return nil
 	}
+	h := p.ProviderCode
+	h.Purpose, h.TeamID, h.CodeHash, h.ParentSID = "signin", inv.TeamID, "", ""
 	return insertTokenTx(ctx, tx, userID, h, p.Now)
 }

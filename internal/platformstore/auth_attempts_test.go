@@ -125,7 +125,7 @@ func TestCodeFailureCleansStaleAuthAttempts(t *testing.T) {
 		Policy: platformstore.AuthAttemptPolicy{Window: time.Hour, MaxFailures: 10, BlockFor: time.Hour},
 		Match:  func(int64, string) bool { return false },
 	}
-	if _, err := st.VerifyByCode(ctx, a, platformstore.NewToken{}, "", platformstore.Review{}); !errors.Is(err, platformstore.ErrTokenInvalid) {
+	if _, err := st.VerifyByCode(ctx, a, "", platformstore.Review{}); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("wrong code = %v, want ErrTokenInvalid", err)
 	}
 	if rows := countRows(t, st, `SELECT COUNT(*) FROM auth_attempt WHERE attempt_key = ?`, oldKey); rows != 0 {

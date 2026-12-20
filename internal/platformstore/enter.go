@@ -36,7 +36,7 @@ type WorkspaceGrant struct {
 	User User
 	Team tenant.Team
 	Role string
-	Head BridgeHead
+	Head SessionHead
 	SID  string
 }
 
@@ -113,7 +113,7 @@ WHERE team_id = ? AND user_id = ? AND status = 'active' FOR UPDATE`, team.ID, u.
 		if err := reserveEntryTx(ctx, tx, p.IPKey, now, p.IPPolicy); err != nil {
 			return err
 		}
-		// As in awaitingOrNoAccess, only an active member may learn the state.
+		// Only an active member may learn the state.
 		switch {
 		case team.ID <= 0 || (role != "owner" && role != "member"):
 			return ErrNotMember
@@ -146,35 +146,27 @@ WHERE team_id = ? AND user_id = ? AND status = 'active' FOR UPDATE`, team.ID, u.
 	return member, token, nil
 }
 
-func entryRootTx(ctx context.Context, tx *sqlx.Tx, u User, sid string, live SessionLiveness) (BridgeHead, error) {
+func entryRootTx(ctx context.Context, tx *sqlx.Tx, u User, sid string, live SessionLiveness) (SessionHead, error) {
 	var r struct {
-		BridgeHead
+		SessionHead
 		Parent sql.NullString `db:"parent_sid"`
 	}
 	err := tx.GetContext(ctx, &r, `SELECT aud, created_at, parent_sid FROM user_session
 WHERE sid = ? AND user_id = ? AND aud = 'root' AND team_id IS NULL
   AND revoked_at IS NULL AND cred_gen = ? FOR UPDATE`, sid, u.ID, u.CredGen)
 	if isNoRows(err) {
-		return BridgeHead{}, ErrTokenInvalid
+		return SessionHead{}, ErrTokenInvalid
 	}
 	if err != nil {
-		return BridgeHead{}, fmt.Errorf("platformstore: entry root: %w", err)
+		return SessionHead{}, fmt.Errorf("platformstore: entry root: %w", err)
 	}
 	if !live.headLive(r.Aud, r.CreatedAt) {
-		return BridgeHead{}, ErrTokenInvalid
+		return SessionHead{}, ErrTokenInvalid
 	}
 	if r.Parent.Valid {
-		// A dead bridge is unauthenticated. Only a live one gets full_sign_in.
-		_, _, ok, err := bridgeChainTx(ctx, tx, sid, u.ID, live)
-		if err != nil {
-			return BridgeHead{}, err
-		}
-		if !ok {
-			return BridgeHead{}, ErrTokenInvalid
-		}
-		return BridgeHead{}, ErrLimitedRoot
+		return SessionHead{}, ErrLimitedRoot
 	}
-	return r.BridgeHead, nil
+	return r.SessionHead, nil
 }
 
 func reserveEntryTx(ctx context.Context, tx *sqlx.Tx, key string, now time.Time, policy AuthAttemptPolicy) error {
@@ -191,4 +183,9 @@ func reserveEntryTx(ctx context.Context, tx *sqlx.Tx, key string, now time.Time,
 	// The reservation reaching the threshold succeeds. Only the next one fails.
 	_, err = recordAuthFailureTx(ctx, tx, key, now, policy)
 	return err
+}
+
+type SessionHead struct {
+	Aud       string    `db:"aud"`
+	CreatedAt time.Time `db:"created_at"`
 }

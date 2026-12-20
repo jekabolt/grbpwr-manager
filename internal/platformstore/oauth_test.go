@@ -421,17 +421,8 @@ func TestRootSignOutTree(t *testing.T) {
 	if err := st.CreateSession(ctx, root, 101, 0, platformstore.SessionRoot, 0, now); err != nil {
 		t.Fatal(err)
 	}
-	handoff := func(c byte) {
-		t.Helper()
-		if err := st.IssueHandoff(ctx, 101, root, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 2, TokenHash: hex64(c), ExpiresAt: now.Add(time.Minute)}, now); err != nil {
-			t.Fatal(err)
-		}
-	}
-	handoff('1')
-	handoff('2')
-	handoff('3') // stays unused
-	for i, c := range []byte{'1', '2'} {
-		if _, err := st.ExchangeHandoff(ctx, hex64(c), hsVerifier, 2, fmt.Sprintf("schild%026d", i), platformstore.SessionLiveness{}, now); err != nil {
+	for i := range 2 {
+		if _, err := openMember(ctx, st, 101, 2, root, fmt.Sprintf("schild%026d", i), now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -454,11 +445,8 @@ func TestRootSignOutTree(t *testing.T) {
 	if err := db.Get(&n, `SELECT COUNT(*) FROM user_session WHERE sid IN (?, 'schild00000000000000000000000000') AND revoked_at IS NULL`, root); err != nil || n != 0 {
 		t.Fatalf("root or child still live: %d %v", n, err)
 	}
-	if err := db.Get(&n, `SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND used_at IS NULL`, hex64('3')); err != nil || n != 0 {
-		t.Fatalf("unused hand-off still live after the root sign-out: %d %v", n, err)
-	}
-	if _, err := st.ExchangeHandoff(ctx, hex64('3'), hsVerifier, 2, "schild00000000000000000000000009", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
-		t.Fatalf("hand-off after root sign-out: %v", err)
+	if _, err := openMember(ctx, st, 101, 2, root, "schild00000000000000000000000009", now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+		t.Fatalf("workspace entry after sign-out: %v", err)
 	}
 	// Sessions not opened from this root (ann's own team session, bob's) are untouched.
 	if err := db.Get(&n, `SELECT COUNT(*) FROM user_session WHERE sid IN ('sann0000000000000000000000000000', 'sbob0000000000000000000000000000') AND revoked_at IS NULL`); err != nil || n != 2 {

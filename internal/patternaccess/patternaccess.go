@@ -22,6 +22,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jekabolt/grbpwr-manager/internal/bucket"
+	"github.com/jekabolt/grbpwr-manager/internal/pdfpreview"
+
 	"github.com/go-chi/chi/v5"
 	"github.com/jekabolt/grbpwr-manager/internal/dependency"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
@@ -453,6 +456,21 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// A tokenized url is stable; its RESOLUTION must not be cached by shared caches.
 	w.Header().Set("Cache-Control", "private, no-store")
+	if !download && r.URL.Query().Get("mode") == "pdf" {
+		reader, ok := s.presign.(interface {
+			OpenProxyObject(context.Context, string) (bucket.ProxyObject, error)
+		})
+		if !ok {
+			notFound("no pdf")
+			return
+		}
+		// The URL comes only from the checked row and the server's own signer.
+		obj, err := reader.OpenProxyObject(ctx, signed)
+		if err != nil || !pdfpreview.Write(w, obj.Body, obj.Size) {
+			notFound("no pdf")
+		}
+		return
+	}
 	if r.URL.Query().Get("mode") == "json" {
 		// For fetch→blob consumers: a cross-origin redirect taints the request origin to
 		// null, which fails the bucket's CORS rules — a JSON hop lets the SPA fetch the

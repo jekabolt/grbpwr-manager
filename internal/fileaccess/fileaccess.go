@@ -28,6 +28,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -35,6 +36,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jekabolt/grbpwr-manager/internal/pdfpreview"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jekabolt/grbpwr-manager/internal/bucket"
@@ -402,6 +405,20 @@ func (s *Service) serveFileTarget(w http.ResponseWriter, r *http.Request, row *e
 	// Адрес токена стабилен, а то, что за ним, — нет: файл отзывают, переключают уровень и
 	// пересоздают ссылку. Общим кэшам его хранить нельзя.
 	w.Header().Set("Cache-Control", "private, no-store")
+	if !download && r.URL.Query().Get("mode") == "pdf" {
+		reader, ok := s.reader.(interface {
+			OpenLibraryObject(context.Context, string) (io.ReadCloser, int64, error)
+		})
+		if !ok || !strings.EqualFold(strings.TrimSpace(strings.SplitN(row.ContentType, ";", 2)[0]), "application/pdf") {
+			notFound("no pdf")
+			return
+		}
+		stream, size, err := reader.OpenLibraryObject(ctx, row.ObjectKey)
+		if err != nil || !pdfpreview.Write(w, stream, size) {
+			notFound("no pdf")
+		}
+		return
+	}
 	if r.URL.Query().Get("mode") == "json" {
 		// Для страницы приземления: она рисует имя, тип и размер и только потом ведёт к
 		// байтам — а ещё это единственный способ отдать presigned url тому, кто тянет файл

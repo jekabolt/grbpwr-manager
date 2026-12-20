@@ -107,7 +107,7 @@ func (s *Service) AcceptInviteWithProvider(ctx context.Context, inviteHash, term
 		HandleBase:    HandleBase(inv.Email),
 		FirstName:     first,
 		LastName:      last,
-		Handoff:       platformstore.NewToken{TokenHash: hash, ExpiresAt: now.Add(SignInCodeTTL)},
+		ProviderCode:  platformstore.NewToken{TokenHash: hash, ExpiresAt: now.Add(SignInCodeTTL)},
 		TermsVersion:  termsVersion,
 		Stage:         s.stageInvite,
 		Enable:        s.enableInvite,
