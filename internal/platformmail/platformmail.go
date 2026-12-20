@@ -448,6 +448,11 @@ const (
 	KindTaskDue = "task_due"
 	// KindPasswordSet tells a member that an owner of a team set their password, and who.
 	KindPasswordSet = "password_set"
+	// KindPasswordChanged tells an account its password was changed from the profile, with a
+	// forgot-password link for the case it was not its owner.
+	KindPasswordChanged = "password_changed"
+	// KindEmailAdd carries the code that confirms an address an account without email adds.
+	KindEmailAdd = "email_add"
 )
 
 type buttonData struct{ Link, Label string }
@@ -465,8 +470,10 @@ type letterData struct {
 }
 
 // ignoreLine: the letters someone may ask for with another person's address (sign-up and join
-// codes, invites, resets, restores) end with «not expecting this? ignore it».
-var ignoreLine = map[string]bool{KindVerify: true, KindJoinCode: true, KindInvite: true, KindReset: true, KindRestore: true}
+// codes, invites, resets, restores, an added address's code) end with «not expecting this? ignore it».
+// «password changed» does not: a change its owner did not make is not to be ignored (its line is
+// «not you?» and the forgot-password button).
+var ignoreLine = map[string]bool{KindVerify: true, KindJoinCode: true, KindInvite: true, KindReset: true, KindRestore: true, KindEmailAdd: true}
 
 // day renders a date as the letters show it: "dec 19" (UTC).
 func day(t *time.Time) string {
@@ -479,7 +486,7 @@ func day(t *time.Time) string {
 func parseTemplates() (*templates, error) {
 	t := &templates{html: map[string]*htmltemplate.Template{}, text: map[string]*texttemplate.Template{}}
 	funcs := htmltemplate.FuncMap{"button": func(link, label string) buttonData { return buttonData{link, label} }}
-	for _, k := range []string{KindVerify, KindReset, KindInvite, KindJoinCode, KindJoinRequest, KindJoinApproved, KindTeamRequest, KindTeamApproved, KindRestore, KindAccountDeleted, KindOperatorSetup, KindOperatorAlert, KindTaskDigest, KindTaskDue, KindPasswordSet} {
+	for _, k := range []string{KindVerify, KindReset, KindInvite, KindJoinCode, KindJoinRequest, KindJoinApproved, KindTeamRequest, KindTeamApproved, KindRestore, KindAccountDeleted, KindOperatorSetup, KindOperatorAlert, KindTaskDigest, KindTaskDue, KindPasswordSet, KindPasswordChanged, KindEmailAdd} {
 		h, err := htmltemplate.New("layout").Funcs(funcs).ParseFS(templateFS, "templates/layout.html.gohtml", "templates/"+k+".html.gohtml")
 		if err != nil {
 			return nil, fmt.Errorf("platformmail: parse %s html: %w", k, err)
@@ -565,6 +572,16 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 			return Message{}, errors.New("platformmail: password set letter without a team or a name")
 		}
 		d.Subject = p.TeamName + " · password changed"
+	case KindPasswordChanged:
+		if p.Link == "" {
+			return Message{}, errors.New("platformmail: password changed letter without a link")
+		}
+		d.Subject = "password changed"
+	case KindEmailAdd:
+		if p.Code == "" {
+			return Message{}, errors.New("platformmail: email add letter without a code")
+		}
+		d.Subject = d.Code + " · confirm email"
 	case KindAccountDeleted:
 		if d.Until == "" {
 			return Message{}, errors.New("platformmail: account deleted letter without a date")

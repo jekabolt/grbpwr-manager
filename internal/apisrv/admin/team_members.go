@@ -755,6 +755,51 @@ func (s *Server) RemoveTeamMember(ctx context.Context, req *pb_admin.RemoveTeamM
 	return &pb_admin.RemoveTeamMemberResponse{}, nil
 }
 
+// LeaveTeam removes the caller's own membership of the calling team (the profile's `leave`,
+// accounts-flow P): any member, as RemoveTeamMember does for an owner — sessions in the team
+// revoked, the admins row disabled. Refused: last_owner (the last working owner hands the team over
+// first), not_member (an entered operator is not a member).
+func (s *Server) LeaveTeam(ctx context.Context, _ *pb_admin.LeaveTeamRequest) (*pb_admin.LeaveTeamResponse, error) {
+	if !s.teamsOn() {
+		return nil, errTeamsOff()
+	}
+	p, err := s.people(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if p.w.Operator {
+		return nil, status.Error(codes.NotFound, "not_member")
+	}
+	members, err := s.platform.store.TeamMembers(ctx, p.w.Team.ID)
+	if err != nil {
+		return nil, peopleErr(ctx, "members", err)
+	}
+	var me *platformstore.ConsoleMember
+	for i := range members {
+		if members[i].UserID == p.userID {
+			me = &members[i]
+			break
+		}
+	}
+	if me == nil {
+		return nil, status.Error(codes.NotFound, "not_member")
+	}
+	params, err := s.change(ctx, p, *me)
+	if err != nil {
+		return nil, err
+	}
+	ch, err := s.platform.store.LeaveTeam(ctx, params)
+	if err != nil {
+		return nil, peopleErr(ctx, "leave team", err)
+	}
+	s.dropSessions(ch.RevokedSessions)
+	if err := teamsync.DisableAdmin(ctx, s.repo.Admin(), ch.Handle); err != nil {
+		slog.Default().ErrorContext(ctx, "team members: disable admin", slog.String("err", err.Error()))
+	}
+	s.peopleAudit(ctx, p, "member_leave", map[string]string{"handle": ch.Handle})
+	return &pb_admin.LeaveTeamResponse{}, nil
+}
+
 // SetTeamMemberRole changes a member's role (owner only). Never leaves the team without a working
 // owner. The member's team sessions are revoked so the new claims apply on the next sign-in. The
 // team-side admins row is written after the control plane: a call with the role the member

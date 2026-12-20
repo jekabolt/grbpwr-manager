@@ -258,6 +258,22 @@ func (s *Server) ChangeMyPassword(ctx context.Context, req *auth.ChangeMyPasswor
 	return svc.ChangeMyPassword(ctx, bearer(ctx), req)
 }
 
+func (s *Server) AddMyEmail(ctx context.Context, req *auth.AddMyEmailRequest) (*auth.AddMyEmailResponse, error) {
+	svc, err := s.identity()
+	if err != nil {
+		return nil, err
+	}
+	return svc.AddMyEmail(ctx, bearer(ctx), req)
+}
+
+func (s *Server) ConfirmMyEmail(ctx context.Context, req *auth.ConfirmMyEmailRequest) (*auth.ConfirmMyEmailResponse, error) {
+	svc, err := s.identity()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ConfirmMyEmail(ctx, bearer(ctx), req)
+}
+
 func (s *Server) ListMySessions(ctx context.Context, req *auth.ListMySessionsRequest) (*auth.ListMySessionsResponse, error) {
 	svc, err := s.identity()
 	if err != nil {

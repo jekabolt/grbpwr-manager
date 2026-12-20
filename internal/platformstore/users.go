@@ -486,7 +486,7 @@ func sendResetLetterTx(ctx context.Context, tx *sqlx.Tx, u User, mk MakeLetter, 
 func lettersSinceTx(ctx context.Context, tx *sqlx.Tx, email string, since time.Time) (int, error) {
 	var n int
 	if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) FROM platform_email
-WHERE to_email = ? AND template IN ('verify','join_code','invite','reset','restore') AND created_at > ?`,
+WHERE to_email = ? AND template IN ('verify','join_code','invite','reset','restore','password_changed') AND created_at > ?`,
 		email, since); err != nil {
 		return 0, fmt.Errorf("platformstore: count letters: %w", err)
 	}

@@ -4920,6 +4920,15 @@ service AdminService {
     };
   }
 
+  // LeaveTeam removes the caller's own membership of the calling team (any member; the profile's leave).
+  // Errors: last_owner (the last working owner hands the team over first), not_member.
+  rpc LeaveTeam(LeaveTeamRequest) returns (LeaveTeamResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/team/leave"
+      body: "*"
+    };
+  }
+
   // SetTeamMemberRole sets a member's role (owner or member).
   rpc SetTeamMemberRole(SetTeamMemberRoleRequest) returns (SetTeamMemberRoleResponse) {
     option (google.api.http) = {
@@ -16880,6 +16889,10 @@ message RemoveTeamMemberRequest {
 }
 
 message RemoveTeamMemberResponse {}
+
+message LeaveTeamRequest {}
+
+message LeaveTeamResponse {}
 
 message SetTeamMemberRoleRequest {
   string username = 1;

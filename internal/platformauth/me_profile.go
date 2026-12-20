@@ -71,6 +71,13 @@ func (s *Service) profile(ctx context.Context, userID int64) (*auth.MyProfile, e
 		return nil, errInternal()
 	}
 	out.SoleOwnerTeams, out.ClosingTeams = s.teamRefs(pre.SoleOwner), s.teamRefs(pre.Closing)
+	// The profile's `other teams` (accounts-flow P): a team token cannot call ListMyTeams.
+	my, err := s.d.Store.ListMyTeams(ctx, userID)
+	if err != nil {
+		s.log(ctx, "profile teams", err)
+		return nil, errInternal()
+	}
+	out.Teams = s.teamRefs(my.Teams)
 	return out, nil
 }
 

@@ -312,6 +312,7 @@ func TestAllowlistClasses(t *testing.T) {
 		"GetLibraryFolderAccess":     entity.AccessRead,
 		"SetLibraryFolderAccess":     entity.AccessWrite,
 		"RotateLibraryFolderLink":    entity.AccessWrite,
+		"LeaveTeam":                  entity.AccessWrite,
 	}
 	if len(allowlist) != len(want) {
 		t.Errorf("allowlist has %d entries, want %d", len(allowlist), len(want))

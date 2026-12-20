@@ -470,3 +470,33 @@ func TestOperatorHandoff(t *testing.T) {
 		t.Fatalf("code for another team: %v", err)
 	}
 }
+
+// LeaveTeam (accounts-flow P): a member ends their own membership with no owner rule for the
+// actor; never someone else's, never the last working owner's.
+func TestLeaveTeam(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	ann, bob, _ := seedConsole(t, st)
+	now := time.Now().UTC()
+	by := func(actor, target int64) platformstore.MemberChangeParams {
+		return platformstore.MemberChangeParams{TeamID: 2, UserID: target, Actor: platformstore.Actor{UserID: actor},
+			MirrorOwners: []int64{ann}, Now: now}
+	}
+	if _, err := st.LeaveTeam(ctx, by(ann, bob)); !errors.Is(err, platformstore.ErrNotMember) {
+		t.Fatalf("leave for someone else: %v", err)
+	}
+	if _, err := st.LeaveTeam(ctx, by(ann, ann)); !errors.Is(err, platformstore.ErrLastOwner) {
+		t.Fatalf("the last owner leaves: %v", err)
+	}
+	ch, err := st.LeaveTeam(ctx, by(bob, bob))
+	if err != nil || ch.Handle != "bob" || ch.WasOwner || len(ch.RevokedSessions) != 1 {
+		t.Fatalf("bob leaves: %+v %v", ch, err)
+	}
+	if _, err := st.LeaveTeam(ctx, by(bob, bob)); !errors.Is(err, platformstore.ErrNotMember) {
+		t.Fatalf("leave twice: %v", err)
+	}
+	members, err := st.TeamMembers(ctx, 2)
+	if err != nil || len(members) != 1 || members[0].Handle != "ann" {
+		t.Fatalf("members %+v %v", members, err)
+	}
+}
