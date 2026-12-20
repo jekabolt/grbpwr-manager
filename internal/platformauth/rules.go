@@ -63,6 +63,11 @@ const (
 	MaxLogoDecodes   = 2
 	// MaxRootCodesPerHr bounds IssueRootSignInCode per account (one per `teams` click).
 	MaxRootCodesPerHr = 60
+	// Shared offices have a separate, larger budget for committed entries.
+	MaxWorkspaceEntriesPerHr   = 60
+	MaxWorkspaceEntriesPerIPHr = 600
+	MaxWorkspaceAttemptsPerMin = 90
+	workspaceRightsTimeout     = 5 * time.Second
 	// PasswordFailureWindow / MaxPasswordFailures are the persistent password-guess budget for one
 	// (login, trusted source) pair. The eleventh attempt is refused before a password check.
 	PasswordFailureWindow = time.Minute

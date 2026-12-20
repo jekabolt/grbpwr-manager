@@ -225,10 +225,6 @@ func (s *Server) ListMyTeams(ctx context.Context, req *auth.ListMyTeamsRequest) 
 	return svc.ListMyTeams(ctx, bearer(ctx), req)
 }
 
-func (s *Server) EnterWorkspace(context.Context, *auth.EnterWorkspaceRequest) (*auth.EnterWorkspaceResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "workspace entry is not implemented")
-}
-
 func (s *Server) CreateTeam(ctx context.Context, req *auth.CreateTeamRequest) (*auth.CreateTeamResponse, error) {
 	svc, err := s.identity()
 	if err != nil {

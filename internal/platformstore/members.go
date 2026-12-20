@@ -102,6 +102,14 @@ func retireTeamOneTokensTx(ctx context.Context, tx *sqlx.Tx, teamID, userID int6
 	if _, err := tx.ExecContext(ctx, `UPDATE platform_user SET credential_gen = credential_gen + 1 WHERE id = ?`, userID); err != nil {
 		return fmt.Errorf("platformstore: retire legacy tokens: %w", err)
 	}
+	// Only legacy tokens must die here. Carry current sessions (including
+	// pending rights refreshes) across this non-password generation change.
+	// Never adopt a stale or unknown generation, or undo a revocation.
+	if _, err := tx.ExecContext(ctx, `UPDATE user_session s JOIN platform_user u ON u.id = s.user_id
+ SET s.cred_gen = u.credential_gen WHERE s.user_id = ? AND s.cred_gen + 1 = u.credential_gen
+ AND (s.revoked_at IS NULL OR s.rights_revoked_at IS NOT NULL)`, userID); err != nil {
+		return fmt.Errorf("platformstore: advance session generation: %w", err)
+	}
 	return nil
 }
 
