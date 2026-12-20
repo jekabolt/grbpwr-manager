@@ -74,9 +74,9 @@ func TestRemovedMemberCannotRejoinThroughInvite(t *testing.T) {
 	}
 	if res, err := st.ApproveJoinRequest(ctx, platformstore.JoinRequestDecisionParams{
 		TeamID: 2, RequestID: rows[0].ID, Actor: platformstore.Actor{UserID: owner}, Now: now.Add(2 * time.Minute),
-		Role: "member", ApprovedLink: "https://acme.example/",
-		Stage:  func(context.Context, platformstore.JoinMember) error { return nil },
-		Enable: func(context.Context, platformstore.JoinMember) (bool, error) { return true, nil },
+		ApprovedLink: "https://acme.example/",
+		Stage:        func(context.Context, platformstore.JoinMember) error { return nil },
+		Enable:       func(context.Context, platformstore.JoinMember) (bool, error) { return true, nil },
 	}); err != nil || res.State != platformstore.JoinJoined {
 		t.Fatalf("approve = %+v, %v", res, err)
 	}
@@ -115,15 +115,15 @@ func TestStaleJoinRequestKeepsMemberRights(t *testing.T) {
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("pending = %+v, %v", rows, err)
 	}
-	approve := func(id int64, role string, at time.Time, stage func(context.Context, platformstore.JoinMember) error) (platformstore.JoinDecisionResult, error) {
+	approve := func(id int64, at time.Time, stage func(context.Context, platformstore.JoinMember) error) (platformstore.JoinDecisionResult, error) {
 		return st.ApproveJoinRequest(ctx, platformstore.JoinRequestDecisionParams{
-			TeamID: 2, RequestID: id, Actor: platformstore.Actor{UserID: owner}, Now: at, Role: role,
+			TeamID: 2, RequestID: id, Actor: platformstore.Actor{UserID: owner}, Now: at,
 			Permissions: []byte(`[{"section":"orders","access":"write"}]`), ApprovedLink: "https://acme.example/",
 			Stage: stage, Enable: func(context.Context, platformstore.JoinMember) (bool, error) { return true, nil },
 		})
 	}
 	stageErr := errors.New("team database down")
-	if _, err := approve(rows[0].ID, "owner", now.Add(time.Minute), func(context.Context, platformstore.JoinMember) error { return stageErr }); !errors.Is(err, stageErr) {
+	if _, err := approve(rows[0].ID, now.Add(time.Minute), func(context.Context, platformstore.JoinMember) error { return stageErr }); !errors.Is(err, stageErr) {
 		t.Fatalf("stage failure: %v", err)
 	}
 	// the member is 'joining' with an approved request: another press is already pending
@@ -134,8 +134,12 @@ func TestStaleJoinRequestKeepsMemberRights(t *testing.T) {
 	if n := countRows(t, st, `SELECT COUNT(*) FROM team_join_request WHERE team_id = 2 AND status = 'pending'`); n != 0 {
 		t.Fatalf("second request opened while joining (%d pending)", n)
 	}
-	if res, err := approve(rows[0].ID, "owner", now.Add(3*time.Minute), func(context.Context, platformstore.JoinMember) error { return nil }); err != nil || res.State != platformstore.JoinJoined {
+	if res, err := approve(rows[0].ID, now.Add(3*time.Minute), func(context.Context, platformstore.JoinMember) error { return nil }); err != nil || res.State != platformstore.JoinJoined {
 		t.Fatalf("approve retry = %+v, %v", res, err)
+	}
+	// an approved request is a member; an owner promotes them
+	if _, err := st.DB().ExecContext(ctx, `UPDATE team_member SET role = 'owner' WHERE team_id = 2 AND user_id = ?`, stranger); err != nil {
+		t.Fatal(err)
 	}
 	// a stale pending row (left by an older build) must not re-stage an active owner as a member
 	if _, err := st.DB().ExecContext(ctx, `INSERT INTO team_join_request (team_id, user_id, gen, status, created_at) VALUES (2, ?, ?, 'pending', ?)`,
@@ -147,7 +151,7 @@ func TestStaleJoinRequestKeepsMemberRights(t *testing.T) {
 		t.Fatalf("stale pending = %+v, %v", stale, err)
 	}
 	staged := false
-	res, err = approve(stale[0].ID, "member", now.Add(5*time.Minute), func(context.Context, platformstore.JoinMember) error { staged = true; return nil })
+	res, err = approve(stale[0].ID, now.Add(5*time.Minute), func(context.Context, platformstore.JoinMember) error { staged = true; return nil })
 	if err != nil || res.State != platformstore.JoinAlreadyMember || staged {
 		t.Fatalf("stale approve = %+v staged=%v, %v", res, staged, err)
 	}
@@ -159,10 +163,9 @@ func TestStaleJoinRequestKeepsMemberRights(t *testing.T) {
 	}
 }
 
-// Codex №1, the request path: two owners approve the same request with different roles. The first
-// (owner) reserves and stalls before its activation commit; the second (member) resumes the approved
-// request and finishes; the first, resumed, finds the person already active and writes nothing: not
-// the row (no stage), not the role.
+// Codex №1, the request path: two owners approve the same request. The first reserves and stalls
+// before its activation commit; the second resumes the approved request and finishes; the first,
+// resumed, finds the person already active and writes nothing: not the row (no stage), not the role.
 func TestLateApprovalChangesNothing(t *testing.T) {
 	st := openFresh(t)
 	ctx := context.Background()
@@ -183,9 +186,9 @@ func TestLateApprovalChangesNothing(t *testing.T) {
 		}
 	})()
 	var staged [2]atomic.Int32
-	approve := func(i int, role string) (platformstore.JoinDecisionResult, error) {
+	approve := func(i int) (platformstore.JoinDecisionResult, error) {
 		return st.ApproveJoinRequest(ctx, platformstore.JoinRequestDecisionParams{
-			TeamID: 2, RequestID: rows[0].ID, Actor: platformstore.Actor{UserID: owner}, Now: now.Add(time.Minute), Role: role,
+			TeamID: 2, RequestID: rows[0].ID, Actor: platformstore.Actor{UserID: owner}, Now: now.Add(time.Minute),
 			Permissions: []byte(`[{"section":"orders","access":"write"}]`), ApprovedLink: "https://acme.example/",
 			Stage: func(context.Context, platformstore.JoinMember) error {
 				staged[i].Add(1)
@@ -200,11 +203,11 @@ func TestLateApprovalChangesNothing(t *testing.T) {
 	}
 	first := make(chan outcome, 1)
 	go func() {
-		res, err := approve(0, "owner")
+		res, err := approve(0)
 		first <- outcome{res, err}
 	}()
 	<-held
-	if res, err := approve(1, "member"); err != nil || res.State != platformstore.JoinJoined {
+	if res, err := approve(1); err != nil || res.State != platformstore.JoinJoined {
 		t.Fatalf("second approval = %+v, %v", res, err)
 	}
 	close(release)

@@ -86,6 +86,16 @@ func TestUnitNewMemberGrant(t *testing.T) {
 	require.Equal(t, sectionKeys(feature.DefaultOn()), keys(DefaultInvitePermissions(feature.DefaultOn())),
 		"a team without a shop: the workshop grant is its whole set")
 	require.Len(t, keys(DefaultInvitePermissions(feature.DefaultOn())), 10)
+
+	// Migration 0029 narrows old open invites to this same list: they must not drift apart.
+	raw, err := os.ReadFile("../../platformstore/sql/0029_open_invites_workshop.sql")
+	require.NoError(t, err)
+	in := strings.SplitN(strings.SplitN(string(raw), "jt.section IN (", 2)[1], ")", 2)[0]
+	var listed []string
+	for _, q := range strings.Split(in, ",") {
+		listed = append(listed, strings.Trim(strings.TrimSpace(q), "'"))
+	}
+	require.ElementsMatch(t, grantWorkshop, listed, "0029's workshop list = grantWorkshop")
 }
 
 func TestUnitInviteRef(t *testing.T) {
@@ -198,6 +208,10 @@ func TestTeamMembersFlow(t *testing.T) {
 		return tenant.With(ctx, acme)
 	}
 	ann, bob := as("ann", 101, "owner"), as("bob", 102, "member")
+	// A request approved by the link is a member, never an owner (Codex on #183, finding 2a).
+	_, err = s.ApproveTeamJoinRequest(ann, &pb_admin.ApproveTeamJoinRequestRequest{RequestRef: "any", Role: "owner"})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	require.Equal(t, "bad_role", status.Convert(err).Message())
 	msg := func(err error) string { return status.Code(err).String() + " " + status.Convert(err).Message() }
 
 	// A member cannot make an owner, by invite or by role.

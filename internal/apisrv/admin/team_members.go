@@ -523,11 +523,9 @@ func (s *Server) ApproveTeamJoinRequest(ctx context.Context, req *pb_admin.Appro
 	if err != nil {
 		return nil, err
 	}
-	role := strings.ToLower(strings.TrimSpace(req.GetRole()))
-	if role == "" {
-		role = roleMember
-	}
-	if role != roleOwner && role != roleMember {
+	// An approved request is always a member with the workshop grant (an owner is made by an invite
+	// or a role change): any other role named is refused.
+	if role := strings.ToLower(strings.TrimSpace(req.GetRole())); role != "" && role != roleMember {
 		return nil, status.Error(codes.InvalidArgument, "bad_role")
 	}
 	pending, err := s.joinRequest(ctx, p, req.GetRequestRef(), true)
@@ -542,7 +540,7 @@ func (s *Server) ApproveTeamJoinRequest(ctx context.Context, req *pb_admin.Appro
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	res, err := s.platform.store.ApproveJoinRequest(ctx, platformstore.JoinRequestDecisionParams{
 		TeamID: p.w.Team.ID, RequestID: pending.ID, Actor: p.actor(), IP: middleware.GetClientIP(ctx), Now: now,
-		Permissions: raw, Role: role, ApprovedLink: s.teamHomeLink(p.w.Team.Slug),
+		Permissions: raw, ApprovedLink: s.teamHomeLink(p.w.Team.Slug),
 		Stage: func(ctx context.Context, m platformstore.JoinMember) error {
 			return s.stageJoinRequest(ctx, m, perms)
 		},

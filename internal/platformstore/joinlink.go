@@ -871,7 +871,6 @@ type JoinRequestDecisionParams struct {
 	IP                string
 	Now               time.Time
 	Permissions       []byte
-	Role              string // member (default) or owner
 	ApprovedLink      string
 	Stage             func(context.Context, JoinMember) error
 	Enable            func(context.Context, JoinMember) (bool, error)
@@ -958,10 +957,9 @@ WHERE id = ?`, p.Now, p.Actor.UserID, p.RequestID); err != nil {
 				return err
 			}
 		}
-		role := p.Role
-		if role != "owner" {
-			role = "member"
-		}
+		// A request approved by the link always makes a member (with the workshop grant the caller
+		// passes): an owner is made only by an invite or a role change.
+		const role = "member"
 		inv := Invite{TeamID: p.TeamID, Role: role}
 		if err := reserveMembershipTx(ctx, tx, inv, u.ID, p.Now); err != nil {
 			return err
