@@ -388,8 +388,8 @@ func TestMemberPasswordMarkRace(t *testing.T) {
 		}
 	})
 
-	// The real approval, stopped between its reservation and its staging: the set sees the
-	// reservation, and the approval then finishes.
+	// The real approval, stopped in its staging (inside the activation commit, under the account
+	// lock): the set waits for it, then sees the membership elsewhere; the approval finishes.
 	t.Run("approval mid-way", func(t *testing.T) {
 		st := openFresh(t)
 		ctx := context.Background()
@@ -410,13 +410,18 @@ func TestMemberPasswordMarkRace(t *testing.T) {
 			done <- result{err}
 		}()
 		<-staging
-		_, err := setByAlfa(st, 106, "alfa-set-hash", now.Add(2*time.Minute))
+		set := make(chan result, 1)
+		go func() {
+			_, err := setByAlfa(st, 106, "alfa-set-hash", now.Add(2*time.Minute))
+			set <- result{err}
+		}()
+		waitBlocked(t, set)
 		close(release)
-		if !errors.Is(err, platformstore.ErrMemberElsewhere) {
-			t.Fatalf("set during the approval = %v, want ErrMemberElsewhere", err)
-		}
 		if r := <-done; r.err != nil {
 			t.Fatalf("approval: %v", r.err)
+		}
+		if r := <-set; !errors.Is(r.err, platformstore.ErrMemberElsewhere) {
+			t.Fatalf("set during the approval = %v, want ErrMemberElsewhere", r.err)
 		}
 		if n := countRows(t, st, `SELECT COUNT(*) FROM team_member WHERE team_id = 2 AND user_id = 104 AND status = 'active'`); n != 1 {
 			t.Fatalf("acme membership = %d", n)
@@ -424,11 +429,12 @@ func TestMemberPasswordMarkRace(t *testing.T) {
 	})
 }
 
-// The old doors of team #1 that set someone else's password — the accounts screen's reset
-// (ResetTeamOneByAdmin) and an account re-created over a linked handle (LinkTeamOneAdmin) — go
-// through the same guarded set as the people screen (second hostile review of S2, finding 1):
-// another team or an operator refused and nothing changes, the mark, the audit with the door, the
-// letter, one hourly cap across every door. Setting one's own account is one's own change.
+// The old door of team #1 that sets someone else's password — the accounts screen's reset
+// (ResetTeamOneByAdmin) — goes through the same guarded set as the people screen (second hostile
+// review of S2, finding 1): another team or an operator refused and nothing changes, the mark, the
+// audit with the door, the letter, one hourly cap across every door. An account created over an
+// existing person's handle (LinkTeamOneAdmin, the bootstrap too) sets no password at all: refused.
+// Setting one's own account is one's own change.
 func TestTeamOneOldDoorsGuarded(t *testing.T) {
 	st := openFresh(t)
 	ctx := context.Background()
@@ -464,7 +470,7 @@ func TestTeamOneOldDoorsGuarded(t *testing.T) {
 
 	// Only in team #1: the reset goes through, marks the account by team #1 and the admin, writes the
 	// audit with its door; no email, no letter.
-	if _, err := st.ResetTeamOneByAdmin(ctx, "helper", "h-helper-1", by("accounts_reset"), now); err != nil {
+	if _, err := st.ResetTeamOneByHandle(ctx, "helper", "h-helper-1", by("accounts_reset"), now); err != nil {
 		t.Fatalf("reset: %v", err)
 	}
 	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_user WHERE id = ? AND password_set_team = 1 AND password_set_by = ?`,
@@ -478,18 +484,21 @@ func TestTeamOneOldDoorsGuarded(t *testing.T) {
 	}
 	// With an email the letter goes, naming the admin and team #1, with team #1's sign-in link.
 	s23Exec(t, st, `UPDATE platform_user SET email = 'helper@x.io', email_verified_at = ? WHERE id = ?`, now, helper)
-	if _, err := st.LinkTeamOneAdmin(ctx, "helper", "h-helper-2", false, by("accounts_create"), now.Add(time.Minute)); err != nil {
-		t.Fatalf("re-link: %v", err)
+	if _, err := st.LinkTeamOneAdmin(ctx, "helper", "h-takeover", false, now.Add(time.Minute)); !errors.Is(err, platformstore.ErrHandleTaken) {
+		t.Fatalf("re-link of an existing person = %v, want ErrHandleTaken", err)
+	}
+	if _, err := st.ResetTeamOneByHandle(ctx, "helper", "h-helper-2", by("accounts_reset"), now.Add(time.Minute)); err != nil {
+		t.Fatalf("second set: %v", err)
 	}
 	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_email WHERE to_email = 'helper@x.io' AND template = 'password_set'
  AND team_id IS NULL AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.link')) = 'https://grbpwr.beta.example/'`); n != 1 {
-		t.Fatalf("password_set letters of the re-link = %d", n)
+		t.Fatalf("password_set letters of the second set = %d", n)
 	}
 	// One cap across the doors: two sets so far, the people screen's door counts too.
-	if _, err := st.ResetTeamOneByAdmin(ctx, "helper", "h-helper-3", by("accounts_reset"), now.Add(2*time.Minute)); err != nil {
+	if _, err := st.ResetTeamOneByHandle(ctx, "helper", "h-helper-3", by("accounts_reset"), now.Add(2*time.Minute)); err != nil {
 		t.Fatalf("third set: %v", err)
 	}
-	if _, err := st.ResetTeamOneByAdmin(ctx, "helper", "h-helper-4", by("accounts_reset"), now.Add(3*time.Minute)); !errors.Is(err, platformstore.ErrMemberPasswordCap) {
+	if _, err := st.ResetTeamOneByHandle(ctx, "helper", "h-helper-4", by("accounts_reset"), now.Add(3*time.Minute)); !errors.Is(err, platformstore.ErrMemberPasswordCap) {
 		t.Fatalf("fourth set in the hour = %v, want ErrMemberPasswordCap", err)
 	}
 	if h := hashOf(helper); h != "h-helper-3" {
@@ -499,42 +508,35 @@ func TestTeamOneOldDoorsGuarded(t *testing.T) {
 	// In another team (any state but removed): both doors refuse, nothing changes.
 	s23Exec(t, st, `INSERT INTO team (id, slug, name, db_name, status) VALUES (5, 'alfa', 'Alfa', 'lk_t_alfa0001', 'active')`)
 	s23Exec(t, st, `INSERT INTO team_member (team_id, user_id, role, status) VALUES (5, ?, 'member', 'frozen')`, roamer)
-	if _, err := st.ResetTeamOneByAdmin(ctx, "roamer", "h-evil", by("accounts_reset"), now); !errors.Is(err, platformstore.ErrMemberElsewhere) {
+	if _, err := st.ResetTeamOneByHandle(ctx, "roamer", "h-evil", by("accounts_reset"), now); !errors.Is(err, platformstore.ErrMemberElsewhere) {
 		t.Fatalf("old reset of a member of another team = %v", err)
 	}
-	if _, err := st.LinkTeamOneAdmin(ctx, "roamer", "h-evil", false, by("accounts_create"), now); !errors.Is(err, platformstore.ErrMemberElsewhere) {
+	if _, err := st.LinkTeamOneAdmin(ctx, "roamer", "h-evil", false, now); !errors.Is(err, platformstore.ErrHandleTaken) {
 		t.Fatalf("re-link of a member of another team = %v", err)
-	}
-	if _, err := st.LinkTeamOneAdmin(ctx, "roamer", "h-evil", true, platformstore.TeamOneSet{Via: "bootstrap"}, now); !errors.Is(err, platformstore.ErrMemberElsewhere) {
-		t.Fatalf("bootstrap re-link of a member of another team = %v", err)
 	}
 	if h := hashOf(roamer); h != "h-roamer" {
 		t.Fatalf("hash of the refused account = %q", h)
 	}
 	// A platform operator: refused.
 	s23Exec(t, st, `UPDATE platform_user SET is_operator = 1 WHERE handle = 'op'`)
-	if _, err := st.ResetTeamOneByAdmin(ctx, "op", "h-evil", by("accounts_reset"), now); !errors.Is(err, platformstore.ErrMemberElsewhere) {
+	if _, err := st.ResetTeamOneByHandle(ctx, "op", "h-evil", by("accounts_reset"), now); !errors.Is(err, platformstore.ErrMemberElsewhere) {
 		t.Fatalf("old reset of an operator = %v", err)
 	}
 	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_user WHERE password_set_team IS NOT NULL AND id <> ?`, helper); n != 0 {
 		t.Fatalf("marks on refused accounts = %d", n)
 	}
 
-	// The bootstrap names no person: the mark and the audit have no actor.
+	// The bootstrap over an existing person: refused too, no password set, no mark.
 	s23Exec(t, st, `DELETE FROM team_member WHERE team_id = 5`)
-	if _, err := st.LinkTeamOneAdmin(ctx, "roamer", "h-roamer-2", true, platformstore.TeamOneSet{Via: "bootstrap"}, now); err != nil {
-		t.Fatalf("bootstrap re-link: %v", err)
+	if _, err := st.LinkTeamOneAdmin(ctx, "roamer", "h-roamer-2", true, now); !errors.Is(err, platformstore.ErrHandleTaken) {
+		t.Fatalf("bootstrap re-link = %v, want ErrHandleTaken", err)
 	}
-	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_user WHERE id = ? AND password_set_team = 1 AND password_set_by IS NULL`, roamer); n != 1 {
-		t.Fatalf("bootstrap mark = %d", n)
-	}
-	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_audit WHERE action = 'member_password_set' AND team_id = 1
- AND actor_user_id IS NULL AND JSON_UNQUOTE(JSON_EXTRACT(detail, '$.via')) = 'bootstrap'`); n != 1 {
-		t.Fatalf("bootstrap audits = %d", n)
+	if h := hashOf(roamer); h != "h-roamer" {
+		t.Fatalf("hash after the bootstrap re-link = %q", h)
 	}
 
 	// One's own account through the reset screen: one's own change, no mark, no cap row.
-	if _, err := st.ResetTeamOneByAdmin(ctx, "boss", "h-boss-2", by("accounts_reset"), now); err != nil {
+	if _, err := st.ResetTeamOneByHandle(ctx, "boss", "h-boss-2", by("accounts_reset"), now); err != nil {
 		t.Fatalf("own reset: %v", err)
 	}
 	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_user WHERE id = ? AND password_hash = 'h-boss-2' AND password_set_team IS NULL`, boss); n != 1 {

@@ -229,10 +229,20 @@ type ConsoleMember struct {
 	LastName       string         `db:"last_name"`
 	PublicUsername sql.NullString `db:"public_username"`
 	AvatarSHA      sql.NullString `db:"avatar_sha"`
+	// Creator: the member created the team. Other owners do not change their role, rights or
+	// membership (the owner's rule, 19.12).
+	Creator bool `db:"creator"`
+	// NoCreator: the team's recorded creator is no longer live (no longer an active member with an
+	// active account). An empty record is not NoCreator: it guards nobody.
+	NoCreator bool `db:"no_creator"`
 }
 
 // Username is the member's effective @username: the public one, else the handle.
 func (m ConsoleMember) Username() string { return effectiveUsername(m.Handle, m.PublicUsername) }
+
+// Guarded: other owners do not change this member's role, rights or password or remove them — the
+// team's creator, and every owner while the recorded creator is not live (checkCreatorTx).
+func (m ConsoleMember) Guarded() bool { return m.Creator || (m.NoCreator && m.Role == "owner") }
 
 // TeamMembers lists the team's active members, owners first, with the last time any of their
 // sessions in this team was seen.
@@ -240,8 +250,10 @@ func (s *Store) TeamMembers(ctx context.Context, teamID int64) ([]ConsoleMember,
 	var out []ConsoleMember
 	if err := s.db.SelectContext(ctx, &out, `SELECT m.user_id, u.handle, u.email, m.role,
  (SELECT MAX(us.last_seen_at) FROM user_session us WHERE us.user_id = m.user_id AND us.team_id = m.team_id) AS last_seen_at,
- u.first_name, u.last_name, u.public_username, a.sha256 AS avatar_sha
+ u.first_name, u.last_name, u.public_username, a.sha256 AS avatar_sha,
+ COALESCE(t.created_by = m.user_id, FALSE) AS creator, (t.created_by IS NOT NULL AND `+liveCreatorSQL+` IS NULL) AS no_creator
 FROM team_member m JOIN platform_user u ON u.id = m.user_id
+JOIN team t ON t.id = m.team_id
 LEFT JOIN account_avatar a ON a.user_id = u.id
 WHERE m.team_id = ? AND m.status = 'active'
 ORDER BY m.role = 'owner' DESC, u.handle`, teamID); err != nil {

@@ -135,14 +135,20 @@ type MemberPasswordChange struct {
 }
 
 // memberPasswordTargetTx runs the checks both actions share, in this order and under these locks:
-// the team FOR SHARE and active (a deleted or missing one is not found, a suspended one read-only),
-// the actor an active owner (or operator) of it, the target not the actor, the target's membership
-// active FOR UPDATE, the target's account FOR UPDATE and active. Lock order team, member rows,
+// the team FOR UPDATE (lockTeamTx: the lock every people change and SetTeamCreator take, so the
+// creator judged here is the one the action commits under) and active (a deleted or missing one is
+// not found, a suspended one read-only), the actor an active owner (or operator) of it, the target
+// not the actor, the target's membership active FOR UPDATE, the creator guard (checkCreatorTx: the
+// team's creator, and every owner while a recorded creator is not live, is refused to other owners;
+// an operator still may), the target's account FOR UPDATE and active. Lock order team, member rows,
 // account: the same as the joins (team, account) never wait in a cycle with it. The actor check
 // reads plainly before the account lock, so both actions run in inTxFresh: their caps count after it.
 func memberPasswordTargetTx(ctx context.Context, tx *sqlx.Tx, p MemberPasswordParams) (User, TeamBrief, error) {
 	var team TeamBrief
-	st, err := shareTeamTx(ctx, tx, p.TeamID)
+	st, err := lockTeamTx(ctx, tx, p.TeamID)
+	if errors.Is(err, ErrTeamNotFound) {
+		st, err = "", nil
+	}
 	if err != nil {
 		return User{}, team, err
 	}
@@ -161,13 +167,16 @@ func memberPasswordTargetTx(ctx context.Context, tx *sqlx.Tx, p MemberPasswordPa
 	if p.Actor.UserID == p.UserID {
 		return User{}, team, ErrSelfTarget
 	}
-	var n int
-	if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) FROM team_member WHERE team_id = ? AND user_id = ? AND status = 'active' FOR UPDATE`,
+	var roles []string
+	if err := tx.SelectContext(ctx, &roles, `SELECT role FROM team_member WHERE team_id = ? AND user_id = ? AND status = 'active' FOR UPDATE`,
 		p.TeamID, p.UserID); err != nil {
 		return User{}, team, fmt.Errorf("platformstore: lock member: %w", err)
 	}
-	if n == 0 {
+	if len(roles) == 0 {
 		return User{}, team, ErrNotMember
+	}
+	if err := checkCreatorTx(ctx, tx, p.TeamID, p.UserID, roles[0] == "owner", p.Actor); err != nil {
+		return User{}, team, err
 	}
 	u, err := lockUserByID(ctx, tx, p.UserID)
 	if errors.Is(err, ErrUserNotFound) {

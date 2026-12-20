@@ -145,7 +145,7 @@ func TestTeamOneOwnChangeLiftsMarkWithoutEmail(t *testing.T) {
 	ids := seedTeamOneChange(t, st)
 	id := ids["nomail"]
 	now := time.Date(2026, 12, 19, 11, 0, 0, 0, time.UTC)
-	if _, err := st.ResetTeamOneByAdmin(ctx, "nomail", tpw(1), platformstore.TeamOneSet{ActorHandle: "boss", IP: "203.0.113.7",
+	if _, err := st.ResetTeamOneByHandle(ctx, "nomail", tpw(1), platformstore.TeamOneSet{ActorHandle: "boss", IP: "203.0.113.7",
 		Via: "accounts_reset"}, now); err != nil {
 		t.Fatalf("set by boss: %v", err)
 	}

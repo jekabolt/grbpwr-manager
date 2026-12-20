@@ -213,16 +213,19 @@ var methodOverrides = map[string][]Key{
 	"SetAiRoute":           {AIProviders},
 	"GetAiSpendReport":     {AIProviders},
 
-	// These mutate credentials in the legacy per-team admins table.
-	"CreateAccount":        {LocalAccounts},
-	"DeleteAccount":        {LocalAccounts},
-	"ResetAccountPassword": {LocalAccounts},
+	// These mutate credentials, rights or the enabled flag in the legacy per-team admins table.
+	"CreateAccount":            {LocalAccounts},
+	"DeleteAccount":            {LocalAccounts},
+	"ResetAccountPassword":     {LocalAccounts},
+	"UpdateAccountPermissions": {LocalAccounts},
+	"SetAccountDisabled":       {LocalAccounts},
 
 	// P0 adds these RPCs. Mapping them now keeps the feature gate fail-closed
 	// across the merge order of the two lanes.
 	"ListTeamMembers":             {Core},
 	"GetTeamStorage":              {Core},
 	"InviteTeamMember":            {Core},
+	"SetTeamInviteAccess":         {Core},
 	"RevokeTeamInvite":            {Core},
 	"ResendTeamInvite":            {Core},
 	"GetTeamJoinLink":             {Core},

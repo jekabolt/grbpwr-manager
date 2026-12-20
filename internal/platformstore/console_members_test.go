@@ -43,6 +43,28 @@ func seedConsole(t *testing.T, st *platformstore.Store) (ann, bob, op int64) {
 	return 101, 102, 103
 }
 
+// setCreator records uid as the team's creator straight in the fixture (a creator may have left the
+// team since: created_by is kept).
+func setCreator(t *testing.T, st *platformstore.Store, teamID, uid int64) {
+	t.Helper()
+	if _, err := st.DB().Exec(`UPDATE team SET created_by = ? WHERE id = ?`, uid, teamID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// setBystanderCreator records as the team's creator a live member (cleo, a plain member) who takes
+// no part in the changes under test: only the other rules decide there.
+func setBystanderCreator(t *testing.T, st *platformstore.Store, teamID int64) {
+	t.Helper()
+	if _, err := st.DB().Exec(`INSERT INTO platform_user (id, email, handle, password_hash, status) VALUES (120, 'cleo@x.io', 'cleo', 'h', 'active')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`INSERT INTO team_member (team_id, user_id, role, status) VALUES (?, 120, 'member', 'active')`, teamID); err != nil {
+		t.Fatal(err)
+	}
+	setCreator(t, st, teamID, 120)
+}
+
 func TestConsoleTeamsAndStatus(t *testing.T) {
 	st := openFresh(t)
 	ctx := context.Background()
@@ -132,9 +154,12 @@ func TestApproveDecline(t *testing.T) {
 func TestMembersLastOwnerAndSessions(t *testing.T) {
 	st := openFresh(t)
 	ctx := context.Background()
-	ann, bob, _ := seedConsole(t, st)
+	ann, bob, op := seedConsole(t, st)
 	now := time.Now().UTC()
-	// Both owners' team-side rows confirmed: only the last-owner rule decides here.
+	// Both owners' team-side rows confirmed, the recorded creator someone outside these changes:
+	// only the last-owner rule decides here.
+	_ = op
+	setBystanderCreator(t, st, 2)
 	by := func(actor, target int64) platformstore.MemberChangeParams {
 		return platformstore.MemberChangeParams{TeamID: 2, UserID: target, Actor: platformstore.Actor{UserID: actor},
 			MirrorOwners: []int64{ann, bob}, Now: now}
@@ -176,7 +201,11 @@ func TestMembersLastOwnerAndSessions(t *testing.T) {
 		t.Fatalf("console session revoked: %d %v", live, err)
 	}
 	members, err := st.TeamMembers(ctx, 2)
-	if err != nil || len(members) != 1 || members[0].Handle != "bob" || members[0].Role != "owner" {
+	roles := map[string]string{}
+	for _, m := range members {
+		roles[m.Handle] = m.Role
+	}
+	if err != nil || len(roles) != 2 || roles["bob"] != "owner" || roles["cleo"] != "member" {
 		t.Fatalf("members %+v %v", members, err)
 	}
 }
@@ -188,6 +217,7 @@ func TestPeopleChangesRecheckActor(t *testing.T) {
 	st := openFresh(t)
 	ctx := context.Background()
 	ann, bob, op := seedConsole(t, st)
+	setBystanderCreator(t, st, 2) // a creator outside these changes: only the actor re-check decides here
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	both := []int64{ann, bob}
 	by := func(a platformstore.Actor, target int64) platformstore.MemberChangeParams {

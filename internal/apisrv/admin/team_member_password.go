@@ -179,7 +179,8 @@ func memberPasswordErr(ctx context.Context, op string, err error) error {
 
 // setPasswordFlags fills the people list's can_reset_password / can_set_password (members and out
 // are the same members in the same order). Both need an owner (or operator) caller and a member
-// who is not the caller; reset needs an email, set needs passwordSetAllowed (one read for the
+// who is not the caller and not guarded from them (creatorGuard: the team's creator, and every owner
+// while a recorded creator is not live); reset needs an email, set needs passwordSetAllowed (one read for the
 // whole list). A failed read leaves can_set_password false (the RPC re-checks under lock).
 func (s *Server) setPasswordFlags(ctx context.Context, p peopleCtx, members []platformstore.ConsoleMember, out []*pb_admin.TeamMember) {
 	if !p.owner || len(members) != len(out) {
@@ -196,7 +197,7 @@ func (s *Server) setPasswordFlags(ctx context.Context, p peopleCtx, members []pl
 		slog.Default().ErrorContext(ctx, "team members: password flags", slog.String("err", err.Error()))
 	}
 	for i, m := range members {
-		if m.UserID == p.userID {
+		if m.UserID == p.userID || creatorGuard(p, m) != nil {
 			continue
 		}
 		out[i].CanResetPassword = m.Email.Valid && m.Email.String != ""

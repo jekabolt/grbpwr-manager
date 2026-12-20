@@ -228,9 +228,18 @@ type JoinDecisionParams struct {
 	IP             string
 	Now            time.Time
 	RequestLink    string
-	Stage          func(context.Context, JoinMember) error
-	Enable         func(context.Context, JoinMember) (bool, error)
+	// Stage writes the member's admins row DISABLED with the join's role and rights. It runs inside
+	// the activation commit, under the 'joining' membership's lock: a join that comes late (the
+	// membership already active, or removed) stages nothing, so it can never reset rights an owner
+	// set after the join or disable the row again. It must not need a control-plane connection of its
+	// own (the caller resolves the team before).
+	Stage  func(context.Context, JoinMember) error
+	Enable func(context.Context, JoinMember) (bool, error)
 }
+
+// errJoinedMeanwhile: the activation found the membership already active (another join of the same
+// person finished first); nothing is staged or changed.
+var errJoinedMeanwhile = errors.New("platformstore: joined meanwhile")
 
 type JoinDecisionResult struct {
 	State         JoinState
@@ -438,12 +447,14 @@ func (s *Store) finishJoinReservation(ctx context.Context, p JoinDecisionParams,
 	if r.state != JoinJoined {
 		return JoinDecisionResult{State: r.state}, nil
 	}
-	if p.Stage != nil {
-		if err := p.Stage(ctx, r.member); err != nil {
-			return JoinDecisionResult{}, fmt.Errorf("platformstore: stage join member: %w", err)
-		}
+	if s.hooks.joinReserved != nil {
+		s.hooks.joinReserved(r.member.TeamID)
 	}
-	if err := s.activateJoinReservation(ctx, p, r); err != nil {
+	err := s.activateJoinReservation(ctx, p, r)
+	if errors.Is(err, errJoinedMeanwhile) {
+		return JoinDecisionResult{State: JoinAlreadyMember}, nil
+	}
+	if err != nil {
 		return JoinDecisionResult{}, err
 	}
 	out := JoinDecisionResult{State: JoinJoined}
@@ -458,7 +469,7 @@ func (s *Store) finishJoinReservation(ctx context.Context, p JoinDecisionParams,
 func (s *Store) activateJoinReservation(ctx context.Context, p JoinDecisionParams, r joinReservation) error {
 	return s.inTx(ctx, func(tx *sqlx.Tx) error {
 		// Step one already made the link decision while holding its generation FOR SHARE. Once a
-		// request or invite is reserved, a later link rotation must not strand that four-step join.
+		// request or invite is reserved, a later link rotation must not strand that join.
 		st, err := shareTeamTx(ctx, tx, r.member.TeamID)
 		if err != nil {
 			return err
@@ -484,19 +495,32 @@ WHERE team_id = ? AND user_id = ? FOR UPDATE`, r.member.TeamID, r.member.UserID)
 			}
 			return fmt.Errorf("platformstore: lock joined membership: %w", err)
 		}
-		if prev == "joining" {
-			if _, err := revokeTeamSessionsTx(ctx, tx, r.member.UserID, r.member.TeamID, p.Now); err != nil {
-				return err
+		switch prev {
+		case "joining":
+		case "active":
+			// Another join of the same person (a second approver, a repeated link) finished first:
+			// neither the row nor the role is written again.
+			return errJoinedMeanwhile
+		default:
+			return ErrJoinLinkInvalid // removed or frozen meanwhile: stays out
+		}
+		// Under the reservation's lock: nothing else can activate, remove or stage this person
+		// between this write and the commit that makes them a member.
+		if p.Stage != nil {
+			if err := p.Stage(ctx, r.member); err != nil {
+				return fmt.Errorf("platformstore: stage join member: %w", err)
 			}
 		}
-		rr, err := tx.ExecContext(ctx, `UPDATE team_member SET role = ?,
-entry_pending = IF(status = 'joining', 1, entry_pending), status = 'active'
-WHERE team_id = ? AND user_id = ? AND status IN ('joining','active')`,
+		if _, err := revokeTeamSessionsTx(ctx, tx, r.member.UserID, r.member.TeamID, p.Now); err != nil {
+			return err
+		}
+		rr, err := tx.ExecContext(ctx, `UPDATE team_member SET role = ?, entry_pending = 1, status = 'active'
+WHERE team_id = ? AND user_id = ? AND status = 'joining'`,
 			r.member.Role, r.member.TeamID, r.member.UserID)
 		if err != nil {
 			return fmt.Errorf("platformstore: activate joined member: %w", err)
 		}
-		if n, _ := rr.RowsAffected(); n == 0 {
+		if n, _ := rr.RowsAffected(); n != 1 {
 			return ErrJoinLinkInvalid
 		}
 		switch {
@@ -530,9 +554,7 @@ WHERE id = ? AND team_id = ? AND user_id = ? AND gen = ? FOR UPDATE`,
 			if err := revokeLiveInvitesTx(ctx, tx, r.member.TeamID, u.Email.String, p.Now); err != nil {
 				return err
 			}
-			if prev == "joining" {
-				return insertJoinApprovedLetterTx(ctx, tx, u.Email.String, r.member.TeamID, p.RequestLink, p.Now)
-			}
+			return insertJoinApprovedLetterTx(ctx, tx, u.Email.String, r.member.TeamID, p.RequestLink, p.Now)
 		}
 		return nil
 	})
@@ -855,8 +877,9 @@ type JoinRequestDecisionParams struct {
 	Enable            func(context.Context, JoinMember) (bool, error)
 }
 
-// ApproveJoinRequest reserves a member, stages the team row, activates the membership, then enables
-// the row. A retry of an approved unfinished request resumes the same four-step path.
+// ApproveJoinRequest reserves a member, then in one commit stages the team row and activates the
+// membership, then enables the row. A retry of an approved unfinished request resumes the same path;
+// an approval that comes late (another approver's finished first) changes nothing.
 func (s *Store) ApproveJoinRequest(ctx context.Context, p JoinRequestDecisionParams) (JoinDecisionResult, error) {
 	var r joinReservation
 	err := s.inTx(ctx, func(tx *sqlx.Tx) error {

@@ -4883,6 +4883,16 @@ service AdminService {
     };
   }
 
+  // SetTeamInviteAccess changes a pending invite's role and rights without a letter: the link, its expiry and
+  // sender stay. Owner or entered operator. Accepted or revoked → invite_not_found, expired → invite_expired.
+  // A join under way finishes with the new access.
+  rpc SetTeamInviteAccess(SetTeamInviteAccessRequest) returns (SetTeamInviteAccessResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/team/invites/{invite_ref}/access"
+      body: "*"
+    };
+  }
+
   // GetTeamJoinLink returns the calling team's stable join link.
   rpc GetTeamJoinLink(GetTeamJoinLinkRequest) returns (GetTeamJoinLinkResponse) {
     option (google.api.http) = {get: "/api/admin/team/join-link"};
@@ -16789,6 +16799,14 @@ message TeamMember {
   // can_set_password: the caller may set this member's password (SetTeamMemberPassword): the caller
   // is an owner, the member is in no other team, is not a platform operator and is not the caller.
   bool can_set_password = 11;
+  // creator is true for the person who created the team: other owners cannot change or remove them;
+  // they themselves and a platform operator can.
+  bool creator = 12;
+  // guarded is true when other owners cannot change this person's role, rights or password or
+  // remove them: the team's creator, and every owner while the recorded creator is no longer an
+  // active member (refused as no_creator until a platform operator records a new one). A team with
+  // no creator recorded guards nobody. They themselves and an operator can.
+  bool guarded = 13;
 }
 
 // TeamInvite is one invite of the calling team.
@@ -16803,6 +16821,9 @@ message TeamInvite {
   string status = 6;
   // name is the name the inviter typed; it seeds first/last name of a new account on accept; empty when none.
   string name = 7;
+  // permissions are the rights a member invite gives on joining, inside the team's sections; empty for an owner
+  // invite (an owner has everything).
+  repeated AdminPermission permissions = 8;
 }
 
 message ListTeamMembersRequest {}
@@ -16848,6 +16869,19 @@ message ResendTeamInviteRequest {
 }
 
 message ResendTeamInviteResponse {}
+
+message SetTeamInviteAccessRequest {
+  string invite_ref = 1;
+  // role is member or owner; empty = member.
+  string role = 2;
+  // permissions are a member invite's whole new set of rights (empty = none); an owner invite takes none
+  // (owner_full).
+  repeated AdminPermission permissions = 3;
+}
+
+message SetTeamInviteAccessResponse {
+  TeamInvite invite = 1;
+}
 
 message GetTeamJoinLinkRequest {}
 

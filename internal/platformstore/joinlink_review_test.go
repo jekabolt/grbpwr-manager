@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -155,5 +156,66 @@ func TestStaleJoinRequestKeepsMemberRights(t *testing.T) {
 	}
 	if n := countRows(t, st, `SELECT COUNT(*) FROM team_join_request WHERE team_id = 2 AND status = 'pending'`); n != 0 {
 		t.Fatalf("stale request left open (%d)", n)
+	}
+}
+
+// Codex №1, the request path: two owners approve the same request with different roles. The first
+// (owner) reserves and stalls before its activation commit; the second (member) resumes the approved
+// request and finishes; the first, resumed, finds the person already active and writes nothing: not
+// the row (no stage), not the role.
+func TestLateApprovalChangesNothing(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	owner, stranger, now, _, token := seedJoinLink(t, st)
+	if res, err := st.JoinTeam(ctx, platformstore.JoinDecisionParams{TeamID: 2, UserID: stranger, Token: token, Pepper: joinPepper, Now: now}); err != nil || res.State != platformstore.JoinPending {
+		t.Fatalf("request = %+v, %v", res, err)
+	}
+	rows, err := st.PendingJoinRequests(ctx, 2, now)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("pending = %+v, %v", rows, err)
+	}
+	var calls atomic.Int32
+	held, release := make(chan struct{}), make(chan struct{})
+	defer st.SetJoinReservedHook(func(int64) {
+		if calls.Add(1) == 1 {
+			close(held)
+			<-release
+		}
+	})()
+	var staged [2]atomic.Int32
+	approve := func(i int, role string) (platformstore.JoinDecisionResult, error) {
+		return st.ApproveJoinRequest(ctx, platformstore.JoinRequestDecisionParams{
+			TeamID: 2, RequestID: rows[0].ID, Actor: platformstore.Actor{UserID: owner}, Now: now.Add(time.Minute), Role: role,
+			Permissions: []byte(`[{"section":"orders","access":"write"}]`), ApprovedLink: "https://acme.example/",
+			Stage: func(context.Context, platformstore.JoinMember) error {
+				staged[i].Add(1)
+				return nil
+			},
+			Enable: func(context.Context, platformstore.JoinMember) (bool, error) { return true, nil },
+		})
+	}
+	type outcome struct {
+		res platformstore.JoinDecisionResult
+		err error
+	}
+	first := make(chan outcome, 1)
+	go func() {
+		res, err := approve(0, "owner")
+		first <- outcome{res, err}
+	}()
+	<-held
+	if res, err := approve(1, "member"); err != nil || res.State != platformstore.JoinJoined {
+		t.Fatalf("second approval = %+v, %v", res, err)
+	}
+	close(release)
+	got := <-first
+	if got.err != nil || got.res.State != platformstore.JoinAlreadyMember || got.res.EnablePending {
+		t.Fatalf("late approval = %+v, %v, want already a member and nothing done", got.res, got.err)
+	}
+	if staged[0].Load() != 0 || staged[1].Load() != 1 {
+		t.Fatalf("stagings = late %d, second %d; want 0 and 1", staged[0].Load(), staged[1].Load())
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM team_member WHERE team_id = 2 AND user_id = ? AND role = 'member' AND status = 'active'`, stranger); n != 1 {
+		t.Fatal("the late approval changed the member's role")
 	}
 }

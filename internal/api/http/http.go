@@ -1398,6 +1398,8 @@ func (s *Server) Start(ctx context.Context,
 			b.UsePlatform(st, cfg)
 			// A member removed or re-roled is refused on the next call, not after the cache TTL.
 			adminServer.SetSessionInvalidator(b.InvalidateSession)
+			// A team #1 member's legacy tokens (no session) die with the same change.
+			adminServer.SetCredentialsInvalidator(b.InvalidateCredentials)
 		}
 		authServer.SetEdge(b)
 	}

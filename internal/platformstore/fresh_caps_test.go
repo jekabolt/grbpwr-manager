@@ -110,7 +110,7 @@ VALUES ('new@x.io', 'reset', '{}', 'pending', ?)`, at); err != nil {
 		err := behindAccountLock(t, st, ids["plain"], func(tx *sqlx.Tx) {
 			insertPasswordAudits(t, tx, 1, ids["plain"], "member_password_set", platformstore.MemberPasswordPairCap, at)
 		}, func() error {
-			_, err := st.ResetTeamOneByAdmin(ctx, "plain", tpw(1),
+			_, err := st.ResetTeamOneByHandle(ctx, "plain", tpw(1),
 				platformstore.TeamOneSet{ActorHandle: "boss", IP: "203.0.113.7", Via: "accounts_reset", Base: "beta.example"}, at)
 			return err
 		})

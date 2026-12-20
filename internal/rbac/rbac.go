@@ -981,6 +981,7 @@ var methodRequirements = map[string]Requirement{
 	// team members (multi-tenant): people and invites of the calling team (ListTeamMembers is on the
 	// allowlist: every member opens the workspace screen)
 	"InviteTeamMember":            wr(SectionAccounts),
+	"SetTeamInviteAccess":         wr(SectionAccounts),
 	"RevokeTeamInvite":            wr(SectionAccounts),
 	"ResendTeamInvite":            wr(SectionAccounts),
 	"GetTeamJoinLink":             wr(SectionAccounts),

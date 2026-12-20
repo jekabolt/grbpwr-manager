@@ -116,6 +116,16 @@ service PlatformService {
     };
   }
 
+  // SetTeamCreator records who created the team: other owners cannot change that person's role or
+  // rights or remove them. handle must be an active owner of the team. A team without a recorded
+  // creator (team #1) guards every owner from the others until this is set.
+  rpc SetTeamCreator(SetTeamCreatorRequest) returns (SetTeamCreatorResponse) {
+    option (google.api.http) = {
+      post: "/api/platform/teams/{team_slug}/creator"
+      body: "*"
+    };
+  }
+
   // SetTeamShop closes or reopens a team's shop (lane X18). A closed shop answers "shop closed" to
   // every storefront call; the team cannot reopen it itself.
   rpc SetTeamShop(SetTeamShopRequest) returns (SetTeamShopResponse) {
@@ -163,6 +173,8 @@ message PlatformMember {
   google.protobuf.Timestamp last_seen_at = 4;
   // name is the member's display name: trim(first_name + ' ' + last_name); empty when both are empty.
   string name = 5;
+  // creator is true for the team's recorded creator (SetTeamCreator).
+  bool creator = 6;
 }
 
 // FeatureInfo is one entry of the feature catalog.
@@ -313,3 +325,13 @@ message ResetOperatorAppRequest {
 }
 
 message ResetOperatorAppResponse {}
+
+message SetTeamCreatorRequest {
+  string team_slug = 1;
+  // handle of an active owner of the team.
+  string handle = 2;
+}
+
+message SetTeamCreatorResponse {
+  repeated PlatformMember members = 1;
+}

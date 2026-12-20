@@ -126,7 +126,7 @@ func (s *Service) JoinWithProvider(ctx context.Context, slug, link, termsVersion
 	res, err := s.d.Store.JoinTeam(ctx, platformstore.JoinDecisionParams{
 		TeamID: team.ID, UserID: userID, Token: link, Pepper: s.pepper,
 		IP: ip, Now: s.now(), RequestLink: s.joinRequestLink(team.Slug),
-		Stage: s.stageLinkJoin, Enable: s.enableLinkJoin,
+		Stage: s.stageLinkJoin(team), Enable: s.enableLinkJoin,
 	})
 	if err != nil {
 		// The account stays (as after a Google sign-in on the site), its code does not: the join

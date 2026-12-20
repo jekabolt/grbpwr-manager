@@ -51,9 +51,9 @@ func (s *Server) SetPlatform(st *platformstore.Store, cfg platformstore.Config) 
 // membership. nil = teams mode off (no control-plane call anywhere).
 type credentialPlane interface {
 	SetPasswordAndRevokeSessions(ctx context.Context, p platformstore.TeamOneChange) (platformstore.TeamOneChanged, error)
-	ResetTeamOneByAdmin(ctx context.Context, handle, hash string, by platformstore.TeamOneSet, now time.Time) (platformstore.CredentialChange, error)
+	ResetTeamOneByAdmin(ctx context.Context, g platformstore.AccountGuard, hash string, by platformstore.TeamOneSet, now time.Time) (platformstore.CredentialChange, error)
 	TeamOneCredentials(ctx context.Context, handle string) (platformstore.TeamOneCred, bool, error)
-	LinkTeamOneAdmin(ctx context.Context, handle, hash string, super bool, by platformstore.TeamOneSet, now time.Time) (platformstore.CredentialChange, error)
+	LinkTeamOneAdmin(ctx context.Context, handle, hash string, super bool, now time.Time) (platformstore.CredentialChange, error)
 }
 
 // The doors (audit «via») through which an admin of the panel sets another team #1 account's
@@ -161,6 +161,11 @@ func (s *Server) writeTeamOnePassword(ctx context.Context, username, hash string
 			slog.String("username", username))
 		return 0, errNotLinked()
 	}
+	if errors.Is(err, platformstore.ErrNotMember) {
+		slog.Default().WarnContext(ctx, "password change refused: the team #1 membership is not active",
+			slog.String("username", username))
+		return 0, status.Errorf(codes.Unauthenticated, "not authenticated")
+	}
 	if errors.Is(err, platformstore.ErrPasswordMismatch) {
 		slog.Default().ErrorContext(ctx, "failed to validate current password",
 			slog.String("err", err.Error()))
@@ -224,26 +229,35 @@ func (s *Server) changePasswordTeams(ctx context.Context, username, current, has
 }
 
 // ResetTeamOnePassword is an admin resetting another team #1 account's password in teams mode
-// (AdminService.ResetAccountPassword; the caller checked the accounts permission): the guarded set
-// of someone else's password (platformstore.ResetTeamOneByAdmin: another team or an operator
-// refused, the hourly cap, the mark, the letter, the audit), then the edge and the tenant mirror as
-// a change. Only wired with teams mode on.
-func (s *Server) ResetTeamOnePassword(ctx context.Context, username, hash string) error {
+// (AdminService.ResetAccountPassword): one control-plane transaction checks g under the team lock
+// (platformstore.ResetTeamOneByAdmin: the actor, an active membership, the creator guard) and makes
+// the guarded set of someone else's password (another team or an operator refused, the hourly cap,
+// the mark, the letter, the audit); then the edge drops the revoked sessions and the cached
+// generation, and the tenant mirror follows. A guard refusal comes back unwrapped (a
+// platformstore error, not a status) for the caller to map; nothing changed then. Only wired with
+// teams mode on.
+func (s *Server) ResetTeamOnePassword(ctx context.Context, g platformstore.AccountGuard, hash string) error {
 	if s.creds == nil {
 		return status.Error(codes.FailedPrecondition, "teams mode is off")
 	}
-	username = strings.ToLower(username)
-	c, err := s.creds.ResetTeamOneByAdmin(ctx, username, hash, s.teamOneSet(ctx, viaAccountsReset), time.Now().UTC())
-	if errors.Is(err, platformstore.ErrUserNotFound) {
+	username := strings.ToLower(strings.TrimSpace(g.Handle))
+	g.Handle = username
+	c, err := s.creds.ResetTeamOneByAdmin(ctx, g, hash, s.teamOneSet(ctx, viaAccountsReset), time.Now().UTC())
+	switch {
+	case errors.Is(err, platformstore.ErrUserNotFound):
 		slog.Default().WarnContext(ctx, "password reset refused: team #1 account has no linked platform user",
 			slog.String("username", username))
 		return errNotLinked()
+	case errors.Is(err, platformstore.ErrNotOwner), errors.Is(err, platformstore.ErrNotMember),
+		errors.Is(err, platformstore.ErrCreatorTarget), errors.Is(err, platformstore.ErrNoCreator),
+		errors.Is(err, platformstore.ErrTeamNotFound):
+		return err
 	}
 	if rerr := othersPasswordErr(ctx, username, err); rerr != nil {
 		return rerr
 	}
 	if err != nil {
-		slog.Default().ErrorContext(ctx, "reset password: control plane write failed, nothing changed",
+		slog.Default().ErrorContext(ctx, "password reset: control plane write failed, nothing changed",
 			slog.String("username", username), slog.String("err", err.Error()))
 		return status.Error(codes.Unavailable, "password not changed, try again")
 	}
@@ -253,11 +267,11 @@ func (s *Server) ResetTeamOnePassword(ctx context.Context, username, hash string
 }
 
 // LinkTeamOneAccount gives a team #1 admin created in teams mode its control-plane account before
-// the tenant row is written (AdminService.CreateAccount): a free handle gets a new platform user in
-// team #1; a handle already linked to team #1 gets the new password through the guarded set of
-// someone else's password (old sessions and tokens die; another team, an operator or the hourly cap
-// refuse it); a handle that belongs to a platform user outside team #1 is refused with
-// ALREADY_EXISTS and nothing changes. Returns the generation.
+// the tenant row is written (AdminService.CreateAccount, the master-password bootstrap): a free
+// handle gets a new platform user in team #1; a handle any platform user already has — one outside
+// team #1, or a person once in it (removed, account deleted) — is refused with ALREADY_EXISTS and
+// nothing changes: creating an account never sets an existing person's password. Returns the
+// generation.
 func (s *Server) LinkTeamOneAccount(ctx context.Context, username, hash string, super bool) (int64, error) {
 	return s.linkTeamOneAccount(ctx, username, hash, super, viaAccountsCreate)
 }
@@ -269,9 +283,9 @@ func (s *Server) linkTeamOneAccount(ctx context.Context, username, hash string, 
 		return 0, status.Error(codes.FailedPrecondition, "teams mode is off")
 	}
 	username = strings.ToLower(username)
-	c, err := s.creds.LinkTeamOneAdmin(ctx, username, hash, super, s.teamOneSet(ctx, via), time.Now().UTC())
+	c, err := s.creds.LinkTeamOneAdmin(ctx, username, hash, super, time.Now().UTC())
 	if errors.Is(err, platformstore.ErrHandleTaken) {
-		slog.Default().WarnContext(ctx, "team #1 account refused: the handle belongs to a platform user outside team #1",
+		slog.Default().WarnContext(ctx, "team #1 account refused: the handle belongs to an existing platform user",
 			slog.String("username", username))
 		return 0, status.Error(codes.AlreadyExists, "username_taken")
 	}

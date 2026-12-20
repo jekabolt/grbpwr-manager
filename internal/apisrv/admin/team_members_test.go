@@ -31,14 +31,61 @@ func TestUnitDefaultInvitePermissions(t *testing.T) {
 	for _, p := range perms {
 		got[p.Section] = p.Access
 	}
-	require.Equal(t, entity.AccessWrite, got[rbac.SectionProducts])
-	require.Equal(t, entity.AccessWrite, got[rbac.SectionOrders])
+	require.NotContains(t, got, rbac.SectionProducts, "the shop is not in the workshop grant")
+	require.NotContains(t, got, rbac.SectionOrders, "the shop is not in the workshop grant")
 	require.Equal(t, entity.AccessWrite, got[rbac.SectionDictionaries], "core sections are always granted")
 	require.NotContains(t, got, rbac.SectionAccounts, "accounts is never a default grant")
 	require.NotContains(t, got, rbac.SectionPromo, "a switched-off feature's section is not granted")
 	for s := range got {
 		require.True(t, rbac.ValidSection(s))
 	}
+}
+
+// TestUnitNewMemberGrant: one place decides a new member's rights. Today it is write everywhere;
+// the workshop grant (shared sections + workshop with costing + dictionaries, no shop, no money) is
+// one line away, and on a team without a shop both give the same set.
+func TestUnitNewMemberGrant(t *testing.T) {
+	keys := func(perms []entity.AdminPermission) []string {
+		out := make([]string, 0, len(perms))
+		for _, p := range perms {
+			require.Equal(t, entity.AccessWrite, p.Access)
+			out = append(out, p.Section)
+		}
+		return out
+	}
+	sectionKeys := func(on []feature.Key) []string {
+		var out []string
+		for _, sec := range teamSections(on) {
+			out = append(out, sec.Key)
+		}
+		return out
+	}
+	var all []feature.Key
+	for _, info := range feature.Catalog() {
+		all = append(all, info.Key)
+	}
+
+	orig := newMemberGrant
+	t.Cleanup(func() { newMemberGrant = orig })
+	// The value in force today.
+	require.Equal(t, grantWorkshop, orig, "shared + workshop with costing; no shop, no money")
+
+	newMemberGrant = grantEverything
+	require.Equal(t, sectionKeys(all), keys(DefaultInvitePermissions(all)))
+
+	for _, sec := range grantWorkshop {
+		require.True(t, rbac.ValidSection(sec), sec)
+	}
+	newMemberGrant = grantWorkshop
+	shop := keys(DefaultInvitePermissions(all))
+	for _, sec := range []string{rbac.SectionProducts, rbac.SectionOrders, rbac.SectionMembership, rbac.SectionSettings,
+		rbac.SectionAnalytics, rbac.SectionAccounting, rbac.SectionAccounts} {
+		require.NotContains(t, shop, sec)
+	}
+	require.Contains(t, shop, rbac.SectionCosting)
+	require.Equal(t, sectionKeys(feature.DefaultOn()), keys(DefaultInvitePermissions(feature.DefaultOn())),
+		"a team without a shop: the workshop grant is its whole set")
+	require.Len(t, keys(DefaultInvitePermissions(feature.DefaultOn())), 10)
 }
 
 func TestUnitInviteRef(t *testing.T) {
@@ -181,7 +228,8 @@ func TestTeamMembersFlow(t *testing.T) {
 	require.NoError(t, err)
 	var perms string
 	require.NoError(t, st.DB().Get(&perms, `SELECT permissions FROM team_invite WHERE email = 'new@x.io'`))
-	require.Contains(t, perms, `"products"`)
+	require.NotContains(t, perms, `"products"`, "the workshop grant has no shop")
+	require.Contains(t, perms, `"dictionaries"`)
 	require.NotContains(t, perms, `"accounts"`)
 
 	list, err := s.ListTeamMembers(ann, &pb_admin.ListTeamMembersRequest{})
@@ -191,6 +239,18 @@ func TestTeamMembersFlow(t *testing.T) {
 	require.Equal(t, inv.Invite.InviteRef, list.Invites[0].InviteRef)
 	for _, m := range list.Members {
 		require.Equal(t, m.Username == "ann", m.You)
+		require.False(t, m.Creator, "a team with no recorded creator marks nobody")
+		require.False(t, m.Guarded, "no recorded creator: nobody guarded (%s)", m.Username)
+	}
+	// The creator is marked in the list, for every viewer; only the creator is guarded now. The rest
+	// of the flow runs with ann as the recorded creator.
+	_, err = st.DB().Exec(`UPDATE team SET created_by = 101 WHERE id = 2`)
+	require.NoError(t, err)
+	list, err = s.ListTeamMembers(ann, &pb_admin.ListTeamMembersRequest{})
+	require.NoError(t, err)
+	for _, m := range list.Members {
+		require.Equal(t, m.Username == "ann", m.Creator, m.Username)
+		require.Equal(t, m.Username == "ann", m.Guarded, m.Username)
 	}
 
 	var before, after string
@@ -199,6 +259,54 @@ func TestTeamMembersFlow(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, st.DB().Get(&after, `SELECT token_hash FROM team_invite WHERE email = 'new@x.io'`))
 	require.NotEqual(t, before, after, "resend kills the old token")
+
+	// The invite's access changes in place: no letter, the link and its expiry stay; the list shows
+	// the rights. The request is the whole new access, owner only, inside the team's sections.
+	ref := inv.Invite.InviteRef
+	letters := func() int {
+		var n int
+		require.NoError(t, st.DB().Get(&n, `SELECT COUNT(*) FROM platform_email WHERE to_email = 'new@x.io'`))
+		return n
+	}
+	sent := letters()
+	var expBefore, expAfter, tokAfter string
+	require.NoError(t, st.DB().Get(&expBefore, `SELECT CAST(expires_at AS CHAR) FROM team_invite WHERE email = 'new@x.io'`))
+	readProducts := []*pb_admin.AdminPermission{{Section: rbac.SectionProducts, Access: pb_admin.AccessLevel_ACCESS_LEVEL_READ}}
+	_, err = s.SetTeamInviteAccess(bob, &pb_admin.SetTeamInviteAccessRequest{InviteRef: ref, Permissions: readProducts})
+	require.Equal(t, "PermissionDenied owner_only", msg(err))
+	_, err = s.SetTeamInviteAccess(ann, &pb_admin.SetTeamInviteAccessRequest{InviteRef: ref, Role: "owner", Permissions: readProducts})
+	require.Equal(t, "InvalidArgument owner_full", msg(err))
+	_, err = s.SetTeamInviteAccess(ann, &pb_admin.SetTeamInviteAccessRequest{InviteRef: ref, Role: "boss"})
+	require.Equal(t, "InvalidArgument bad_role", msg(err))
+	_, err = s.SetTeamInviteAccess(ann, &pb_admin.SetTeamInviteAccessRequest{InviteRef: ref,
+		Permissions: []*pb_admin.AdminPermission{{Section: rbac.SectionAccounts, Access: pb_admin.AccessLevel_ACCESS_LEVEL_WRITE}}})
+	require.Equal(t, "InvalidArgument "+errKeyBadSect, msg(err))
+	_, err = s.SetTeamInviteAccess(ann, &pb_admin.SetTeamInviteAccessRequest{InviteRef: "nope", Permissions: readProducts})
+	require.Equal(t, "NotFound invite_not_found", msg(err))
+	changed, err := s.SetTeamInviteAccess(ann, &pb_admin.SetTeamInviteAccessRequest{InviteRef: ref, Permissions: readProducts})
+	require.NoError(t, err)
+	require.Equal(t, "member", changed.Invite.Role)
+	require.Equal(t, ref, changed.Invite.InviteRef)
+	require.Len(t, changed.Invite.Permissions, 1)
+	require.Equal(t, rbac.SectionProducts, changed.Invite.Permissions[0].Section)
+	require.Equal(t, pb_admin.AccessLevel_ACCESS_LEVEL_READ, changed.Invite.Permissions[0].Access)
+	list, err = s.ListTeamMembers(ann, &pb_admin.ListTeamMembersRequest{})
+	require.NoError(t, err)
+	require.Len(t, list.Invites, 1)
+	require.Equal(t, changed.Invite.Permissions, list.Invites[0].Permissions)
+	require.Equal(t, sent, letters(), "an access change sends no letter")
+	require.NoError(t, st.DB().Get(&expAfter, `SELECT CAST(expires_at AS CHAR) FROM team_invite WHERE email = 'new@x.io'`))
+	require.NoError(t, st.DB().Get(&tokAfter, `SELECT token_hash FROM team_invite WHERE email = 'new@x.io'`))
+	require.Equal(t, expBefore, expAfter, "an access change keeps the expiry")
+	require.Equal(t, after, tokAfter, "an access change keeps the link")
+	// An owner invite carries no rights; the audit has one line per change.
+	owner, err := s.SetTeamInviteAccess(ann, &pb_admin.SetTeamInviteAccessRequest{InviteRef: ref, Role: "owner"})
+	require.NoError(t, err)
+	require.Equal(t, "owner", owner.Invite.Role)
+	require.Empty(t, owner.Invite.Permissions)
+	var accessAudits int
+	require.NoError(t, st.DB().Get(&accessAudits, `SELECT COUNT(*) FROM platform_audit WHERE team_id = 2 AND action = 'member_invite_access'`))
+	require.Equal(t, 2, accessAudits)
 	// Every people change is owner only: a member with accounts rights still cannot invite, resend,
 	// revoke or remove.
 	_, err = s.InviteTeamMember(bob, &pb_admin.InviteTeamMemberRequest{Email: "y@x.io", Role: "member"})
@@ -241,8 +349,7 @@ func TestTeamMembersFlow(t *testing.T) {
 	// Role change: carl becomes owner, his session dies so the new claims apply.
 	_, live, _ = b.TeamSession(ctx, "scarl000000000000000000000000000", 103, 2)
 	require.True(t, live)
-	adm.EXPECT().GetAdminByUsername(mock.Anything, "carl").Return(&entity.Admin{Username: "carl"}, nil).Once()
-	adm.EXPECT().SetAccountPermissions(mock.Anything, "carl", true, []entity.AdminPermission(nil)).Return(nil).Once()
+	adm.EXPECT().SetAccountRole(mock.Anything, "carl", true).Return(true, nil).Once()
 	_, err = s.SetTeamMemberRole(ann, &pb_admin.SetTeamMemberRoleRequest{Username: "carl", Role: "owner"})
 	require.NoError(t, err)
 	_, live, _ = b.TeamSession(ctx, "scarl000000000000000000000000000", 103, 2)
@@ -255,20 +362,18 @@ func TestTeamMembersFlow(t *testing.T) {
 	require.Equal(t, "FailedPrecondition last_owner", msg(err))
 	// A retry with the role carl already has repairs his row instead of answering "same role".
 	adm.EXPECT().GetAdminByUsername(mock.Anything, "ann").Return(&entity.Admin{Username: "ann", IsSuper: true}, nil).Once()
-	adm.EXPECT().GetAdminByUsername(mock.Anything, "carl").Return(&entity.Admin{Username: "carl"}, nil).Once()
-	adm.EXPECT().SetAccountPermissions(mock.Anything, "carl", true, []entity.AdminPermission(nil)).Return(nil).Once()
+	adm.EXPECT().SetAccountRole(mock.Anything, "carl", true).Return(true, nil).Once()
 	_, err = s.SetTeamMemberRole(ann, &pb_admin.SetTeamMemberRoleRequest{Username: "carl", Role: "owner"})
 	require.NoError(t, err)
 
-	// With carl a confirmed owner, ann may step down: a former super gets the default grant.
+	// With carl a confirmed owner, ann may step down. The role write is the super flag only: no
+	// grant, no enable (the mock is strict: no rights write, no SetAccountDisabled).
 	adm.EXPECT().GetAdminByUsername(mock.Anything, "carl").Return(&entity.Admin{Username: "carl", IsSuper: true}, nil).Once()
-	adm.EXPECT().GetAccountWithPermissions(mock.Anything, "ann").Return(&entity.AdminAccount{Admin: entity.Admin{Username: "ann", IsSuper: true}}, nil).Once()
-	adm.EXPECT().GetAdminByUsername(mock.Anything, "ann").Return(&entity.Admin{Username: "ann", IsSuper: true}, nil).Once()
-	adm.EXPECT().SetAccountPermissions(mock.Anything, "ann", false, mock.MatchedBy(func(p []entity.AdminPermission) bool { return len(p) > 0 })).Return(nil).Once()
+	adm.EXPECT().SetAccountRole(mock.Anything, "ann", false).Return(true, nil).Once()
 	_, err = s.SetTeamMemberRole(ann, &pb_admin.SetTeamMemberRoleRequest{Username: "ann", Role: "member"})
 	require.NoError(t, err)
 
 	var audits int
 	require.NoError(t, st.DB().Get(&audits, `SELECT COUNT(*) FROM platform_audit WHERE team_id = 2 AND action LIKE 'member_%'`))
-	require.Equal(t, 8, audits) // invite ×2, resend, revoke ×2, remove, role ×2 (the repair is not a change)
+	require.Equal(t, 10, audits) // invite ×2, resend, invite access ×2, revoke ×2, remove, role ×2 (the repair is not a change)
 }

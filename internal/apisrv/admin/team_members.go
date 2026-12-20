@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -46,6 +47,14 @@ func (s *Server) SetSessionInvalidator(fn func(sid string)) {
 	s.platform.invalidateSession = fn
 }
 
+// SetCredentialsInvalidator wires the edge's legacy credential-generation cache: a team #1 member
+// whose role, rights or membership changed (the store advanced their credential_gen in the same
+// transaction) has every legacy token refused on the very next call here, on other instances within
+// the cache's TTL. Called once at boot (teams mode only).
+func (s *Server) SetCredentialsInvalidator(fn func(handle string)) {
+	s.platform.invalidateCredentials = fn
+}
+
 // InviteRef is the opaque handle of an invite: first 22 chars of base64url(HMAC-SHA256(pepper,
 // "invite|"+id)). Computed on read; resolved by matching the team's open invites.
 func InviteRef(pepper string, id int64) string {
@@ -65,13 +74,36 @@ func JoinRequestRef(pepper string, id int64) string {
 	return platformstore.JoinRequestRef(pepper, id)
 }
 
-// DefaultInvitePermissions is a new member's grant (teams §3): write on every section of the
-// team's grantable set (teamSections: every section whose feature is on for the team or is core,
-// except accounts), in screen order. on is the team's switched-on features.
+// Grants a new member can start from: the sections they write in, of those the team has. nil =
+// every section of the team's grantable set.
+var (
+	grantEverything []string
+	// grantWorkshop is the people screen's "workshop" zone with the shared sections every member has
+	// and dictionaries: no shop, no money (analytics, accounting).
+	grantWorkshop = []string{
+		rbac.SectionTasks, rbac.SectionFiles, rbac.SectionContent,
+		rbac.SectionModels, rbac.SectionFittings, rbac.SectionTechCards, rbac.SectionInventory,
+		rbac.SectionProduction, rbac.SectionCosting,
+		rbac.SectionDictionaries,
+	}
+)
+
+// newMemberGrant is the one place that says what a new member gets: an invite that names no rights
+// and a join request approved by the link take it (DefaultInvitePermissions), and nothing else does.
+// A role change never grants: an owner made a member has no zones until an owner grants some.
+// Change the default here, in this one line.
+var newMemberGrant = grantWorkshop
+
+// DefaultInvitePermissions is a new member's grant (teams §3): write on every section of the team's
+// grantable set (teamSections: every section whose feature is on for the team or is core, except
+// accounts) that newMemberGrant names, in screen order. on is the team's switched-on features.
 func DefaultInvitePermissions(on []feature.Key) []entity.AdminPermission {
 	sections := teamSections(on)
 	out := make([]entity.AdminPermission, 0, len(sections))
 	for _, sec := range sections {
+		if newMemberGrant != nil && !slices.Contains(newMemberGrant, sec.Key) {
+			continue
+		}
 		out = append(out, entity.AdminPermission{Section: sec.Key, Access: entity.AccessWrite})
 	}
 	return out
@@ -154,16 +186,39 @@ func (s *Server) inviterName(ctx context.Context, p peopleCtx) string {
 	return p.handle
 }
 
+// creatorGuard: other owners never change a guarded member (role, rights, password or membership)
+// — the team's creator, and while the recorded creator is no longer live every owner (fail closed
+// until an operator records a new one). A team with no creator recorded guards nobody. The member themself and an entered operator may. The store
+// re-checks role and removal in its transaction; rights are refused here, before anything is staged.
+func creatorGuard(p peopleCtx, m platformstore.ConsoleMember) error {
+	if m.UserID == p.userID || p.w.Operator {
+		return nil
+	}
+	if m.Creator {
+		return status.Error(codes.PermissionDenied, "creator")
+	}
+	if m.Guarded() {
+		return status.Error(codes.PermissionDenied, "no_creator")
+	}
+	return nil
+}
+
 func peopleErr(ctx context.Context, op string, err error) error {
 	switch {
 	case errors.Is(err, platformstore.ErrLastOwner):
 		return status.Error(codes.FailedPrecondition, "last_owner")
+	case errors.Is(err, platformstore.ErrCreatorTarget):
+		return status.Error(codes.PermissionDenied, "creator")
+	case errors.Is(err, platformstore.ErrNoCreator):
+		return status.Error(codes.PermissionDenied, "no_creator")
 	case errors.Is(err, platformstore.ErrNotOwner):
 		return status.Error(codes.PermissionDenied, "owner_only")
 	case errors.Is(err, platformstore.ErrNotMember), errors.Is(err, platformstore.ErrUserNotFound):
 		return status.Error(codes.NotFound, "not_member")
 	case errors.Is(err, platformstore.ErrInviteNotFound):
 		return status.Error(codes.NotFound, "invite_not_found")
+	case errors.Is(err, platformstore.ErrInviteExpired):
+		return status.Error(codes.FailedPrecondition, "invite_expired")
 	case errors.Is(err, platformstore.ErrAlreadyMember):
 		return status.Error(codes.AlreadyExists, "already_member")
 	case errors.Is(err, platformstore.ErrLetterCap):
@@ -209,7 +264,9 @@ func (s *Server) inviteLink(slug, token string) string {
 	return "https://" + slug + "." + strings.ToLower(strings.TrimSpace(s.platform.cfg.BaseDomain)) + "/join#token=" + token
 }
 
-func invitePB(pepper string, inv platformstore.TeamInvite, now time.Time) *pb_admin.TeamInvite {
+// invitePB is an open invite as the screen shows it; a member invite's rights are those inside the
+// team's grantable sections (an owner invite has none: an owner has everything).
+func invitePB(pepper string, sections []rbac.SectionInfo, inv platformstore.TeamInvite, now time.Time) *pb_admin.TeamInvite {
 	st := "pending"
 	switch {
 	case inv.Bounced: // its letter did not reach the address (X6); the fix is a new invite
@@ -217,15 +274,23 @@ func invitePB(pepper string, inv platformstore.TeamInvite, now time.Time) *pb_ad
 	case !inv.ExpiresAt.After(now):
 		st = "expired"
 	}
-	return &pb_admin.TeamInvite{
-		InviteRef: InviteRef(pepper, inv.ID),
-		Email:     inv.Email,
-		Role:      inv.Role,
-		SentAt:    timestamppb.New(inv.SentAt),
-		ExpiresAt: timestamppb.New(inv.ExpiresAt),
-		Status:    st,
-		Name:      inv.Name,
+	out := &pb_admin.TeamInvite{
+		InviteRef:   InviteRef(pepper, inv.ID),
+		Email:       inv.Email,
+		Role:        inv.Role,
+		SentAt:      timestamppb.New(inv.SentAt),
+		ExpiresAt:   timestamppb.New(inv.ExpiresAt),
+		Status:      st,
+		Name:        inv.Name,
+		Permissions: []*pb_admin.AdminPermission{},
 	}
+	if inv.Role != roleOwner {
+		// Stored by this server as JSON rows; unknown sections and levels are dropped as on accept.
+		if _, perms, err := platformauth.InvitePermissions(inv.Permissions, inv.Role); err == nil {
+			out.Permissions = grantsPB(sections, perms)
+		}
+	}
+	return out
 }
 
 // accountsReadAccess is the gate ListTeamMembers had at the edge while it was rd(accounts), kept
@@ -317,6 +382,8 @@ func (s *Server) ListTeamMembers(ctx context.Context, _ *pb_admin.ListTeamMember
 			Name:           platformstore.DisplayName(m.FirstName, m.LastName),
 			PublicUsername: m.Username(),
 			AvatarUrl:      s.avatarURL(m.AvatarSHA.String),
+			Creator:        m.Creator,
+			Guarded:        m.Guarded(),
 		}
 		if m.Role != roleOwner {
 			tm.Permissions = grantsPB(sections, grants[strings.ToLower(m.Handle)])
@@ -328,7 +395,7 @@ func (s *Server) ListTeamMembers(ctx context.Context, _ *pb_admin.ListTeamMember
 	}
 	s.setPasswordFlags(ctx, p, members, out.Members)
 	for _, inv := range invites {
-		out.Invites = append(out.Invites, invitePB(s.platform.cfg.TokenPepper, inv, now))
+		out.Invites = append(out.Invites, invitePB(s.platform.cfg.TokenPepper, sections, inv, now))
 	}
 	for _, req := range requests {
 		out.JoinRequests = append(out.JoinRequests, &pb_admin.TeamJoinRequest{
@@ -412,7 +479,7 @@ type joinRequestAdmins interface {
 }
 
 func (s *Server) stageJoinRequest(ctx context.Context, m platformstore.JoinMember, perms []entity.AdminPermission) error {
-	// An owner is a super admin with no rows, the way EnsureAdmin stages one for SetTeamMemberRole.
+	// An owner is a super admin with no rows, the way MirrorRole writes one for SetTeamMemberRole.
 	super := m.Role == roleOwner
 	if super {
 		perms = nil
@@ -582,7 +649,7 @@ func (s *Server) InviteTeamMember(ctx context.Context, req *pb_admin.InviteTeamM
 		detail["grants"] = grantsDetail(grants)
 	}
 	s.peopleAudit(ctx, p, "member_invite", detail)
-	return &pb_admin.InviteTeamMemberResponse{Invite: invitePB(s.platform.cfg.TokenPepper, inv, now)}, nil
+	return &pb_admin.InviteTeamMemberResponse{Invite: invitePB(s.platform.cfg.TokenPepper, teamSections(p.w.Features), inv, now)}, nil
 }
 
 // openInvite resolves an invite_ref against the team's open invites.
@@ -621,6 +688,56 @@ func (s *Server) RevokeTeamInvite(ctx context.Context, req *pb_admin.RevokeTeamI
 	}
 	s.peopleAudit(ctx, p, "member_invite_revoke", map[string]string{"email": inv.Email})
 	return &pb_admin.RevokeTeamInviteResponse{}, nil
+}
+
+// SetTeamInviteAccess changes a pending invite's role and rights without a letter: the link, its
+// expiry, the sender and the name stay. InviteTeamMember's rules: an owner or an entered operator,
+// rights inside the team's grantable sections. The request is the whole new access: the role (""
+// = member) and, for a member, the full set of rights (none = no section); an owner invite takes no
+// rights (owner_full). Pending only: accepted or revoked → invite_not_found, expired →
+// invite_expired (resend it first). A join already under way finishes with what is saved here: the
+// accept stages the member's row again when the invite changed after it staged (AcceptInvite).
+func (s *Server) SetTeamInviteAccess(ctx context.Context, req *pb_admin.SetTeamInviteAccessRequest) (*pb_admin.SetTeamInviteAccessResponse, error) {
+	if !s.teamsOn() {
+		return nil, errTeamsOff()
+	}
+	p, err := s.changer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	role := strings.ToLower(strings.TrimSpace(req.GetRole()))
+	if role == "" {
+		role = roleMember
+	}
+	if role != roleOwner && role != roleMember {
+		return nil, status.Error(codes.InvalidArgument, "bad_role")
+	}
+	sections := teamSections(p.w.Features)
+	var grants []entity.AdminPermission
+	if role == roleOwner {
+		if len(req.GetPermissions()) > 0 {
+			return nil, status.Error(codes.InvalidArgument, "owner_full")
+		}
+	} else if grants, err = teamGrants(sections, req.GetPermissions()); err != nil {
+		return nil, err
+	}
+	perms, err := permissionsJSON(grants)
+	if err != nil {
+		return nil, peopleErr(ctx, "permissions", err)
+	}
+	inv, err := s.openInvite(ctx, p, req.GetInviteRef())
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	out, err := s.platform.store.SetInviteAccess(ctx, platformstore.InviteAccessParams{
+		TeamID: p.w.Team.ID, InviteID: inv.ID, Role: role, Permissions: perms, Actor: p.actor(), Now: now,
+	})
+	if err != nil {
+		return nil, peopleErr(ctx, "invite access", err)
+	}
+	s.peopleAudit(ctx, p, "member_invite_access", map[string]string{"email": inv.Email, "role": role, "grants": grantsDetail(grants)})
+	return &pb_admin.SetTeamInviteAccessResponse{Invite: invitePB(s.platform.cfg.TokenPepper, sections, out, now)}, nil
 }
 
 // ResendTeamInvite sends an open invite again with a new link (the old one dies) and a new expiry.
@@ -692,6 +809,16 @@ func (s *Server) dropSessions(sids []string) {
 	}
 }
 
+// dropChange refuses at the edge what a member change ended in its transaction: the revoked sids
+// and, for a team #1 member, the legacy tokens of the old credential generation (they carry no
+// session, so the cached generation is dropped by handle).
+func (s *Server) dropChange(ch platformstore.MemberChange) {
+	s.dropSessions(ch.RevokedSessions)
+	if s.platform.invalidateCredentials != nil && ch.Handle != "" {
+		s.platform.invalidateCredentials(ch.Handle)
+	}
+}
+
 // mirrorOwners are the team's active owners (other than target) whose admins row in the team
 // database is confirmed super and enabled: only they count as the owner left behind when an owner
 // is demoted or removed.
@@ -742,28 +869,42 @@ func (s *Server) RemoveTeamMember(ctx context.Context, req *pb_admin.RemoveTeamM
 	if err != nil {
 		return nil, err
 	}
+	if err := creatorGuard(p, m); err != nil {
+		return nil, err
+	}
+	if err := s.removeMember(ctx, p, m); err != nil {
+		return nil, err
+	}
+	return &pb_admin.RemoveTeamMemberResponse{}, nil
+}
+
+// removeMember removes member m (p is a changer, creatorGuard passed): membership removed and team
+// sessions revoked in one transaction, the admins row disabled, the edge cache dropped, audited.
+func (s *Server) removeMember(ctx context.Context, p peopleCtx, m platformstore.ConsoleMember) error {
 	params, err := s.change(ctx, p, m)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	ch, err := s.platform.store.RemoveMember(ctx, params)
 	if err != nil {
-		return nil, peopleErr(ctx, "remove member", err)
+		return peopleErr(ctx, "remove member", err)
 	}
-	s.dropSessions(ch.RevokedSessions)
+	s.dropChange(ch)
 	// Membership and sessions are already gone (the edge refuses them); the admins row is the
 	// team database's mirror, so a failure here is logged, not returned.
 	if err := teamsync.DisableAdmin(ctx, s.repo.Admin(), ch.Handle); err != nil {
 		slog.Default().ErrorContext(ctx, "team members: disable admin", slog.String("err", err.Error()))
 	}
+	s.invalidateAccountAuth(ch.Handle)
 	s.peopleAudit(ctx, p, "member_remove", map[string]string{"handle": ch.Handle})
-	return &pb_admin.RemoveTeamMemberResponse{}, nil
+	return nil
 }
 
 // SetTeamMemberRole changes a member's role (owner only). Never leaves the team without a working
 // owner. The member's team sessions are revoked so the new claims apply on the next sign-in. The
-// team-side admins row is written after the control plane: a call with the role the member
-// already has re-writes that row, so a retry after a failed mirror repairs it.
+// team-side admins row takes the role after the control plane: a call with the role the member
+// already has writes the super flag again, so a retry after a failed mirror repairs it. It never
+// enables the row and never writes rights.
 func (s *Server) SetTeamMemberRole(ctx context.Context, req *pb_admin.SetTeamMemberRoleRequest) (*pb_admin.SetTeamMemberRoleResponse, error) {
 	if !s.teamsOn() {
 		return nil, errTeamsOff()
@@ -780,31 +921,42 @@ func (s *Server) SetTeamMemberRole(ctx context.Context, req *pb_admin.SetTeamMem
 	if err != nil {
 		return nil, err
 	}
+	if err := creatorGuard(p, m); err != nil {
+		return nil, err
+	}
+	if err := s.setRole(ctx, p, m, role); err != nil {
+		return nil, err
+	}
+	return &pb_admin.SetTeamMemberRoleResponse{}, nil
+}
+
+// setRole sets member m's role (p is a changer, creatorGuard passed): the control plane (never the
+// last working owner; sessions revoked), then the admins row, audited when the role changed.
+func (s *Server) setRole(ctx context.Context, p peopleCtx, m platformstore.ConsoleMember, role string) error {
 	params, err := s.change(ctx, p, m)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	ch, err := s.platform.store.SetMemberRole(ctx, params, role)
 	if err != nil {
-		return nil, peopleErr(ctx, "set role", err)
+		return peopleErr(ctx, "set role", err)
 	}
-	s.dropSessions(ch.RevokedSessions)
-	var perms []entity.AdminPermission
-	if role == roleMember {
-		// The admins row keeps the grants it had; a former owner (super, no rows) gets the default.
-		if acc, err := s.repo.Admin().GetAccountWithPermissions(ctx, ch.Handle); err == nil && acc != nil {
-			perms = acc.Permissions
-		}
-		if len(perms) == 0 {
-			perms = DefaultInvitePermissions(p.w.Features)
-		}
+	s.dropChange(ch)
+	// The admins row takes the role only (teamsync.MirrorRole): a promotion drops the rights, a step
+	// down grants none (the member has no zones until an owner grants some), and the row is never
+	// turned on here, so a row an access write staged, a removal or a manual disable turned off stays
+	// off.
+	err = teamsync.MirrorRole(ctx, s.repo.Admin(), ch.Handle, role == roleOwner)
+	s.invalidateAccountAuth(ch.Handle)
+	if err != nil {
+		slog.Default().ErrorContext(ctx, "team members: mirror role", slog.String("err", err.Error()))
+		return status.Error(codes.Internal, "internal error")
 	}
-	if err := teamsync.EnsureAdmin(ctx, s.repo.Admin(), ch.Handle, role == roleOwner, perms); err != nil {
-		slog.Default().ErrorContext(ctx, "team members: ensure admin", slog.String("err", err.Error()))
-		return nil, status.Error(codes.Internal, "internal error")
+	if err := s.refence(ctx, ch.Handle, s.memberPlane(ctx, p, m)); err != nil {
+		return err
 	}
 	if m.Role != role {
 		s.peopleAudit(ctx, p, "member_role", map[string]string{"handle": ch.Handle, "role": role})
 	}
-	return &pb_admin.SetTeamMemberRoleResponse{}, nil
+	return nil
 }
