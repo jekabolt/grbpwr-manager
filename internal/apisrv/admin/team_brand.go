@@ -341,6 +341,9 @@ func (s *Server) memberPlane(ctx context.Context, p peopleCtx, m platformstore.C
 				TeamID: p.w.Team.ID, UserID: m.UserID, Actor: p.actor(), Now: time.Now().UTC(),
 			}, stage)
 		},
+		resettle: func() (platformstore.MemberChange, error) {
+			return s.platform.store.RevokeRightsSessions(ctx, m.UserID, p.w.Team.ID, time.Now().UTC())
+		},
 		role: func() (string, bool, error) {
 			members, err := s.platform.store.TeamMembers(ctx, p.w.Team.ID)
 			if err != nil {
@@ -364,6 +367,9 @@ type accessPlane struct {
 	revoke func(stage func() error) (platformstore.MemberChange, error)
 	// role reads the target's membership afresh: member=false when it is no longer active.
 	role func() (role string, member bool, err error)
+	// resettle ends and marks the target's team sessions again after the row is back on (D1): a token
+	// swapped while the rights were moving dies and swaps for the settled ones. Nil: nothing.
+	resettle func() (platformstore.MemberChange, error)
 }
 
 // stageFailed carries a failed admins row write out of the control-plane transaction it ran in.
@@ -383,11 +389,13 @@ func (e stageFailed) Unwrap() error { return e.err }
 //  3. The row is enabled: a sign-in now mints the new rights only.
 //  4. The membership is read again: a removal that committed after (2) may have disabled the row
 //     before (3) enabled it, so a member gone by now is disabled again.
+//  5. The member's team sessions end once more, marked (D1, RevokeRightsSessions): a token swapped
+//     (RefreshTeamSession) while the rights were moving dies and swaps for the settled ones.
 //
 // A refusal in (1) writes nothing: a guarded target (the creator; an owner — a promotion that
 // committed after the caller read the member, whose own mirror write keeps the owner's row) is never
 // left disabled by another person's request. A failure after the stage returns its refusal with the
-// row left disabled; a retry repeats 1–4 (each idempotent) and ends enabled. No path writes back a
+// row left disabled; a retry repeats 1–5 (each idempotent) and ends enabled. No path writes back a
 // value read before (1).
 //
 // What stays: a sign-in already in flight that read the row before (1) and opens its session after
@@ -433,6 +441,14 @@ func (s *Server) applyAccess(ctx context.Context, handle string, perms []entity.
 			return platformstore.MemberChange{}, internal("membership", err)
 		}
 		return platformstore.MemberChange{}, status.Error(codes.NotFound, "not_member")
+	}
+	// (5) after the last write
+	if plane.resettle != nil {
+		again, err := plane.resettle()
+		if err != nil {
+			return platformstore.MemberChange{}, peopleErr(ctx, "revoke sessions", err)
+		}
+		s.dropChange(again)
 	}
 	return ch, nil
 }

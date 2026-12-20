@@ -111,6 +111,27 @@ SELECT ?, id, 2, 'team', credential_gen FROM platform_user WHERE id = ?`, sid, e
 		}
 	})
 
+	// A sections change's last write (after the row is back on) ends a session swapped in between.
+	t.Run("sections change: the last write ends a session swapped in between", func(t *testing.T) {
+		e := setup(t)
+		sid := marked(t, e) // the toggle's stage + revoke
+		n++
+		swapped := sid32('s', n)
+		if _, ok, err := e.st.RefreshTeamSession(ctx, sid, swapped, e.bob, 2, now); err != nil || !ok {
+			t.Fatalf("swap in between: ok=%v err=%v", ok, err)
+		}
+		ch, err := e.st.RevokeRightsSessions(ctx, e.bob, 2, now)
+		if err != nil || len(ch.RevokedSessions) != 1 || ch.RevokedSessions[0] != swapped {
+			t.Fatalf("last write: %v %v", ch.RevokedSessions, err)
+		}
+		if countRows(t, e.st, `SELECT COUNT(*) FROM user_session WHERE sid = ? AND revoked_at IS NOT NULL AND rights_revoked_at IS NOT NULL`, swapped) != 1 {
+			t.Fatal("the in-between session is not ended and marked")
+		}
+		if !swaps(t, e, swapped) {
+			t.Fatal("the in-between session does not swap again")
+		}
+	})
+
 	// A role change's last write (after the mirror) ends a session swapped in between, owner or not.
 	t.Run("role change: the last write ends a session swapped in between", func(t *testing.T) {
 		e := setup(t)
