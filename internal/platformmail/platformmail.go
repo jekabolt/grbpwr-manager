@@ -466,7 +466,7 @@ type need int
 const (
 	needNothing need = iota // a notice: no link, no code (operator_alert)
 	needLink                // the link it prints as its button (and the code beside it, if any)
-	needCode                // the code it prints, no link (operator_setup, email_add)
+	needCode                // the code it prints, no link (operator_setup, email_add, join_code)
 )
 
 // letterKind is one kind of letter: what it needs to be sent and how long its way in lives. expiry 0
@@ -483,7 +483,7 @@ type letterKind struct {
 // stays pending for the new one instead of being marked failed.
 var letterTable = map[string]letterKind{
 	KindVerify:          {needLink, 24 * time.Hour},
-	KindJoinCode:        {needLink, 24 * time.Hour},
+	KindJoinCode:        {needCode, 24 * time.Hour},
 	KindReset:           {needLink, time.Hour},
 	KindRestore:         {needLink, time.Hour},
 	KindInvite:          {needLink, 7 * 24 * time.Hour},

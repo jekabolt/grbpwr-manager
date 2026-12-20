@@ -276,10 +276,9 @@ func (s *Service) letter(purpose, email string, ttl time.Duration, now time.Time
 		case PurposeVerify:
 			l.Link = s.rootURL("/confirm", "token", tok)
 		case PurposeVerifyJoin:
+			// Code only: the person types it on the join page they are still on. A link to the
+			// team's /join would open without the shared link's key and read «link expired».
 			l.Template = "join_code"
-			if team != nil {
-				l.Link = platformurl.Workspace(s.base, team.Slug, platformurl.Path("join"), nil, "")
-			}
 		case PurposeReset:
 			l.Link = s.rootURL("/reset", "token", tok)
 		case PurposeRestore:

@@ -38,8 +38,10 @@ func TestPlatformAuthAddressStyles(t *testing.T) {
 	}
 	_, letter, err := s.letter(PurposeVerifyJoin, "person@example.test", time.Hour, time.Now())(7,
 		&platformstore.TeamBrief{ID: 1, Slug: "grbpwr", Name: "GRBPWR"})
-	if err != nil || letter.Link != "https://beta.lekalo.studio/grbpwr/join" {
-		t.Fatalf("path join letter = %q, %v", letter.Link, err)
+	// The join code letter is the code alone in either style: a link to the team's /join opens
+	// without the shared link's key and reads «link expired».
+	if err != nil || letter.Template != "join_code" || letter.Code == "" || letter.Link != "" {
+		t.Fatalf("join code letter = %q, code set %t, link %q, %v", letter.Template, letter.Code != "", letter.Link, err)
 	}
 }
 
@@ -118,9 +120,13 @@ func (j *joinTeam) joinCode(to string) string {
 ORDER BY id DESC LIMIT 1`, to); err != nil {
 		j.t.Fatalf("no join_code letter to %s: %v", to, err)
 	}
-	var p struct{ Code string }
+	var p struct{ Code, Link string }
 	if err := json.Unmarshal(payload, &p); err != nil || p.Code == "" {
 		j.t.Fatalf("join_code letter without a code (%v)", err)
+	}
+	// The code alone: a link to the team's /join opens without the shared link's key («link expired»).
+	if p.Link != "" {
+		j.t.Fatalf("join_code letter carries a link %q, want the code alone", p.Link)
 	}
 	return p.Code
 }

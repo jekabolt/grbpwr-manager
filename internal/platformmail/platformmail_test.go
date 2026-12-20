@@ -48,19 +48,19 @@ func TestRenderLetters(t *testing.T) {
 		want    []string
 	}{
 		{KindVerify, Payload{Code: "482913", Link: "https://beta.lekalo.studio/confirm#token=abc", Slug: "atelier"},
-			"482 913 · confirm email", []string{"482 913", "confirm#token=abc", "atelier.beta.lekalo.studio"}},
+			"482 913 · confirm email", []string{"482 913", "confirm#token=abc", "beta.lekalo.studio/atelier"}},
 		{KindReset, Payload{Code: "731054", Link: "https://beta.lekalo.studio/reset#token=def"},
 			"731 054 · reset password", []string{"731 054", "reset#token=def"}},
 		{KindInvite, Payload{TeamName: "Atelier & Co", From: "anna", Link: "https://beta.lekalo.studio/join#token=ghi"},
 			"join Atelier & Co", []string{"join#token=ghi", "invited by anna", "Atelier & Co"}},
-		{KindJoinCode, Payload{Code: "182736", TeamName: "Atelier Anna", Slug: "atelier-anna", Link: "https://atelier-anna.beta.lekalo.studio/join"},
-			"182 736 · join Atelier Anna", []string{"182 736", "Atelier Anna", "return to join"}},
+		{KindJoinCode, Payload{Code: "182736", TeamName: "Atelier Anna", Slug: "atelier-anna"},
+			"182 736 · join Atelier Anna", []string{"182 736", "Atelier Anna", "valid 24 h"}},
 		{KindJoinRequest, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Email: "joiner@example.com", Link: "https://atelier-anna.beta.lekalo.studio/workspace#people"},
 			"join request · Atelier Anna", []string{"Atelier Anna", "joiner@example.com", "review requests"}},
 		{KindJoinApproved, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Link: "https://atelier-anna.beta.lekalo.studio/"},
 			"Atelier Anna · joined", []string{"Atelier Anna", "open workspace"}},
 		{KindTeamRequest, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Email: "anna@example.com", Link: "https://console.beta.lekalo.studio/"},
-			"new team · Atelier Anna", []string{"Atelier Anna", "atelier-anna.beta.lekalo.studio", "anna@example.com", "console.beta.lekalo.studio"}},
+			"new team · Atelier Anna", []string{"Atelier Anna", "beta.lekalo.studio/atelier-anna", "anna@example.com", "console.beta.lekalo.studio"}},
 		{KindTeamApproved, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Link: "https://atelier-anna.beta.lekalo.studio/"},
 			"Atelier Anna · approved", []string{"open workspace", "https://atelier-anna.beta.lekalo.studio/"}},
 		{KindRestore, Payload{Code: "120934", Link: "https://beta.lekalo.studio/restore#token=jkl", Until: &until, Deleted: &deleted},
@@ -89,6 +89,31 @@ func TestRenderLetters(t *testing.T) {
 		if !strings.Contains(m.HTML, strings.ReplaceAll(c.p.Link, "&", "&amp;")) || !strings.Contains(m.HTML, "beta.lekalo.studio") {
 			t.Fatalf("%s html misses the link or base:\n%s", c.kind, m.HTML)
 		}
+	}
+	// The join code letter is the code alone: the person types it on the join page they are on. A
+	// link in the payload (a row queued before this) is not printed either: it led to /join without
+	// the shared link's key, which reads «link expired».
+	for _, p := range []Payload{
+		{Code: "182736", TeamName: "Atelier Anna", Slug: "atelier-anna"},
+		{Code: "182736", TeamName: "Atelier Anna", Slug: "atelier-anna", Link: "https://beta.lekalo.studio/atelier-anna/join"},
+	} {
+		jc, err := tpl.render(KindJoinCode, p, "beta.lekalo.studio")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, banned := range []string{"return to join", "/join", "<a "} {
+			if strings.Contains(jc.Text, banned) || strings.Contains(jc.HTML, banned) {
+				t.Fatalf("join code letter carries %q:\n%s\n%s", banned, jc.Text, jc.HTML)
+			}
+		}
+		if !strings.Contains(jc.HTML, "182 736") || !strings.Contains(jc.HTML, "Atelier Anna") {
+			t.Fatalf("join code letter html misses the code or the team:\n%s", jc.HTML)
+		}
+	}
+	// It goes out on its code, with or without a link; without a code it does not.
+	if !sendable(KindJoinCode, Payload{Code: "182736"}) || !sendable(KindJoinCode, Payload{Code: "182736", Link: "l"}) ||
+		sendable(KindJoinCode, Payload{Link: "l"}) {
+		t.Fatal("join code letter: sendable must follow the code, not the link")
 	}
 	// html escapes the team name.
 	m, _ := tpl.render(KindInvite, Payload{TeamName: "<b>x</b>", Link: "https://x/join#token=1"}, "x")
@@ -124,7 +149,7 @@ func TestLetterLines(t *testing.T) {
 		want bool
 	}{
 		{KindVerify, Payload{Code: "482913", Link: "l"}, true},
-		{KindJoinCode, Payload{Code: "182736", TeamName: "Atelier Anna", Slug: "atelier-anna", Link: "l"}, true},
+		{KindJoinCode, Payload{Code: "182736", TeamName: "Atelier Anna", Slug: "atelier-anna"}, true},
 		{KindInvite, Payload{TeamName: "Atelier Anna", Link: "l"}, true},
 		{KindReset, Payload{Code: "731054", Link: "l"}, true},
 		{KindRestore, Payload{Code: "120934", Link: "l", Until: &until}, true},
