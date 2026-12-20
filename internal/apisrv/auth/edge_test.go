@@ -307,6 +307,9 @@ func TestEdgeSuspendedTeamIsReadOnly(t *testing.T) {
 	tok := teamToken(t, srv, authjwt.TeamClaims{TeamID: 7, Audience: authjwt.AudTeam, Super: true})
 	reads, writes := 0, 0
 	for _, m := range adminMethods() {
+		if rbac.ConsoleOnly(m) {
+			continue // no team sign-in opens these at all (edge_console_only_test.go)
+		}
 		access, _ := rbac.Access(m)
 		ctx, err := callAdmin(srv, m, tok, acmeOrigin)
 		if access == entity.AccessRead {

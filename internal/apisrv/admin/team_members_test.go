@@ -215,9 +215,9 @@ func TestTeamMembersFlow(t *testing.T) {
 	require.NoError(t, st.DB().Get(&payload, `SELECT payload FROM platform_email WHERE to_email = 'new@x.io' ORDER BY id DESC LIMIT 1`))
 	require.Contains(t, payload, "https://acme.beta.lekalo.studio/join#token=")
 	require.NotContains(t, payload, `"code"`)
-	// No name set: the letter is «from» the handle.
-	require.Contains(t, payload, `"from": "ann"`)
-	// With a name set, the letter is «from» the name, not the handle.
+	// No name set: the letter has no «invited by» at all — never the login or the handle.
+	require.NotContains(t, payload, `"from"`)
+	// With a name set, the letter is «invited by» the name.
 	_, err = st.DB().Exec(`UPDATE platform_user SET first_name = 'Ann', last_name = 'Tester' WHERE id = 101`)
 	require.NoError(t, err)
 	named, err := s.InviteTeamMember(ann, &pb_admin.InviteTeamMemberRequest{Email: "named@x.io", Role: "member"})

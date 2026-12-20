@@ -588,9 +588,17 @@ type errorMessage struct {
 // resolves (teams mode) and its account is enabled. It guards /statusz and the grpc-gateway mount
 // /api/admin — there the gateway calls the gRPC server over loopback, where
 // UnaryAdminAuthInterceptor runs the whole chain (status, origin, session, feature, RBAC).
+// In teams mode a console token passes only to the AI providers panel's six routes
+// (consoleTokenToPanel); guard then runs the console chain on them.
 func (s *Server) WithAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := strings.TrimPrefix(r.Header.Get(AuthMetadataKey), "Bearer ")
+		// The AI providers panel is the console's (accounts-flow lane G): its console token passes
+		// on to guard, which checks it whole. See consoleTokenToPanel.
+		if s.consoleTokenToPanel(r, token) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if err := s.authenticate(r.Context(), token); err != nil {
 			// Return a constant message to the (anonymous) caller; the raw jwx error
 			// distinguishes expired vs bad-signature vs audience-mismatch and is an

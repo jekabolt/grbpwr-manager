@@ -115,7 +115,7 @@ func (s *Server) SendTeamMemberPasswordReset(ctx context.Context, req *pb_admin.
 	_, err = s.platform.store.SendMemberReset(ctx, platformstore.MemberPasswordParams{
 		TeamID: p.w.Team.ID, UserID: m.UserID, Actor: p.actor(), Now: now,
 		MaxPerHour: platformauth.MaxOwnerResetLettersHr,
-		Letter:     platformauth.ResetLetter(s.platform.cfg, m.Email.String, p.w.Team.Slug, now),
+		Letter:     platformauth.ResetLetter(s.platform.cfg, m.Email.String, p.w.Team.Slug, p.w.Team.Name, now),
 		IP:         middleware.GetClientIP(ctx), Operator: p.w.Operator,
 	})
 	if err != nil {
@@ -147,7 +147,7 @@ func (s *Server) SetTeamMemberPassword(ctx context.Context, req *pb_admin.SetTea
 	}
 	ch, err := s.platform.store.SetMemberPassword(ctx, platformstore.MemberPasswordParams{
 		TeamID: p.w.Team.ID, UserID: m.UserID, Actor: p.actor(), Now: time.Now().UTC(),
-		Hash: hash, From: s.inviterName(ctx, p), Link: s.teamHomeLink(p.w.Team.Slug),
+		Hash: hash, From: s.inviteSigner(ctx, p), Link: s.teamHomeLink(p.w.Team.Slug),
 		IP: middleware.GetClientIP(ctx), Operator: p.w.Operator,
 	})
 	if err != nil {

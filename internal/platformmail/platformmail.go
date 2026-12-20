@@ -25,6 +25,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	netmail "net/mail"
 	"strings"
 	texttemplate "text/template"
 	"time"
@@ -112,8 +113,23 @@ func New(db *sqlx.DB, sender Sender, cfg Config) (*Worker, error) {
 		return nil, err
 	}
 	cfg.BaseDomain = strings.ToLower(strings.Trim(strings.TrimSpace(cfg.BaseDomain), "./"))
-	cfg.From = strings.TrimSpace(cfg.From)
+	cfg.From = senderFrom(cfg.From)
 	return &Worker{db: db, sender: sender, cfg: cfg, tpl: tpl, now: time.Now, interval: defaultInterval}, nil
+}
+
+// SenderName is the name the inbox shows for a PLATFORM_MAIL_FROM that carries only an address.
+const SenderName = "lekalo"
+
+// senderFrom is the letters' From: PLATFORM_MAIL_FROM as set when it names a sender, else the bare
+// address under SenderName ("no-reply@lekalo.studio" → "lekalo <no-reply@lekalo.studio>"), so the
+// inbox shows "lekalo" and never "no-reply". A value that does not parse is left as it is.
+func senderFrom(from string) string {
+	from = strings.TrimSpace(from)
+	a, err := netmail.ParseAddress(from)
+	if err != nil || a.Name != "" {
+		return from
+	}
+	return SenderName + " <" + a.Address + ">"
 }
 
 // SetClock replaces the clock (tests).
@@ -444,7 +460,13 @@ type letterData struct {
 	Event string
 	// Groups are the task letters' blocks.
 	Groups []TaskGroup
+	// Ignore adds the «not expecting this? ignore it» line above the footer (ignoreLine).
+	Ignore bool
 }
+
+// ignoreLine: the letters someone may ask for with another person's address (sign-up and join
+// codes, invites, resets, restores) end with «not expecting this? ignore it».
+var ignoreLine = map[string]bool{KindVerify: true, KindJoinCode: true, KindInvite: true, KindReset: true, KindRestore: true}
 
 // day renders a date as the letters show it: "dec 19" (UTC).
 func day(t *time.Time) string {
@@ -570,6 +592,7 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 			d.Subject = "due tomorrow · " + p.Event
 		}
 	}
+	d.Ignore = ignoreLine[kind]
 	var hb, tb bytes.Buffer
 	if err := h.ExecuteTemplate(&hb, "layout", d); err != nil {
 		return Message{}, fmt.Errorf("platformmail: render %s html: %w", kind, err)

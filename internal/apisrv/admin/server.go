@@ -6,12 +6,9 @@ import (
 	"github.com/shopspring/decimal"
 	"golang.org/x/sync/singleflight"
 	"log/slog"
-	"net/http"
 	"sync"
 	"time"
 
-	"github.com/jekabolt/grbpwr-manager/internal/aiprov/keyring"
-	"github.com/jekabolt/grbpwr-manager/internal/aiprov/registry"
 	"github.com/jekabolt/grbpwr-manager/internal/aiprov/router"
 	"github.com/jekabolt/grbpwr-manager/internal/analytics/ga4mp"
 	"github.com/jekabolt/grbpwr-manager/internal/auth/pwhash"
@@ -230,16 +227,10 @@ type Server struct {
 	// designVideoRoute — the live video route (B-32): the `video.generate` row's Kling slug and the
 	// reserve per clip. nil = no video route wired (the table's default reserve, Kling's default slug).
 	designVideoRoute func() designgen.VideoRoute
-	// aiReg, aiKeyRing, aiProbeClient, aiReconcile — the admin → AI providers panel
-	// (ai_providers.go, SetAIProviders). aiReg nil = not wired: the five RPCs refuse with
-	// FailedPrecondition. A nil/disabled aiKeyRing refuses to store a key and says which variable
-	// is missing.
-	aiReg         *registry.Registry
-	aiKeyRing     *keyring.Ring
-	aiProbeClient *http.Client
-	// aiReconcile starts one provider's cost fetch after an accepted admin-key save. Nil means the
-	// worker is intentionally disabled; the handler then has no detached side effect.
-	aiReconcile func(context.Context, string)
+	// aiWired — the admin → AI providers panel's registry, key ring, probe client and cost worker
+	// (SetAIProviders). Read only by the panel layer (ai_panel.go), never by a handler: the registry
+	// opens stored keys and the ring unseals them. ai_panel_test.go pins it.
+	aiWired AIProvidersWiring
 	// memberPasswordRuns / memberPasswordHooks — an owner's password actions on a member
 	// (team_member_password.go). The guard's zero value works; nil hooks drop only the sessions.
 	memberPasswordRuns  memberPasswordGuard

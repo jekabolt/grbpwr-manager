@@ -170,20 +170,15 @@ func (s *Server) people(ctx context.Context) (peopleCtx, error) {
 	return p, nil
 }
 
-// inviterName is the «from» of an invite letter: the inviter's first + last name, else their
-// @username, else the handle. A failed profile read falls back to the handle, never fails the invite.
-func (s *Server) inviterName(ctx context.Context, p peopleCtx) string {
+// inviteSigner is the «invited by» of an invite letter (and the «by» of a password-set letter): the
+// caller's first + last name only. No name, or a failed profile read, gives "" (an invite leaves the
+// line out, a password-set letter names the team) — a letter never shows a login or handle.
+func (s *Server) inviteSigner(ctx context.Context, p peopleCtx) string {
 	prof, err := s.platform.store.Profile(ctx, p.userID)
 	if err != nil {
-		return p.handle
+		return ""
 	}
-	if name := platformstore.DisplayName(prof.FirstName, prof.LastName); name != "" {
-		return name
-	}
-	if prof.PublicUsername != "" {
-		return prof.PublicUsername
-	}
-	return p.handle
+	return platformstore.DisplayName(prof.FirstName, prof.LastName)
 }
 
 // creatorGuard: other owners never change a guarded member (role, rights, password or membership)
@@ -630,7 +625,7 @@ func (s *Server) InviteTeamMember(ctx context.Context, req *pb_admin.InviteTeamM
 		return nil, peopleErr(ctx, "token", err)
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	from := s.inviterName(ctx, p)
+	from := s.inviteSigner(ctx, p)
 	inv, err := s.platform.store.UpsertInvite(ctx, platformstore.InviteParams{
 		TeamID: p.w.Team.ID, Email: email, Role: role, Permissions: perms, KeepPermissions: !named, TokenHash: hash,
 		Name:      platformstore.DisplayName(first, last),
@@ -759,7 +754,7 @@ func (s *Server) ResendTeamInvite(ctx context.Context, req *pb_admin.ResendTeamI
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	link := s.inviteLink(p.w.Team.Slug, token)
-	from := s.inviterName(ctx, p)
+	from := s.inviteSigner(ctx, p)
 	if err := s.platform.store.ResendInvite(ctx, platformstore.ResendParams{
 		TeamID: p.w.Team.ID, InviteID: inv.ID, Actor: p.actor(), TokenHash: hash, ExpiresAt: now.Add(InviteTTL),
 		Now: now, MaxPerHour: inviteLettersPerHour, TeamCap: s.platform.cfg.InviteTeamCap(),

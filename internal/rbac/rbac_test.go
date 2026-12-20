@@ -188,6 +188,9 @@ func TestAiMethodsAreSuperOnly(t *testing.T) {
 		if !req.SuperOnly {
 			t.Errorf("%s must be SuperOnly", m)
 		}
+		if !req.ConsoleOnly || !ConsoleOnly(full) {
+			t.Errorf("%s must be ConsoleOnly (teams mode: the console's, no team's)", m)
+		}
 		if !ValidSection(req.Section) || !req.Access.Valid() {
 			t.Errorf("%s maps to an invalid requirement %s:%s", m, req.Section, req.Access)
 		}
@@ -211,6 +214,23 @@ func TestAiMethodsAreSuperOnly(t *testing.T) {
 	sort.Strings(want)
 	if !slices.Equal(superOnly, want) {
 		t.Errorf("SuperOnly methods = %v, want exactly %v", superOnly, want)
+	}
+
+	// ConsoleOnly is the same six and nothing else: a seventh would vanish from every team at once.
+	var consoleOnly []string
+	for name, r := range methodRequirements {
+		if r.ConsoleOnly {
+			consoleOnly = append(consoleOnly, name)
+		}
+	}
+	sort.Strings(consoleOnly)
+	if !slices.Equal(consoleOnly, want) {
+		t.Errorf("ConsoleOnly methods = %v, want exactly %v", consoleOnly, want)
+	}
+	for _, m := range []string{MethodPrefix + "ListOrders", MethodPrefix + "GetCurrentAccount", MethodPrefix + "NoSuchMethod", "/admin.PlatformService/ListTeams"} {
+		if ConsoleOnly(m) {
+			t.Errorf("ConsoleOnly(%s) = true", m)
+		}
 	}
 }
 

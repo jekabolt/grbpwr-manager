@@ -22,7 +22,7 @@ import (
 // address instead of the root /login. Only the link carries it — the token row stays without a
 // team (email_token.team_id is the sign-up path to an owner membership, never a reset's). An empty
 // or malformed slug leaves the plain link.
-func ResetLetter(cfg platformstore.Config, email, teamSlug string, now time.Time) platformstore.MakeLetter {
+func ResetLetter(cfg platformstore.Config, email, teamSlug, teamName string, now time.Time) platformstore.MakeLetter {
 	s := &Service{pepper: cfg.TokenPepper, base: strings.ToLower(strings.Trim(strings.TrimSpace(cfg.BaseDomain), "./"))}
 	mk := s.letter(PurposeReset, email, ResetTTL, now)
 	back := ResetReturn(teamSlug)
@@ -30,6 +30,10 @@ func ResetLetter(cfg platformstore.Config, email, teamSlug string, now time.Time
 		tok, l, err := mk(userID, team)
 		if err == nil && back != "" {
 			l.Link += back
+		}
+		if err == nil {
+			// The letter's «requested by <team>» line; the token itself still carries no team.
+			l.TeamName = strings.TrimSpace(teamName)
 		}
 		return tok, l, err
 	}
