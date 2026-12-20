@@ -102,6 +102,8 @@ type Service struct {
 	options SignInOptions
 
 	codeIP, signUpIP, signInIP, signInLogin, slugIP, resetIP, resetRequestIP *ratelimit.Limiter
+	// operatorEntryIP is isolated from every other code exchange: console-entry abuse cannot block sign-in.
+	operatorEntryIP *ratelimit.Limiter
 	// joinIP: join-link sign-ups and JoinTeam per IP (MaxJoinsPerIPHr), apart from signUpIP.
 	joinIP *ratelimit.Limiter
 	// restoreIP: restore letters and link restores per IP; accountDelete: delete tries per account.
@@ -163,23 +165,24 @@ func New(d Deps) (*Service, error) {
 		d.TermsVersion = DefaultTermsVersion
 	}
 	s := &Service{
-		d:              d,
-		base:           strings.ToLower(strings.Trim(strings.TrimSpace(d.Config.BaseDomain), "./")),
-		pepper:         d.Config.TokenPepper,
-		codeIP:         ratelimit.NewLimiter(time.Hour, MaxCodeTriesPerIPHr),
-		signUpIP:       ratelimit.NewLimiter(time.Hour, MaxSignUpsPerIPHr),
-		joinIP:         ratelimit.NewLimiter(time.Hour, MaxJoinsPerIPHr),
-		signInIP:       ratelimit.NewLimiter(time.Minute, 10),
-		signInLogin:    ratelimit.NewLimiter(time.Minute, 5),
-		slugIP:         ratelimit.NewLimiter(time.Minute, 60),
-		resetIP:        ratelimit.NewLimiter(time.Minute, 10),
-		resetRequestIP: ratelimit.NewLimiter(time.Minute, MaxResetRequestsPerIPMin),
-		restoreIP:      ratelimit.NewLimiter(time.Minute, 10),
-		createTeam:     ratelimit.NewLimiter(time.Hour, MaxCreateTeamsPerHr),
-		myInvite:       ratelimit.NewLimiter(time.Hour, MaxMyInviteAcceptsPerHr),
-		logoSet:        ratelimit.NewLimiter(time.Hour, MaxLogoSetsPerHr),
-		rootCode:       ratelimit.NewLimiter(time.Hour, MaxRootCodesPerHr),
-		logoSlots:      make(chan struct{}, MaxLogoDecodes),
+		d:               d,
+		base:            strings.ToLower(strings.Trim(strings.TrimSpace(d.Config.BaseDomain), "./")),
+		pepper:          d.Config.TokenPepper,
+		codeIP:          ratelimit.NewLimiter(time.Hour, MaxCodeTriesPerIPHr),
+		operatorEntryIP: ratelimit.NewLimiter(time.Hour, MaxCodeTriesPerIPHr),
+		signUpIP:        ratelimit.NewLimiter(time.Hour, MaxSignUpsPerIPHr),
+		joinIP:          ratelimit.NewLimiter(time.Hour, MaxJoinsPerIPHr),
+		signInIP:        ratelimit.NewLimiter(time.Minute, 10),
+		signInLogin:     ratelimit.NewLimiter(time.Minute, 5),
+		slugIP:          ratelimit.NewLimiter(time.Minute, 60),
+		resetIP:         ratelimit.NewLimiter(time.Minute, 10),
+		resetRequestIP:  ratelimit.NewLimiter(time.Minute, MaxResetRequestsPerIPMin),
+		restoreIP:       ratelimit.NewLimiter(time.Minute, 10),
+		createTeam:      ratelimit.NewLimiter(time.Hour, MaxCreateTeamsPerHr),
+		myInvite:        ratelimit.NewLimiter(time.Hour, MaxMyInviteAcceptsPerHr),
+		logoSet:         ratelimit.NewLimiter(time.Hour, MaxLogoSetsPerHr),
+		rootCode:        ratelimit.NewLimiter(time.Hour, MaxRootCodesPerHr),
+		logoSlots:       make(chan struct{}, MaxLogoDecodes),
 
 		accountDelete: ratelimit.NewLimiter(time.Hour, MaxAccountDeletesPerHr),
 
@@ -220,7 +223,7 @@ func (s *Service) Ready() error { return s.ready }
 
 // Close stops the limiters' cleanup goroutines.
 func (s *Service) Close() {
-	for _, l := range []*ratelimit.Limiter{s.codeIP, s.signUpIP, s.joinIP, s.signInIP, s.signInLogin, s.slugIP, s.resetIP, s.resetRequestIP, s.createTeam, s.logoSet, s.myInvite,
+	for _, l := range []*ratelimit.Limiter{s.codeIP, s.operatorEntryIP, s.signUpIP, s.joinIP, s.signInIP, s.signInLogin, s.slugIP, s.resetIP, s.resetRequestIP, s.createTeam, s.logoSet, s.myInvite,
 		s.profileRead, s.profileWrite, s.avatarSet, s.sessionRead, s.sessionWrite, s.passwordChange, s.googleLink,
 		s.restoreIP, s.accountDelete, s.rootCode} {
 		l.Stop()

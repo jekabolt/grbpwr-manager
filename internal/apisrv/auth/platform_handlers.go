@@ -144,10 +144,6 @@ func (s *Server) ExchangeHandoff(ctx context.Context, req *auth.ExchangeHandoffR
 	return svc.ExchangeHandoff(ctx, req)
 }
 
-func (s *Server) ExchangeOperatorEntry(context.Context, *auth.ExchangeOperatorEntryRequest) (*auth.ExchangeOperatorEntryResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "operator entry is not implemented")
-}
-
 func (s *Server) SignOut(ctx context.Context, req *auth.SignOutRequest) (*auth.SignOutResponse, error) {
 	svc, err := s.identity()
 	if err != nil {
