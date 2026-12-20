@@ -308,6 +308,7 @@ func TestEveryAdminMethodHasAccessClass(t *testing.T) {
 func TestAllowlistClasses(t *testing.T) {
 	want := map[string]entity.AccessLevel{
 		"GetDictionary":              entity.AccessRead,
+		"ListUsedValues":             entity.AccessRead,
 		"GetCurrentAccount":          entity.AccessRead,
 		"ListAccountSections":        entity.AccessRead,
 		"GetWorkshopSettings":        entity.AccessRead,
@@ -451,6 +452,38 @@ func TestAltNeedsTheSameAccess(t *testing.T) {
 		// costing grants only economics, tech_cards does not grant economics
 		{"GetStyleEconomics", map[string]entity.AccessLevel{SectionTechCards: entity.AccessWrite}, false},
 		{"GetStyleSizeChart", map[string]entity.AccessLevel{SectionCosting: entity.AccessWrite}, false},
+	}
+	for _, c := range cases {
+		if got := Allow(MethodPrefix+c.method, false, c.perms); got != c.want {
+			t.Errorf("%s with %v: Allow = %v, want %v", c.method, c.perms, got, c.want)
+		}
+	}
+}
+
+// Already-used values (dictionaries rework S2): reading the suggestions is panel-wide, rewriting one
+// value across the column group is a dictionaries write.
+func TestUsedValuesAccess(t *testing.T) {
+	req, allowlisted, known := Lookup(MethodPrefix + "RenameUsedValue")
+	if !known || allowlisted || req.Section != SectionDictionaries || req.Access != entity.AccessWrite || req.Alt != "" {
+		t.Fatalf("RenameUsedValue = %+v allowlisted=%v known=%v, want dictionaries:write", req, allowlisted, known)
+	}
+	if _, allowlisted, _ := Lookup(MethodPrefix + "ListUsedValues"); !allowlisted {
+		t.Fatalf("ListUsedValues is not allowlisted")
+	}
+	if lvl, _ := Access(MethodPrefix + "ListUsedValues"); lvl != entity.AccessRead {
+		t.Fatalf("ListUsedValues access = %q, want read", lvl)
+	}
+	cases := []struct {
+		method string
+		perms  map[string]entity.AccessLevel
+		want   bool
+	}{
+		{"ListUsedValues", map[string]entity.AccessLevel{}, true},
+		{"ListUsedValues", map[string]entity.AccessLevel{SectionProducts: entity.AccessRead}, true},
+		{"RenameUsedValue", map[string]entity.AccessLevel{}, false},
+		{"RenameUsedValue", map[string]entity.AccessLevel{SectionDictionaries: entity.AccessRead}, false},
+		{"RenameUsedValue", map[string]entity.AccessLevel{SectionProducts: entity.AccessWrite}, false},
+		{"RenameUsedValue", map[string]entity.AccessLevel{SectionDictionaries: entity.AccessWrite}, true},
 	}
 	for _, c := range cases {
 		if got := Allow(MethodPrefix+c.method, false, c.perms); got != c.want {

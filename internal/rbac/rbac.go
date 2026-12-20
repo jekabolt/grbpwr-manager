@@ -233,6 +233,7 @@ var methodRequirements = map[string]Requirement{
 	"CreateColor":       wr(SectionDictionaries),
 	"UpdateColor":       wr(SectionDictionaries),
 	"ArchiveColor":      wr(SectionDictionaries),
+	"RenameUsedValue":   wr(SectionDictionaries), // one already-used value across a column group
 	"ListCollections":   rd(SectionDictionaries),
 	"CreateCollection":  wr(SectionDictionaries),
 	"UpdateCollection":  wr(SectionDictionaries),
@@ -1092,6 +1093,7 @@ var methodRequirements = map[string]Requirement{
 // read ones only (Access).
 var allowlist = map[string]entity.AccessLevel{
 	"GetDictionary":       entity.AccessRead,
+	"ListUsedValues":      entity.AccessRead, // suggestions under every free-text colour field
 	"GetCurrentAccount":   entity.AccessRead,
 	"ListAccountSections": entity.AccessRead,
 	// Настройки цеха are shop-wide reference data — how long the cutting table is, and later the
