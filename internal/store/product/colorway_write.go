@@ -158,7 +158,8 @@ func requireSellableStyle(ctx context.Context, db dependency.DB, styleID int) er
 // T45:
 //   - prd == nil writes the development block ALONE (an update_mask entirely under `development`):
 //     the merch row, translations, media, tags and prices are not touched;
-//   - an empty family (prd.ProductBodyInsert.ColorCode) keeps the stored one;
+//   - an empty family (prd.ProductBodyInsert.ColorCode) is the nearest one to the stored main hex
+//     when the write does not state the hex itself, else the stored family (storedFamilyOnUpdate);
 //   - the SKU colour token is immutable: an echo that differs from the stored token is refused with a
 //     field violation, and a family change no longer moves the SKU (the SKU is built from the token);
 //   - a row an older binary inserted (token NULL) gets its token pinned first (pinLegacySkuToken);
@@ -196,8 +197,9 @@ func (s *Store) UpdateColorway(ctx context.Context, colorwayID, expectedVersion 
 			ColorCode       string         `db:"color_code"`
 			SkuColorToken   sql.NullString `db:"sku_color_token"`
 			DevName         sql.NullString `db:"dev_name"`
+			DevHex          sql.NullString `db:"dev_hex"`
 		}](ctx, rep.DB(),
-			`SELECT p.style_id, p.lifecycle_status, p.color_code, p.sku_color_token, p.dev_name, t.lock_version
+			`SELECT p.style_id, p.lifecycle_status, p.color_code, p.sku_color_token, p.dev_name, p.dev_hex, t.lock_version
 			 FROM product p JOIN tech_card t ON t.id = p.style_id WHERE p.id = :id`,
 			map[string]any{"id": colorwayID})
 		if err != nil {
@@ -226,7 +228,7 @@ func (s *Store) UpdateColorway(ctx context.Context, colorwayID, expectedVersion 
 						"send it empty or unchanged")
 			}
 			if prd.ProductBodyInsert.ColorCode == "" {
-				prd.ProductBodyInsert.ColorCode = cur.ColorCode // an empty family keeps the stored one
+				prd.ProductBodyInsert.ColorCode = storedFamilyOnUpdate(ctx, cur.ColorCode, cur.DevHex, dev)
 			}
 			if !prd.ProductBodyInsert.SalePercentage.Valid || prd.ProductBodyInsert.SalePercentage.Decimal.LessThan(decimal.Zero) {
 				prd.ProductBodyInsert.SalePercentage = decimal.NullDecimal{Valid: true, Decimal: decimal.NewFromFloat(0)}
@@ -299,6 +301,21 @@ func (s *Store) UpdateColorway(ctx context.Context, colorwayID, expectedVersion 
 		return 0, err
 	}
 	return newLockVersion, nil
+}
+
+// storedFamilyOnUpdate is the family an UpdateColorway keeps when the request names none (the API
+// already proposed one from the request's own main hex when it had one): the nearest non-archived
+// dictionary family to the STORED main hex (product.dev_hex, the palette's main-colour mirror) —
+// unless this write states the main hex itself (a palette or a dev_hex, even an empty one), which
+// the stored value no longer describes — else the stored family.
+func storedFamilyOnUpdate(ctx context.Context, storedFamily string, storedHex sql.NullString, dev *entity.ColorwayDevelopmentPatch) string {
+	if dev.WritesMainHex() || !storedHex.Valid {
+		return storedFamily
+	}
+	if nearest, ok := entity.NearestColourFamily(storedHex.String, cache.ColorDictFor(ctx).All()); ok {
+		return nearest.Code
+	}
+	return storedFamily
 }
 
 // UpdateColorwayCountry writes a colourway's country of origin ALONE (labels rework D-02: an

@@ -110,10 +110,11 @@ var errColorwayInvalid = errors.New("invalid colourway")
 // has no request and no cost to set would be asking them of nobody.
 //
 // T45 (owner's decisions 1 and 4): the SKU colour token is the server's to mint, so a request that
-// names one is refused (field violation merchandising.sku_color_token); the dictionary family is
-// mandatory, and an empty one is proposed from the main colour's hex (dto.ResolveColorwayFamily) —
-// refused with a field violation when there is no hex to go by. Both refusals are
-// *entity.ValidationError, which createColorwayStatus turns into InvalidArgument.
+// names one is refused (field violation merchandising.sku_color_token). The dictionary family is
+// never a reason to refuse (dictionaries rework): an empty or unknown one is proposed from the main
+// colour's hex, else filed under UNK (dto.ResolveColorwayFamily); the one colour fact required is a
+// name — a colourway with no name, no family and no hex is refused on development.name. Both
+// refusals are *entity.ValidationError, which createColorwayStatus turns into InvalidArgument.
 func (s *Server) createColorway(ctx context.Context, in colorwayCreateInput) (int, error) {
 	prd, err := dto.BuildColorwayInsertEntity(in.Merchandising, in.CountryCode, in.ThumbnailMediaID,
 		in.SecondaryThumbnailMediaID, in.Translations, in.CostPrice, cache.ColorDictFor(ctx))
@@ -139,7 +140,7 @@ func (s *Server) createColorway(ctx context.Context, in colorwayCreateInput) (in
 			return 0, ve
 		}
 	}
-	if err := dto.ResolveColorwayFamily(prd, dto.ColorwayMainHex(dev), true, cache.ColorDictFor(ctx)); err != nil {
+	if err := dto.ResolveColorwayFamily(prd, dto.ColorwayMainHex(dev), dev.OwnName(), true, cache.ColorDictFor(ctx)); err != nil {
 		return 0, err
 	}
 	prd.RestoreSkuColorToken = in.RestoreSkuColorToken
@@ -167,9 +168,9 @@ func createColorwayStatus(ctx context.Context, err error) error {
 // T45: an update_mask whose every path is under `development` (the lab-dip panel, the palette
 // editor, a name translation) writes the development block ALONE — merchandising is then neither
 // required nor read, and the store leaves the merch row, translations, media, tags and prices as
-// they are. Any other mask keeps the merchandising row a full replace, where an empty family
-// (merchandising.color_code) is proposed from the palette's main hex when this request writes a
-// palette, and otherwise keeps the stored family (the store does that). The SKU colour token is an
+// they are. Any other mask keeps the merchandising row a full replace, where an empty (or unknown)
+// family (merchandising.color_code) is proposed from the main hex this request writes (palette or
+// dev_hex), else by the store from the stored main hex, else the stored family is kept. The SKU colour token is an
 // echo guard only (the store refuses a changed one).
 //
 // Labels rework D-02: an update_mask of exactly `country_code` writes the country of origin ALONE
@@ -195,10 +196,8 @@ func (s *Server) UpdateColorway(ctx context.Context, req *pb_admin.UpdateColorwa
 		if err != nil {
 			return nil, status.Error(codes.InvalidArgument, fmt.Sprintf("invalid colourway: %v", err))
 		}
-		if main := dev.MainColour(); main != nil {
-			if err := dto.ResolveColorwayFamily(prd, main.Hex, false, cache.ColorDictFor(ctx)); err != nil {
-				return nil, colorwayRequestError(err)
-			}
+		if err := dto.ResolveColorwayFamily(prd, dto.ColorwayMainHex(dev), dev.OwnName(), false, cache.ColorDictFor(ctx)); err != nil {
+			return nil, colorwayRequestError(err)
 		}
 	}
 	lockVersion, err := s.repo.Products().UpdateColorway(ctx, int(req.GetColorwayId()), int(req.GetExpectedColorwayVersion()), prd,

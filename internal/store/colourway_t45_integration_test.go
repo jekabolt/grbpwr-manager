@@ -213,14 +213,15 @@ func TestColourwayT45CreateMintsTheTokenAndWritesThePalette(t *testing.T) {
 		{Label: "white", Hex: "#F4F5F0"},
 	}, t45Palette(ctx, t, palID), "written by position, the main colour first")
 
-	// A name that reads as ANOTHER family's code never mints that code («Grey» in the black family).
+	// Dictionaries rework: a name that reads as ANOTHER family's code mints that code («Grey» in the
+	// black family) — the family no longer reserves codes.
 	greyStyle := t45ReadableStyle(ctx, t, "T45C-G")
 	grey := "Grey"
 	greyID, err := s.Products().CreateColorway(ctx, greyStyle, newColorwayInsert("BLK", "black", "T45C-G", mediaID, langID, prices),
 		[]int{mediaID}, nil, prices, &entity.ColorwayDevelopmentPatch{Name: &grey, Colours: []entity.ColorwayColour{{Label: "grey"}}})
 	require.NoError(t, err)
 	t45DeleteProduct(t, greyID)
-	require.Equal(t, "GRE", t45ReadRow(ctx, t, greyID).Token, "GRY is the grey family's code")
+	require.Equal(t, "GRY", t45ReadRow(ctx, t, greyID).Token, "GRY is the grey family's code, and no longer reserved")
 
 	// The admin detail read carries it all (the card read is checked in the apply probe, whose card
 	// is a full AddTechCard one).
@@ -587,4 +588,55 @@ func TestColourwayT45LegacyUpdateProductPinsTheToken(t *testing.T) {
 	require.Equal(t, "WHT", family)
 	require.True(t, token.Valid, "pinned, not left NULL to follow the family")
 	require.Equal(t, "BLK", token.String, "pinned to what the row read before the save")
+}
+
+// Dictionaries rework: a colourway with a name and nothing else is filed under UNK, prints its own
+// name, mints its token from that name and publishes (the family is no publication gate); an
+// update that names no family recomputes it from the STORED main hex, and the own name stays.
+func TestColourwayDictNameOnlyIsFiledUnderUnkAndPublishes(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	s := t45Store(ctx, t)
+	mediaID, langID, prices := commonWriteTestFixtures(ctx, t, s)
+	styleID := insertSeasonedTestStyle(ctx, t, "DUNK", "SS", "SS26", 2026)
+	var sizeID int
+	require.NoError(t, testDB.QueryRowContext(ctx,
+		`SELECT id FROM size WHERE sku_system = 'apparel' ORDER BY sku_ord LIMIT 1`).Scan(&sizeID))
+
+	name := "Midnight"
+	id, err := s.Products().CreateColorway(ctx, styleID,
+		newColorwayInsert(entity.ColorCodeUnknown, name, "DUNK", mediaID, langID, prices),
+		[]int{mediaID}, []entity.ColorwayTagInsert{}, prices, &entity.ColorwayDevelopmentPatch{Name: &name})
+	require.NoError(t, err)
+	t45DeleteProduct(t, id)
+	row := t45ReadRow(ctx, t, id)
+	require.Equal(t, entity.ColorCodeUnknown, row.ColorCode)
+	require.Equal(t, "MDT", row.Token, "minted from the name, never UNK")
+	require.Equal(t, "Midnight", row.Color, "the own name, not the placeholder's")
+
+	// A second, draft colourway: a dev_hex is stored, then a merchandising save names no family.
+	other := "Night Ink"
+	draftID, err := s.Products().CreateColorway(ctx, styleID,
+		newColorwayInsert(entity.ColorCodeUnknown, other, "DUNK-2", mediaID, langID, prices),
+		[]int{mediaID}, []entity.ColorwayTagInsert{}, prices, &entity.ColorwayDevelopmentPatch{Name: &other})
+	require.NoError(t, err)
+	t45DeleteProduct(t, draftID)
+	hex := "#050505"
+	v, err := s.Products().UpdateColorway(ctx, draftID, t45LockVersion(ctx, t, styleID), nil, nil, nil, nil,
+		&entity.ColorwayDevelopmentPatch{DevHex: &hex})
+	require.NoError(t, err)
+	_, err = s.Products().UpdateColorway(ctx, draftID, v, newColorwayInsert("", "", "DUNK-2", mediaID, langID, prices),
+		[]int{mediaID}, nil, prices, nil)
+	require.NoError(t, err)
+	draft := t45ReadRow(ctx, t, draftID)
+	require.Equal(t, "BLK", draft.ColorCode, "recomputed from the stored main hex")
+	require.Equal(t, "Night Ink", draft.Color, "a computed family never renames the colourway")
+	require.Equal(t, "NTI", draft.Token)
+
+	_, err = s.Products().CreateVariant(ctx, id, sizeID)
+	require.NoError(t, err)
+	require.NoError(t, s.Products().PublishColorway(ctx, id), "the UNK family passes the publication gate")
+	var sku string
+	require.NoError(t, testDB.QueryRowContext(ctx, `SELECT sku FROM product WHERE id = ?`, id).Scan(&sku))
+	require.Regexp(t, `^SS26-[0-9]{5}-MDT$`, sku)
 }

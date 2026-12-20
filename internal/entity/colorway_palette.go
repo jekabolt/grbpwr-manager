@@ -419,12 +419,12 @@ func skuTokenPrimary(words []string) string {
 // skuTokenAlphabet is the order of the exhaustive fallback: letters before digits.
 const skuTokenAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
-// MintColorwaySkuToken returns the SKU colour token for a NEW colourway called name whose
-// dictionary family is family. It is deterministic — the same inputs give the same token — and it
-// never returns a token that is already in taken (every token the style holds, archived colourways
-// included, since a frozen SKU keeps its token for ever) or a dictionary code other than the
-// colourway's OWN family (a custom «Midnight» minted as NAV would read as the navy family in every
-// SKU). The candidates, in order:
+// MintColorwaySkuToken returns the SKU colour token for a NEW colourway called name. It is
+// deterministic — the same inputs give the same token — and it never returns a token that is
+// already in taken (every token the style holds, archived colourways included, since a frozen SKU
+// keeps its token for ever). Since the dictionaries rework a dictionary code is an ordinary
+// candidate: the token is read from the colourway's own name, and the colour family no longer
+// reserves codes. The candidates, in order:
 //
 //  1. the name's primary reading (skuTokenPrimary): BLACK → BLK, «black and white» → BKW;
 //  2. the first letter of the name followed by every ordered pair of its remaining letters —
@@ -434,16 +434,9 @@ const skuTokenAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 //     holds every earlier candidate, which no real style does).
 //
 // The result always has the shape IsValidSkuColorToken accepts.
-func MintColorwaySkuToken(name, family string, dictionaryCodes []string, taken map[string]bool) string {
-	family = NormalizeColorCode(family)
-	forbidden := make(map[string]bool, len(dictionaryCodes))
-	for _, c := range dictionaryCodes {
-		if c = NormalizeColorCode(c); c != family {
-			forbidden[c] = true
-		}
-	}
+func MintColorwaySkuToken(name string, taken map[string]bool) string {
 	usable := func(t string) bool {
-		return IsValidSkuColorToken(t) && !taken[t] && !forbidden[t]
+		return IsValidSkuColorToken(t) && !taken[t]
 	}
 
 	words := skuTokenWords(name)
@@ -508,17 +501,6 @@ func MintColorwaySkuToken(name, family string, dictionaryCodes []string, taken m
 		}
 	}
 	return "" // unreachable: 46 656 tokens cannot all be taken by one style
-}
-
-// SortedDictionaryCodes returns the codes of a dictionary list, sorted — the stable input
-// MintColorwaySkuToken takes.
-func SortedDictionaryCodes(colours []Color) []string {
-	out := make([]string, 0, len(colours))
-	for _, c := range colours {
-		out = append(out, c.Code)
-	}
-	sort.Strings(out)
-	return out
 }
 
 // ─── «apply to slots» (owner's decision 7) ───

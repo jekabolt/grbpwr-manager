@@ -52,10 +52,6 @@ func TestColorwayPaletteQueriesBind(t *testing.T) {
 			}
 		})
 	}
-	// The parameterless read goes to the driver untouched (storeutil.makeQuery) — it must carry none.
-	if strings.Contains(dictionaryColourCodesQuery, ":") {
-		t.Fatal("the dictionary read is parameterless and must stay colon-free")
-	}
 }
 
 // The palette read is ordered by position — the main colour first is the whole contract — and the

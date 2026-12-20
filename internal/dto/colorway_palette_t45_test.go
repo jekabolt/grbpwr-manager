@@ -1,9 +1,11 @@
 package dto
 
 import (
+	"database/sql"
 	"errors"
 	"testing"
 
+	"github.com/jekabolt/grbpwr-manager/internal/cache"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	pb_admin "github.com/jekabolt/grbpwr-manager/proto/gen/admin"
 	pb_common "github.com/jekabolt/grbpwr-manager/proto/gen/common"
@@ -135,8 +137,9 @@ func TestColorwayBodyAcceptsAnEmptyFamily(t *testing.T) {
 
 func TestResolveColorwayFamily(t *testing.T) {
 	named := &entity.ColorwayInsert{ProductBodyInsert: entity.ColorwayBodyInsert{ColorCode: "WHT", Color: "white"}}
-	require.NoError(t, ResolveColorwayFamily(named, "#000000", true, testColors))
+	require.NoError(t, ResolveColorwayFamily(named, "#000000", "", true, testColors))
 	require.Equal(t, "WHT", named.ProductBodyInsert.ColorCode, "a family the request named is kept")
+	require.Equal(t, "white", named.ProductBodyInsert.Color, "no name of its own: the dictionary's is lent")
 
 	for _, tc := range []struct{ hex, code, name string }{
 		{"#2B2C30", "BLK", "black"}, // 19-4005 TCX: a fabric black is BLK, not NAV
@@ -144,15 +147,47 @@ func TestResolveColorwayFamily(t *testing.T) {
 		{"#EFE9DC", "OFW", "off-white"},
 	} {
 		prd := &entity.ColorwayInsert{}
-		require.NoError(t, ResolveColorwayFamily(prd, tc.hex, true, testColors))
+		require.NoError(t, ResolveColorwayFamily(prd, tc.hex, "", true, testColors))
 		require.Equal(t, tc.code, prd.ProductBodyInsert.ColorCode, tc.hex)
-		require.Equal(t, tc.name, prd.ProductBodyInsert.Color, "the dictionary name travels with the code")
+		require.Equal(t, tc.name, prd.ProductBodyInsert.Color, "a nameless colourway borrows the family's name")
 	}
 
+	// name + hex → the nearest family, and the colourway keeps its own name.
 	prd := &entity.ColorwayInsert{}
-	requireFieldViolation(t, ResolveColorwayFamily(prd, "", true, testColors), "merchandising.color_code", "family_required")
-	require.NoError(t, ResolveColorwayFamily(prd, "", false, testColors), "update: empty = keep the stored family")
+	require.NoError(t, ResolveColorwayFamily(prd, "#2B2C30", " Stretch Limo ", true, testColors))
+	require.Equal(t, "BLK", prd.ProductBodyInsert.ColorCode)
+	require.Equal(t, "Stretch Limo", prd.ProductBodyInsert.Color, "never overwritten by the dictionary name")
+
+	// name only → accepted, filed under UNK.
+	prd = &entity.ColorwayInsert{}
+	require.NoError(t, ResolveColorwayFamily(prd, "", "Undyed", true, testColors))
+	require.Equal(t, entity.ColorCodeUnknown, prd.ProductBodyInsert.ColorCode)
+	require.Equal(t, "Undyed", prd.ProductBodyInsert.Color)
+
+	// nothing at all → the name is the one colour fact required.
+	prd = &entity.ColorwayInsert{}
+	requireFieldViolation(t, ResolveColorwayFamily(prd, "", "  ", true, testColors), "development.name", "name_required")
+	require.NoError(t, ResolveColorwayFamily(prd, "", "", false, testColors), "update: empty = the store decides")
 	require.Empty(t, prd.ProductBodyInsert.ColorCode)
+
+	// UNK missing from the dictionary is an internal error, never an invented code.
+	noUnk := cache.NewColorDict([]entity.Color{{ID: 1, Code: "BLK", Name: "black", Hex: sql.NullString{String: "#000000", Valid: true}}})
+	prd = &entity.ColorwayInsert{}
+	err := ResolveColorwayFamily(prd, "", "Undyed", true, noUnk)
+	require.ErrorContains(t, err, "UNK")
+	var ve *entity.ValidationError
+	require.False(t, errors.As(err, &ve), "not the caller's fault: not a field violation")
+	require.Empty(t, prd.ProductBodyInsert.ColorCode)
+}
+
+// A legacy request that carries nothing but a code resolves exactly as before.
+func TestResolveColorwayFamilyLegacyCodeOnly(t *testing.T) {
+	body, err := convertMerchInsertToEntity(&pb_common.ColorwayMerchandisingInsert{ColorCode: "NAV"}, "", testColors)
+	require.NoError(t, err)
+	prd := &entity.ColorwayInsert{ProductBodyInsert: body}
+	require.NoError(t, ResolveColorwayFamily(prd, "", "", true, testColors))
+	require.Equal(t, "NAV", prd.ProductBodyInsert.ColorCode)
+	require.Equal(t, "navy", prd.ProductBodyInsert.Color)
 }
 
 func TestColorwayMainHex(t *testing.T) {

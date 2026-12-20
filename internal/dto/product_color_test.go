@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestColorwayBodyAcceptsOnlyDictionaryColorIdentity(t *testing.T) {
+func TestColorwayBodyValidatesTheHexOverride(t *testing.T) {
 	tests := []struct {
 		name     string
 		code     string
@@ -16,9 +16,6 @@ func TestColorwayBodyAcceptsOnlyDictionaryColorIdentity(t *testing.T) {
 	}{
 		// T45: an EMPTY code is no longer refused here — it is the family the server proposes
 		// (ResolveColorwayFamily) or, on update, keeps; see TestColorwayBodyAcceptsAnEmptyFamily.
-		{name: "short", code: "BL", wantErr: "color_code must be exactly 3 uppercase characters"},
-		{name: "lowercase", code: "blk", wantErr: "color_code must be exactly 3 uppercase characters"},
-		{name: "unknown", code: "ZZZ", wantErr: "is not in the color dictionary"},
 		{name: "invalid override", code: "BLK", override: stringPointer("black"), wantErr: "color_hex_override must be #RRGGBB"},
 	}
 
@@ -30,6 +27,16 @@ func TestColorwayBodyAcceptsOnlyDictionaryColorIdentity(t *testing.T) {
 			}, "", testColors)
 			require.ErrorContains(t, err, tt.wantErr)
 		})
+	}
+}
+
+// A malformed or unknown family is treated as not supplied (dictionaries rework), never refused.
+func TestColorwayBodyTreatsABadFamilyAsEmpty(t *testing.T) {
+	for _, code := range []string{"BL", "blk", "ZZZ", " BLK", "BLKK"} {
+		got, err := convertMerchInsertToEntity(&pb_common.ColorwayMerchandisingInsert{ColorCode: code}, "", testColors)
+		require.NoError(t, err, code)
+		require.Empty(t, got.ColorCode, code)
+		require.Empty(t, got.Color, code)
 	}
 }
 
@@ -50,14 +57,14 @@ func TestColorwayBodyResolvesDictionaryDisplayAndKeepsOptionalOverride(t *testin
 	require.Equal(t, "#000000", resolved.Hex)
 }
 
-func TestFilterConditionsAcceptOnlyDictionaryColorCodes(t *testing.T) {
+func TestFilterConditionsCheckOnlyTheColorCodeShape(t *testing.T) {
 	tests := []struct {
 		name    string
 		codes   []string
 		wantErr string
 	}{
 		{name: "lowercase", codes: []string{"blk"}, wantErr: "must be exactly 3 uppercase characters"},
-		{name: "unknown", codes: []string{"ZZZ"}, wantErr: "is not in the color dictionary"},
+		{name: "unknown matches nothing, no error", codes: []string{"ZZZ"}},
 		{name: "valid", codes: []string{"BLK", "WHT"}},
 	}
 

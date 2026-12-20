@@ -132,15 +132,6 @@ func t45Tokens(tokens ...string) t45Step {
 	return t45Step{match: "COALESCE(sku_color_token, color_code) AS token", cols: []string{"token"}, rows: rows}
 }
 
-// t45Dictionary is the colour dictionary read (the seeded 17 would do; these are enough).
-func t45Dictionary() t45Step {
-	rows := [][]driver.Value{}
-	for _, c := range []string{"BLK", "BLU", "BRN", "GRN", "GRY", "NAV", "WHT"} {
-		rows = append(rows, []driver.Value{c})
-	}
-	return t45Step{match: "SELECT code FROM color", cols: []string{"code"}, rows: rows}
-}
-
 func t45Count(n int64) t45Step {
 	return t45Step{match: "product_colour WHERE product_id", cols: []string{"n"}, rows: [][]driver.Value{{n}}}
 }
