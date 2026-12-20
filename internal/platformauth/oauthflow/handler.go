@@ -203,6 +203,9 @@ type Flow interface {
 	// The completions: exactly one of code and key is non-empty.
 	CompleteProviderSignIn(ctx context.Context, in platformstore.ProviderSignIn) (code, key string)
 	AcceptInviteWithProvider(ctx context.Context, inviteHash, termsVersion string, in platformstore.ProviderSignIn) (code, key string)
+	// BindSignInCode binds a completion's sign-in code to the challenge of the page that started the
+	// flow (OAuthState.Challenge) before it leaves the server; on any error the code is spent.
+	BindSignInCode(ctx context.Context, code, challenge string) error
 	// ConsumeLinkTicket spends a Google-connect ticket: the account it connects, the session that
 	// started it and the team host it returns to (the zero Team: the root host).
 	// platformstore.ErrTokenInvalid when it is not live.
@@ -408,6 +411,16 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 		plain(w, http.StatusBadRequest, "target must be signin, invite, link or join_link")
 		return
 	}
+	// A flow that ends in a sign-in code carries the starting page's challenge (64 hex, the sha256 of
+	// a verifier only that browser holds): the code is bound to it, so a code read off the result
+	// address on another device signs nobody in. A Google connect mints no code and takes none.
+	if st.Target != platformstore.OAuthTargetLink {
+		st.Challenge = strings.TrimSpace(form.Get("challenge"))
+		if !platformstore.ValidChallenge(st.Challenge) {
+			plain(w, http.StatusBadRequest, "challenge required")
+			return
+		}
+	}
 	// The origin passed its rule: the canonical form (the binder's) keys the bucket, so case
 	// variants of one origin share it.
 	if !h.startLimit.Allow(ip + "|" + h.d.Origins.CanonicalOrigin(origin)) {
@@ -543,6 +556,11 @@ func (h *Handler) callback(name string) http.HandlerFunc {
 		}
 		if key != "" || signInCode == "" {
 			h.fail(w, r, name, completionOutcome(key))
+			return
+		}
+		if err := h.d.Flow.BindSignInCode(ctx, signInCode, row.Challenge); err != nil {
+			// a row started before challenges (or a code that is not this flow's): nothing signs in
+			h.fail(w, r, name, outStateInvalid)
 			return
 		}
 		seeOther(w, h.resultURL+"#code="+url.QueryEscape(signInCode)+joinFragment(join))
