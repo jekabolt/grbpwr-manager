@@ -985,6 +985,7 @@ var methodRequirements = map[string]Requirement{
 	"ResendTeamInvite":            wr(SectionAccounts),
 	"GetTeamJoinLink":             wr(SectionAccounts),
 	"RotateTeamJoinLink":          wr(SectionAccounts),
+	"SetTeamJoinLinkEnabled":      wr(SectionAccounts),
 	"ApproveTeamJoinRequest":      wr(SectionAccounts),
 	"DeclineTeamJoinRequest":      wr(SectionAccounts),
 	"RemoveTeamMember":            wr(SectionAccounts),

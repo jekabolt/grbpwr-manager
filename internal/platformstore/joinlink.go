@@ -33,6 +33,7 @@ const (
 var (
 	ErrJoinLinkInvalid     = errors.New("platformstore: join link invalid")
 	ErrRotateCap           = errors.New("platformstore: join link rotate cap reached")
+	ErrJoinLinkOff         = errors.New("platformstore: join link is off")
 	ErrJoinQueueFull       = errors.New("platformstore: join request queue full")
 	ErrJoinRateLimited     = errors.New("platformstore: join request rate limited")
 	ErrJoinRequestNotFound = errors.New("platformstore: join request not found")
@@ -87,8 +88,55 @@ func randomJoinNonce() ([]byte, error) {
 	return b, nil
 }
 
-// EnsureJoinLink creates generation one once, then always returns the same stored link material.
-func (s *Store) EnsureJoinLink(ctx context.Context, p JoinLinkChange) (TeamJoinLink, error) {
+// JoinLinkState is the team's join link as the people screen shows it: whether it is on and, while
+// it is on, its stored material (each read records a join_link_copy). An off link, or a team that
+// never had one, answers enabled false with no material and records nothing.
+func (s *Store) JoinLinkState(ctx context.Context, p JoinLinkChange) (TeamJoinLink, bool, error) {
+	var out TeamJoinLink
+	var enabled bool
+	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+		st, err := shareTeamTx(ctx, tx, p.TeamID)
+		if err != nil {
+			return err
+		}
+		if st == "" || st == "deleted" {
+			return ErrTeamNotFound
+		}
+		if st != "active" && st != "suspended" {
+			return ErrWrongTeamStatus
+		}
+		if err := checkActorTx(ctx, tx, p.TeamID, p.Actor); err != nil {
+			return err
+		}
+		var row struct {
+			TeamJoinLink
+			Enabled bool `db:"enabled"`
+		}
+		if err := tx.GetContext(ctx, &row, `SELECT team_id, gen, nonce, enabled FROM team_join_link WHERE team_id = ? FOR SHARE`, p.TeamID); err != nil {
+			if isNoRows(err) {
+				return nil
+			}
+			return fmt.Errorf("platformstore: read join link: %w", err)
+		}
+		if !row.Enabled {
+			return nil
+		}
+		out, enabled = row.TeamJoinLink, true
+		return insertJoinAuditTx(ctx, tx, p.Actor.UserID, p.TeamID, "join_link_copy", "", p.IP, p.Now)
+	})
+	if err != nil {
+		return TeamJoinLink{}, false, err
+	}
+	return out, enabled, nil
+}
+
+// SetJoinLinkEnabled turns the team's join link on or off. Turning an existing link on moves to a
+// fresh generation, so a link handed out before never answers again (the very first turn-on uses the
+// row it makes, unseen until then); requests still pending move with it, so the
+// admin keeps deciding them. Turning it off stops the public page, joins and new requests at once;
+// pending requests stay, decidable. Setting the state it already has changes nothing. Each change
+// is audited (join_link_enable / join_link_disable) and counts toward the rotation cap.
+func (s *Store) SetJoinLinkEnabled(ctx context.Context, p JoinLinkChange, on bool) (TeamJoinLink, error) {
 	nonce, err := randomJoinNonce()
 	if err != nil {
 		return TeamJoinLink{}, err
@@ -108,23 +156,77 @@ func (s *Store) EnsureJoinLink(ctx context.Context, p JoinLinkChange) (TeamJoinL
 		if st != "active" {
 			return ErrWrongTeamStatus
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT IGNORE INTO team_join_link
-(team_id, gen, nonce, rotated_at, rotated_by) VALUES (?, 1, ?, ?, ?)`, p.TeamID, nonce, p.Now, p.Actor.UserID); err != nil {
-			return fmt.Errorf("platformstore: ensure join link: %w", err)
+		ins, err := tx.ExecContext(ctx, `INSERT IGNORE INTO team_join_link
+(team_id, gen, nonce, rotated_at, rotated_by, enabled) VALUES (?, 1, ?, ?, ?, 0)`, p.TeamID, nonce, p.Now, p.Actor.UserID)
+		if err != nil {
+			return fmt.Errorf("platformstore: initialise join link: %w", err)
 		}
-		if err := tx.GetContext(ctx, &out, `SELECT team_id, gen, nonce FROM team_join_link WHERE team_id = ? FOR SHARE`, p.TeamID); err != nil {
-			return fmt.Errorf("platformstore: read join link: %w", err)
+		// A row made just now holds material nobody has seen: turning it on needs no new generation.
+		fresh, _ := ins.RowsAffected()
+		var cur struct {
+			TeamJoinLink
+			Enabled bool `db:"enabled"`
+		}
+		if err := tx.GetContext(ctx, &cur, `SELECT team_id, gen, nonce, enabled FROM team_join_link WHERE team_id = ? FOR UPDATE`, p.TeamID); err != nil {
+			return fmt.Errorf("platformstore: lock join link: %w", err)
 		}
 		if err := checkActorTx(ctx, tx, p.TeamID, p.Actor); err != nil {
 			return err
 		}
-		return insertJoinAuditTx(ctx, tx, p.Actor.UserID, p.TeamID, "join_link_copy", "", p.IP, p.Now)
+		if cur.Enabled == on {
+			if on {
+				out = cur.TeamJoinLink
+			}
+			return nil
+		}
+		if !on {
+			if _, err := tx.ExecContext(ctx, `UPDATE team_join_link SET enabled = 0 WHERE team_id = ?`, p.TeamID); err != nil {
+				return fmt.Errorf("platformstore: turn join link off: %w", err)
+			}
+			return insertJoinAuditTx(ctx, tx, p.Actor.UserID, p.TeamID, "join_link_disable", "", p.IP, p.Now)
+		}
+		if fresh == 1 {
+			if _, err := tx.ExecContext(ctx, `UPDATE team_join_link SET enabled = 1 WHERE team_id = ?`, p.TeamID); err != nil {
+				return fmt.Errorf("platformstore: turn join link on: %w", err)
+			}
+			out = cur.TeamJoinLink
+			return insertJoinAuditTx(ctx, tx, p.Actor.UserID, p.TeamID, "join_link_enable", "", p.IP, p.Now)
+		}
+		if err := joinLinkCapTx(ctx, tx, p.TeamID, p.Now); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE team_join_link SET gen = gen + 1, nonce = ?, rotated_at = ?, rotated_by = ?, enabled = 1
+WHERE team_id = ?`, nonce, p.Now, p.Actor.UserID, p.TeamID); err != nil {
+			return fmt.Errorf("platformstore: turn join link on: %w", err)
+		}
+		out = TeamJoinLink{TeamID: p.TeamID, Gen: cur.Gen + 1, Nonce: nonce}
+		// Requests filed before the link went off are still the admin's to decide: approval checks
+		// the request's generation against the link's, so they move to the new one.
+		if _, err := tx.ExecContext(ctx, `UPDATE team_join_request SET gen = ?
+WHERE team_id = ? AND status = 'pending' AND gen < ?`, out.Gen, p.TeamID, out.Gen); err != nil {
+			return fmt.Errorf("platformstore: carry pending join requests: %w", err)
+		}
+		return insertJoinAuditTx(ctx, tx, p.Actor.UserID, p.TeamID, "join_link_enable", "", p.IP, p.Now)
 	})
 	return out, err
 }
 
+// joinLinkCapTx is the per-team hourly cap shared by rotations and turning the link on.
+func joinLinkCapTx(ctx context.Context, tx *sqlx.Tx, teamID int64, now time.Time) error {
+	var n int
+	if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) FROM platform_audit
+WHERE team_id = ? AND action IN ('join_link_rotate','join_link_enable') AND created_at > ?`, teamID, now.Add(-time.Hour)); err != nil {
+		return fmt.Errorf("platformstore: count join link rotations: %w", err)
+	}
+	if n >= joinRotateHourCap {
+		return ErrRotateCap
+	}
+	return nil
+}
+
 // RotateJoinLink moves to a fresh generation, closes pending requests of older generations, and
-// records the rotation atomically. Ten rotations per team per hour are allowed.
+// records the rotation atomically. Ten rotations (and turn-ons) per team per hour are allowed. An off
+// link is not rotated (ErrJoinLinkOff): turning it on already issues a new one.
 func (s *Store) RotateJoinLink(ctx context.Context, p JoinLinkChange) (TeamJoinLink, error) {
 	nonce, err := randomJoinNonce()
 	if err != nil {
@@ -145,24 +247,24 @@ func (s *Store) RotateJoinLink(ctx context.Context, p JoinLinkChange) (TeamJoinL
 		if st != "active" {
 			return ErrWrongTeamStatus
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT IGNORE INTO team_join_link
-(team_id, gen, nonce, rotated_at, rotated_by) VALUES (?, 1, ?, ?, ?)`, p.TeamID, nonce, p.Now, p.Actor.UserID); err != nil {
-			return fmt.Errorf("platformstore: initialise join link: %w", err)
+		var cur struct {
+			TeamJoinLink
+			Enabled bool `db:"enabled"`
 		}
-		var cur TeamJoinLink
-		if err := tx.GetContext(ctx, &cur, `SELECT team_id, gen, nonce FROM team_join_link WHERE team_id = ? FOR UPDATE`, p.TeamID); err != nil {
+		if err := tx.GetContext(ctx, &cur, `SELECT team_id, gen, nonce, enabled FROM team_join_link WHERE team_id = ? FOR UPDATE`, p.TeamID); err != nil {
+			if isNoRows(err) {
+				return ErrJoinLinkOff
+			}
 			return fmt.Errorf("platformstore: lock join link: %w", err)
 		}
 		if err := checkActorTx(ctx, tx, p.TeamID, p.Actor); err != nil {
 			return err
 		}
-		var rotations int
-		if err := tx.GetContext(ctx, &rotations, `SELECT COUNT(*) FROM platform_audit
-WHERE team_id = ? AND action = 'join_link_rotate' AND created_at > ?`, p.TeamID, p.Now.Add(-time.Hour)); err != nil {
-			return fmt.Errorf("platformstore: count join link rotations: %w", err)
+		if !cur.Enabled {
+			return ErrJoinLinkOff
 		}
-		if rotations >= joinRotateHourCap {
-			return ErrRotateCap
+		if err := joinLinkCapTx(ctx, tx, p.TeamID, p.Now); err != nil {
+			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE team_join_link SET gen = gen + 1, nonce = ?, rotated_at = ?, rotated_by = ?
 WHERE team_id = ?`, nonce, p.Now, p.Actor.UserID, p.TeamID); err != nil {
@@ -181,7 +283,7 @@ WHERE team_id = ? AND status = 'pending' AND gen < ?`, p.Now, p.Actor.UserID, p.
 // JoinLinkInfo validates the current link and returns its team's name, only for a team a person may
 // enter now (tenant.Status.Enterable): one pending, awaiting review, being set up or deleted answers
 // ErrJoinLinkInvalid, its name not shown. Suspended teams remain identifiable on the join page, but
-// JoinTeam refuses them as read-only.
+// JoinTeam refuses them as read-only. An off link answers ErrJoinLinkInvalid, like an unknown one.
 func (s *Store) JoinLinkInfo(ctx context.Context, teamID int64, token, pepper string) (string, error) {
 	var row struct {
 		Name   string `db:"name"`
@@ -190,7 +292,7 @@ func (s *Store) JoinLinkInfo(ctx context.Context, teamID int64, token, pepper st
 		Nonce  []byte `db:"nonce"`
 	}
 	if err := s.db.GetContext(ctx, &row, `SELECT t.name, t.status, l.gen, l.nonce
-FROM team t JOIN team_join_link l ON l.team_id = t.id WHERE t.id = ?`, teamID); err != nil {
+FROM team t JOIN team_join_link l ON l.team_id = t.id WHERE t.id = ? AND l.enabled = 1`, teamID); err != nil {
 		if isNoRows(err) {
 			return "", ErrJoinLinkInvalid
 		}
@@ -296,7 +398,7 @@ func lockCurrentJoinLinkTx(ctx context.Context, tx *sqlx.Tx, teamID int64, token
 		return TeamJoinLink{}, st, ErrJoinLinkInvalid
 	}
 	var link TeamJoinLink
-	if err := tx.GetContext(ctx, &link, `SELECT team_id, gen, nonce FROM team_join_link WHERE team_id = ? FOR SHARE`, teamID); err != nil {
+	if err := tx.GetContext(ctx, &link, `SELECT team_id, gen, nonce FROM team_join_link WHERE team_id = ? AND enabled = 1 FOR SHARE`, teamID); err != nil {
 		if isNoRows(err) {
 			return TeamJoinLink{}, st, ErrJoinLinkInvalid
 		}
@@ -317,7 +419,7 @@ func lockJoinGenerationTx(ctx context.Context, tx *sqlx.Tx, teamID, gen int64) (
 		return st, ErrJoinLinkInvalid
 	}
 	var current int64
-	if err := tx.GetContext(ctx, &current, `SELECT gen FROM team_join_link WHERE team_id = ? FOR SHARE`, teamID); err != nil {
+	if err := tx.GetContext(ctx, &current, `SELECT gen FROM team_join_link WHERE team_id = ? AND enabled = 1 FOR SHARE`, teamID); err != nil {
 		if isNoRows(err) {
 			return st, ErrJoinLinkInvalid
 		}
