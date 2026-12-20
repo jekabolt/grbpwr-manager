@@ -64,6 +64,8 @@ func TestOperatorEntryExchange(t *testing.T) {
 	}
 	_, err = f.svc.ExchangeHandoff(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeHandoffRequest{Code: code, Verifier: hsVerifier})
 	wantCode(t, err, codes.InvalidArgument, "operator code reused")
+	_, err = f.svc.ExchangeOperatorEntry(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeOperatorEntryRequest{Code: code, Verifier: hsVerifier})
+	wantCode(t, err, codes.InvalidArgument, "operator code already spent through the old RPC")
 	_, err = f.svc.ExchangeHandoff(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeHandoffRequest{Code: issue(502), Verifier: hsVerifier})
 	wantCode(t, err, codes.InvalidArgument, "non-operator's op code")
 	// No hand-off is stored without a challenge, and one left from before (code_hash NULL) is never
@@ -193,5 +195,63 @@ func TestBridgedTTLRoundsDownAndRefusesAtZero(t *testing.T) {
 	}
 	if open != 0 {
 		t.Fatalf("%d sessions left open after the refusal", open)
+	}
+}
+
+// While both receivers exist they must race on the same row. Either may win.
+func TestOperatorEntryOneSpendAcrossRPCs(t *testing.T) {
+	f, _ := operatorEntryFlow(t)
+	code := f.issueEntry()
+	ctx := ctxFrom("10.0.9.4", "opteam")
+	if err := f.st.SetTeamReadOnly(ctx, 50, true); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	done := make(chan error, 2)
+	go func() {
+		<-start
+		_, err := f.svc.ExchangeHandoff(ctx, &auth.ExchangeHandoffRequest{Code: code, Verifier: hsVerifier})
+		done <- err
+	}()
+	go func() {
+		<-start
+		_, err := f.svc.ExchangeOperatorEntry(ctx, &auth.ExchangeOperatorEntryRequest{Code: code, Verifier: hsVerifier})
+		done <- err
+	}()
+	close(start)
+	a, b := <-done, <-done
+	if (a == nil) == (b == nil) {
+		t.Fatalf("want exactly one success, got %v and %v", a, b)
+	}
+	if a == nil {
+		a = b
+	}
+	wantStatus(t, a, codes.InvalidArgument, "invalid or expired code", "concurrent second use")
+	if f.count(`SELECT COUNT(*) FROM user_session WHERE user_id = 701 AND aud = 'team' AND team_id = 50`) != 1 {
+		t.Fatal("expected exactly one team session")
+	}
+}
+
+func TestExchangeOperatorEntryRejectsOtherCodes(t *testing.T) {
+	f := newFlow(t)
+	seedProfiles(t, f)
+	root := profToken(t, f, 301, "prof-anna", profAnnaRootSID, 0, false)
+	member, err := f.svc.IssueHandoff(context.Background(), root, &auth.IssueHandoffRequest{TeamSlug: "prof-alpha", Challenge: hsChallenge})
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, err := f.svc.IssueSignInCode(context.Background(), 301, 30, hsChallenge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := ctxFrom("10.0.9.2", "prof-alpha")
+	for kind, raw := range map[string]string{"member": member.GetCode(), "provider": provider} {
+		for _, code := range []string{raw, OperatorCodePrefix + raw} {
+			_, err := f.svc.ExchangeOperatorEntry(ctx, &auth.ExchangeOperatorEntryRequest{Code: code, Verifier: hsVerifier})
+			wantStatus(t, err, codes.InvalidArgument, "invalid or expired code", kind)
+		}
+		if f.count(`SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND used_at IS NULL`, HashToken(raw)) != 1 {
+			t.Fatalf("%s code was spent", kind)
+		}
 	}
 }

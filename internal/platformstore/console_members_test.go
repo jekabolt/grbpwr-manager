@@ -531,3 +531,61 @@ func TestLeaveTeam(t *testing.T) {
 		t.Fatalf("members %+v %v", members, err)
 	}
 }
+
+// The prefix is checked at the RPC. Independently require the stored purpose
+// and an unrevoked console parent of the same active operator.
+func TestOperatorEntryConsoleBinding(t *testing.T) {
+	st := openFresh(t)
+	_, _, op := seedConsole(t, st)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	const console = "op-console"
+	for _, aud := range []string{platformstore.SessionRoot, platformstore.SessionConsole} {
+		if err := st.CreateSession(ctx, "op-"+aud, op, 0, aud, 0, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, aud, cred_gen, created_at, last_seen_at) VALUES
+('stale-console', ?, 'console', 1, ?, ?), ('expired-console', ?, 'console', 0, ?, ?)`,
+		op, now, now, op, now.Add(-time.Hour), now)
+	for i, tc := range []struct {
+		name    string
+		parent  any
+		purpose string
+	}{
+		{"operator's own root", "op-root", "handoff"},
+		{"another user's console", "sbob1000000000000000000000000000", "handoff"},
+		{"wrong credential generation", "stale-console", "handoff"},
+		{"expired console", "expired-console", "handoff"},
+		{"provider purpose", console, "signin"},
+		{"missing parent", nil, "handoff"},
+	} {
+		hash := fmt.Sprintf("%064d", i+1)
+		s23Exec(t, st, `INSERT INTO email_token (user_id, team_id, purpose, token_hash, code_hash, expires_at, parent_sid)
+VALUES (?, 2, ?, ?, ?, ?, ?)`, op, tc.purpose, hash, hsChallenge, now.Add(time.Minute), tc.parent)
+		_, err := st.ExchangeOperatorEntry(ctx, platformstore.OperatorEntry{
+			TokenHash: hash, Verifier: hsVerifier, TeamID: 2, SID: "op-child", Now: now,
+			Live: platformstore.SessionLiveness{ConsoleNotBefore: now.Add(-time.Hour)},
+		})
+		if !errors.Is(err, platformstore.ErrTokenInvalid) {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND used_at IS NULL`, hash) != 1 {
+			t.Fatalf("%s: spent the code", tc.name)
+		}
+	}
+}
+
+func TestOperatorEntryVerifier(t *testing.T) {
+	if !platformstore.VerifierMatches(hsChallenge, hsVerifier) {
+		t.Fatal("browser verifier rejected")
+	}
+	for _, v := range []string{"", hsVerifier[:42], hsVerifier + "!", strings.Repeat("x", 43)} {
+		if platformstore.VerifierMatches(hsChallenge, v) {
+			t.Fatal("wrong verifier accepted")
+		}
+	}
+	if platformstore.VerifierMatches("", hsVerifier) {
+		t.Fatal("missing challenge accepted")
+	}
+}

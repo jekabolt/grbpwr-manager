@@ -84,7 +84,7 @@ func TestAdditiveEntryRPCsUseNeighbourInterceptorPath(t *testing.T) {
 		reason string
 	}{
 		{name: "ExchangeHandoff", reason: "teams mode is off"},
-		{name: "ExchangeOperatorEntry", reason: "operator entry is not implemented"},
+		{name: "ExchangeOperatorEntry", reason: "teams mode is off"},
 		{name: "ListMyTeams", reason: "teams mode is off"},
 		{name: "EnterWorkspace", reason: "workspace entry is not implemented"},
 	}
