@@ -11,7 +11,6 @@ import (
 	"github.com/go-chi/jwtauth/v5"
 	"github.com/jekabolt/grbpwr-manager/internal/aiprov"
 	"github.com/jekabolt/grbpwr-manager/internal/auth/jwt"
-	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/feature"
 	"github.com/jekabolt/grbpwr-manager/internal/observability"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
@@ -554,14 +553,13 @@ func (s *Server) guard(ctx context.Context, fullMethod string) (context.Context,
 		if err != nil {
 			return ctx, status.Error(codes.Unauthenticated, "unauthorized")
 		}
-		access, _ := rbac.Access(fullMethod)
 		return s.adminChain(ctx, adminCall{
 			token:      token,
 			origin:     grpcOrigin(ctx),
 			host:       grpcHost(ctx),
 			xteam:      tenant.HeaderSlug(ctx),
 			method:     fullMethod,
-			readOnly:   access == entity.AccessRead,
+			readOnly:   rbac.ReadsOnly(fullMethod),
 			features:   func() ([]feature.Key, bool) { return feature.ForMethod(fullMethod) },
 			grpcMethod: fullMethod,
 		})

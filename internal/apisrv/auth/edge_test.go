@@ -305,7 +305,8 @@ func TestEdgeFeatureOff(t *testing.T) {
 	}
 }
 
-// Suspended (teams §7): every write method is refused with team_read_only, every read passes.
+// Suspended (teams §7): every write method is refused with team_read_only, every read passes —
+// the reads a write grant opens included (rbac.ReadsOnly): the pattern editor's lists must load.
 func TestEdgeSuspendedTeamIsReadOnly(t *testing.T) {
 	e := newEdge()
 	a := edgeAcme
@@ -318,9 +319,8 @@ func TestEdgeSuspendedTeamIsReadOnly(t *testing.T) {
 		if rbac.ConsoleOnly(m) {
 			continue // no team sign-in opens these at all (edge_console_only_test.go)
 		}
-		access, _ := rbac.Access(m)
 		ctx, err := callAdmin(srv, m, tok, acmeOrigin)
-		if access == entity.AccessRead {
+		if rbac.ReadsOnly(m) {
 			reads++
 			if err != nil {
 				t.Errorf("read %s refused on a suspended team: %v", m, err)
@@ -338,6 +338,16 @@ func TestEdgeSuspendedTeamIsReadOnly(t *testing.T) {
 	}
 	if reads == 0 || writes == 0 {
 		t.Fatalf("reads=%d writes=%d: the method walk is empty", reads, writes)
+	}
+	// pinned by name: the home page's pattern block reads these; saving stays refused
+	for _, name := range []string{"ListPatternProjects", "GetPatternProject", "ListPatternProjectRevisions"} {
+		if _, err := callAdmin(srv, rbac.MethodPrefix+name, tok, acmeOrigin); err != nil {
+			t.Errorf("%s refused on a suspended team: %v", name, err)
+		}
+	}
+	_, err := callAdmin(srv, rbac.MethodPrefix+"SavePatternProject", tok, acmeOrigin)
+	if st, _ := status.FromError(err); st.Code() != codes.FailedPrecondition || st.Message() != msgTeamReadOnly {
+		t.Errorf("SavePatternProject on a suspended team: %v", err)
 	}
 }
 

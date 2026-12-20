@@ -62,6 +62,51 @@ func TestDeleteTechCardPatternRevisionUsesTechCardWriteAccess(t *testing.T) {
 	}
 }
 
+// A read-only (suspended) team keeps the reads a write grant opens: the grant is who may look, not
+// whether the call changes anything. The grant itself does not move.
+func TestReadsOnWriteGrantPassReadOnlyAndKeepTheGrant(t *testing.T) {
+	for name := range readsOnWriteGrant {
+		req, known := methodRequirements[name]
+		if !known || req.Access != entity.AccessWrite || req.SuperOnly {
+			t.Fatalf("%s: listed as a read on a write grant, but its requirement is %+v (known=%v)", name, req, known)
+		}
+		m := MethodPrefix + name
+		if !ReadsOnly(m) {
+			t.Errorf("%s must pass on a read-only team", name)
+		}
+		if Allow(m, false, map[string]entity.AccessLevel{req.Section: entity.AccessRead}) {
+			t.Errorf("%s opened by a read grant: the write grant must still be required", name)
+		}
+		if !Allow(m, false, map[string]entity.AccessLevel{req.Section: entity.AccessWrite}) {
+			t.Errorf("%s refused to its own write grant", name)
+		}
+	}
+	for _, name := range []string{"GetPatternProject", "ListPatternProjects", "ListPatternProjectRevisions"} {
+		if !ReadsOnly(MethodPrefix + name) {
+			t.Errorf("%s must pass on a read-only team", name)
+		}
+	}
+	// everything else with a write class stays a write, the pattern project's own mutations included
+	for name, req := range methodRequirements {
+		if _, listed := readsOnWriteGrant[name]; listed {
+			continue
+		}
+		if got, want := ReadsOnly(MethodPrefix+name), req.Access == entity.AccessRead && !req.SuperOnly; got != want {
+			t.Errorf("ReadsOnly(%s) = %v, want %v (%+v)", name, got, want, req)
+		}
+	}
+	for name, lvl := range allowlist {
+		if got, want := ReadsOnly(MethodPrefix+name), lvl == entity.AccessRead; got != want {
+			t.Errorf("ReadsOnly(%s) = %v, want %v (allowlisted %s)", name, got, want, lvl)
+		}
+	}
+	for _, m := range []string{MethodPrefix + "SavePatternProject", MethodPrefix + "DeletePatternProject", MethodPrefix + "NoSuchMethod", "/frontend.FrontendService/GetHero", ""} {
+		if ReadsOnly(m) {
+			t.Errorf("ReadsOnly(%q) must be false", m)
+		}
+	}
+}
+
 func TestPatternProjectsUseTechCardWriteAccess(t *testing.T) {
 	methods := []string{
 		"GetPatternProject", "ListPatternProjects", "ListPatternProjectRevisions",
