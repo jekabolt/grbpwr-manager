@@ -24,16 +24,8 @@ func errSlugTaken() error {
 	return status.Error(codes.AlreadyExists, "address taken")
 }
 
-// rootCaller checks a root token: audience root, not legacy, its session live and opened less than
-// RootSessionTTL ago (absolute: a root session is never renewed), the account active. Every refusal
-// is the generic one, but a root opened by the bridge (IssueRootSignInCode), which is full_sign_in:
-// it lists the teams and hands off into them (rootCallerOf with bridged) and does nothing else.
+// Only full account sessions may list, create or join workspaces.
 func (s *Service) rootCaller(ctx context.Context, token string) (platformstore.User, string, error) {
-	return s.rootCallerOf(ctx, token, false)
-}
-
-// rootCallerOf is rootCaller; bridged lets a bridged root through (ListMyTeams, IssueHandoff).
-func (s *Service) rootCallerOf(ctx context.Context, token string, bridged bool) (platformstore.User, string, error) {
 	claims, err := jwt.VerifyTeamToken(s.d.JWT, token, &jwt.Expectations{Audience: jwt.AudRoot})
 	if err != nil || claims.Legacy || claims.Audience != jwt.AudRoot || claims.SessionID == "" || claims.UserID <= 0 {
 		return platformstore.User{}, "", errAuth()
@@ -46,7 +38,7 @@ func (s *Service) rootCallerOf(ctx context.Context, token string, bridged bool) 
 	if !live {
 		return platformstore.User{}, "", errAuth()
 	}
-	if rs.Bridged && !bridged {
+	if rs.Bridged {
 		return platformstore.User{}, "", errFullSignIn()
 	}
 	u, err := s.d.Store.UserByID(ctx, claims.UserID)
@@ -115,7 +107,7 @@ func (s *Service) ListMyTeams(ctx context.Context, rootToken string, _ *auth.Lis
 	if err := s.usable(); err != nil {
 		return nil, err
 	}
-	u, _, err := s.rootCallerOf(ctx, rootToken, true)
+	u, _, err := s.rootCaller(ctx, rootToken)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +147,6 @@ func (s *Service) myInvites(ctx context.Context, userID int64) []*auth.InvitedTe
 // the invite's letter is not needed, the root session proves the inbox (the account's email, verified,
 // is the invite's) and the person. A bridged root answers full_sign_in: the site's own log in first.
 // The role, the rights and the first entry are the letter's (platformstore.AcceptMyInvite). The
-// hand-off hangs off the root session and is bound to the browser that asked (challenge).
 func (s *Service) AcceptMyInvite(ctx context.Context, rootToken string, req *auth.AcceptMyInviteRequest) (*auth.AcceptMyInviteResponse, error) {
 	if err := s.usable(); err != nil {
 		return nil, err
@@ -163,10 +154,6 @@ func (s *Service) AcceptMyInvite(ctx context.Context, rootToken string, req *aut
 	u, rootSID, err := s.rootCaller(ctx, rootToken)
 	if err != nil {
 		return nil, err
-	}
-	challenge := req.GetChallenge()
-	if !isChallenge(challenge) {
-		return nil, errBad("bad_challenge")
 	}
 	slug := strings.ToLower(strings.TrimSpace(req.GetTeamSlug()))
 	if slug == "" || len(slug) > maxSlugLen {
@@ -194,19 +181,12 @@ func (s *Service) AcceptMyInvite(ctx context.Context, rootToken string, req *aut
 	if s.schemaBehind(team) {
 		return nil, errUpdating()
 	}
-	code, nt, err := handoffToken(HandoffTTL, now)
-	if err != nil {
-		s.log(ctx, "hand-off token", err)
-		return nil, errInternal()
-	}
-	nt.CodeHash = challenge
 	res, err := s.d.Store.AcceptMyInvite(ctx, platformstore.MyAcceptParams{
-		Root:    platformstore.RootAccept{UserID: u.ID, SID: rootSID, NotBefore: now.Add(-RootSessionTTL)},
-		Slug:    slug,
-		Now:     now,
-		Handoff: nt,
-		Stage:   s.stageInvite,
-		Enable:  s.enableInvite,
+		Root:   platformstore.RootAccept{UserID: u.ID, SID: rootSID, NotBefore: now.Add(-RootSessionTTL)},
+		Slug:   slug,
+		Now:    now,
+		Stage:  s.stageInvite,
+		Enable: s.enableInvite,
 	})
 	switch {
 	case errors.Is(err, platformstore.ErrTeamReadOnly):
@@ -229,13 +209,10 @@ func (s *Service) AcceptMyInvite(ctx context.Context, rootToken string, req *aut
 	s.audit(ctx, res.UserID, res.TeamID, "invite_accept", map[string]string{"new_account": "false", "from": "root"})
 	m, ok, err := s.d.Store.Membership(ctx, u.ID, res.TeamID)
 	if err != nil || !ok {
-		// Joined; the list shows it on the next read. The hand-off still opens it.
 		m = platformstore.MemberTeam{TeamID: res.TeamID, Slug: res.TeamSlug, Name: team.Name, Status: string(team.Status)}
 	}
 	refs := s.teamRefs([]platformstore.MemberTeam{m})
 	return &auth.AcceptMyInviteResponse{
-		Url:  s.teamURL(res.TeamSlug, "/auth", "code", code),
-		Code: code,
 		Team: refs[0],
 	}, nil
 }

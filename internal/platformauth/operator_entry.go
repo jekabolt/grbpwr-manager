@@ -41,7 +41,7 @@ func (s *Service) ExchangeOperatorEntry(ctx context.Context, req *auth.ExchangeO
 	return &auth.ExchangeOperatorEntryResponse{Token: tok}, nil
 }
 
-// Both RPCs spend the same single-use code and mint the same operator claims.
+// The dedicated receiver consumes the single-use operator code.
 func (s *Service) exchangeOperatorToken(ctx context.Context, p platformstore.OperatorEntry) (string, error) {
 	sid, err := NewSessionID()
 	if err != nil {

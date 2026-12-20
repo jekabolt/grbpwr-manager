@@ -34,7 +34,7 @@ func TestCapEvictionSpendsTheChainsOperatorCode(t *testing.T) {
 	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud, created_at, last_seen_at) VALUES (?, ?, NULL, 'console', ?, ?)`,
 		console, op, now.Add(-time.Hour), now.Add(-time.Hour))
 	code := strings.Repeat("7", 64)
-	if err := st.IssueHandoff(ctx, op, console, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 2, TokenHash: code,
+	if err := st.IssueOperatorEntry(ctx, op, console, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 2, TokenHash: code,
 		ExpiresAt: now.Add(10 * time.Minute)}, now); err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ VALUES (?, 2, 'handoff', ?, ?, 0, ?, ?, ?)`, op, orphan, hsChallenge, now.Add(10
 	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud, created_at, last_seen_at) VALUES (?, ?, NULL, 'console', ?, ?)`,
 		live, op, now, now)
 	signedOut := strings.Repeat("9", 64)
-	if err := st.IssueHandoff(ctx, op, live, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 2, TokenHash: signedOut,
+	if err := st.IssueOperatorEntry(ctx, op, live, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 2, TokenHash: signedOut,
 		ExpiresAt: now.Add(10 * time.Minute)}, now); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestOperatorExchangeWaitsForAnEviction(t *testing.T) {
 	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud, created_at, last_seen_at) VALUES (?, ?, NULL, 'console', ?, ?)`,
 		console, op, now, now)
 	code := strings.Repeat("6", 64)
-	if err := st.IssueHandoff(ctx, op, console, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 2, TokenHash: code,
+	if err := st.IssueOperatorEntry(ctx, op, console, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 2, TokenHash: code,
 		ExpiresAt: now.Add(10 * time.Minute)}, now); err != nil {
 		t.Fatal(err)
 	}

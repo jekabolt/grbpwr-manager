@@ -25,9 +25,6 @@ func TestPlatformAuthAddressStyles(t *testing.T) {
 	if got := s.rootURL("/confirm", "token", "x"); got != "https://beta.lekalo.studio/confirm#token=x" {
 		t.Fatalf("root link = %q", got)
 	}
-	if got := s.teamURL("grbpwr", "/auth", "code", "x"); got != "https://grbpwr.beta.lekalo.studio/auth#code=x" {
-		t.Fatalf("subdomain handoff = %q", got)
-	}
 	if got := s.joinRequestLink("grbpwr"); got != "https://grbpwr.beta.lekalo.studio/workspace#people" {
 		t.Fatalf("subdomain join request = %q", got)
 	}
@@ -35,9 +32,6 @@ func TestPlatformAuthAddressStyles(t *testing.T) {
 	platformurl.WorkspaceStyle = platformurl.PathStyle
 	if got := s.rootURL("/confirm", "token", "x"); got != "https://beta.lekalo.studio/confirm#token=x" {
 		t.Fatalf("path-style root link = %q", got)
-	}
-	if got := s.teamURL("grbpwr", "/auth", "code", "x"); got != "https://beta.lekalo.studio/grbpwr/auth#code=x" {
-		t.Fatalf("path handoff = %q", got)
 	}
 	if got := s.joinRequestLink("grbpwr"); got != "https://beta.lekalo.studio/grbpwr/workspace#people" {
 		t.Fatalf("path join request = %q", got)

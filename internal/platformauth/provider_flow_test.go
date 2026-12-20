@@ -116,7 +116,7 @@ func TestProviderSignInToNewTeam(t *testing.T) {
 	wantCode(t, err, codes.Unauthenticated, "your teams after 30 days")
 	_, err = f.svc.CreateTeam(ctx, root, &auth.CreateTeamRequest{TeamName: "Late", TeamSlug: "late-o1", TermsAccepted: true})
 	wantCode(t, err, codes.Unauthenticated, "new team after 30 days")
-	_, err = f.svc.IssueHandoff(ctx, root, &auth.IssueHandoffRequest{TeamSlug: "studio-o1", Challenge: hsChallenge})
+	_, err = f.svc.EnterWorkspace(ctx, root, &auth.EnterWorkspaceRequest{TeamSlug: "studio-o1"})
 	wantCode(t, err, codes.Unauthenticated, "hand-off after 30 days")
 }
 

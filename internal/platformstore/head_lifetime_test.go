@@ -28,7 +28,7 @@ func TestHandoffRefusedPastItsHead(t *testing.T) {
 	code := func(c string) string { return strings.Repeat(c, 64) }
 	issue := func(uid int64, parent, c string) {
 		t.Helper()
-		if err := st.IssueHandoff(ctx, uid, parent, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 2, TokenHash: code(c),
+		if err := st.IssueOperatorEntry(ctx, uid, parent, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 2, TokenHash: code(c),
 			ExpiresAt: now.Add(10 * time.Minute)}, now); err != nil {
 			t.Fatal(err)
 		}
@@ -59,18 +59,13 @@ func TestHandoffRefusedPastItsHead(t *testing.T) {
 	// Ann's root session ends in five minutes (a 30-day term).
 	root := "sheadroot00000000000000000000000"
 	rootAt := now.Add(-30*24*time.Hour + 5*time.Minute)
-	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud, created_at, last_seen_at) VALUES (?, ?, NULL, 'root', ?, ?)`,
+	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud, cred_gen, created_at, last_seen_at) VALUES (?, ?, NULL, 'root', 0, ?, ?)`,
 		root, ann, rootAt, rootAt)
-	issue(ann, root, "b")
-	if _, err := st.ExchangeHandoff(ctx, code("b"), hsVerifier, 2, "sheadteam0000000000000000000000x", at(6*time.Minute),
-		now.Add(6*time.Minute)); !errors.Is(err, platformstore.ErrTokenInvalid) {
-		t.Fatalf("hand-off after its root's term = %v, want ErrTokenInvalid", err)
+	if _, err := openMember(ctx, st, ann, 2, root, "sheadteam0000000000000000000000x", now.Add(6*time.Minute)); !errors.Is(err, platformstore.ErrTokenInvalid) {
+		t.Fatalf("expired root: %v", err)
 	}
-	hr, err := st.ExchangeHandoff(ctx, code("b"), hsVerifier, 2, "sheadteam1000000000000000000000x", at(time.Minute), now.Add(time.Minute))
-	if err != nil {
-		t.Fatalf("hand-off within its root's term: %v", err)
-	}
-	if hr.Bridge != nil || hr.Head == nil || hr.Head.Aud != platformstore.SessionRoot || !hr.Head.CreatedAt.Equal(rootAt) {
-		t.Fatalf("root head = %+v bridge %+v, want the root at %v", hr.Head, hr.Bridge, rootAt)
+	head, err := openMember(ctx, st, ann, 2, root, "sheadteam1000000000000000000000x", now.Add(time.Minute))
+	if err != nil || head.Aud != platformstore.SessionRoot || !head.CreatedAt.Equal(rootAt) {
+		t.Fatalf("root head = %+v, %v", head, err)
 	}
 }

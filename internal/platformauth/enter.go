@@ -89,7 +89,7 @@ func (s *Service) EnterWorkspace(ctx context.Context, token string, req *auth.En
 // expiry. The account may have expired while waiting for locks or workspace
 // permissions. The bool records whether sign-in finished a staged join.
 func (s *Service) mintEntry(ctx context.Context, g platformstore.WorkspaceGrant, now, rootExpiry time.Time) (string, bool, error) {
-	ttl, ok := s.bridgedTTL(&g.Head, min(s.d.TeamTTL, rootExpiry.Sub(now)), now)
+	ttl, ok := entryTTL(g.Head, min(s.d.TeamTTL, rootExpiry.Sub(now)), now)
 	exp := now.Add(ttl).Truncate(time.Second)
 	if !ok || !exp.After(s.now()) {
 		return "", false, platformstore.ErrTokenInvalid
@@ -137,4 +137,12 @@ func (s *Service) entryRights(ctx context.Context, team tenant.Team, handle, rol
 		return TeamAccount{}, enabled, errUpdating()
 	}
 	return acc, enabled, nil
+}
+
+func errFullSignIn() error { return status.Error(codes.FailedPrecondition, "full_sign_in") }
+
+// A workspace child must expire no later than its parent, down to the JWT second.
+func entryTTL(head platformstore.SessionHead, ttl time.Duration, now time.Time) (time.Duration, bool) {
+	ttl = min(ttl, head.CreatedAt.Add(RootSessionTTL).Truncate(time.Second).Sub(now))
+	return ttl, ttl >= time.Second
 }

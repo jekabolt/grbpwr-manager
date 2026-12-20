@@ -70,7 +70,7 @@ func TestIdentityLookupsAreByteExact(t *testing.T) {
 	}
 	accepted, err := st.AcceptInvite(ctx, platformstore.AcceptParams{
 		TokenHash: hex64('i'), Now: now, PasswordMatches: func(hash string) bool { return hash == "!unusable" },
-		Handoff: platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('h'), ExpiresAt: now.Add(time.Hour)},
+		ProviderCode: platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('h'), ExpiresAt: now.Add(time.Hour)},
 	})
 	if err != nil || accepted.UserID != res.UserID || accepted.UserID == 101 {
 		t.Fatalf("accented invite matched account %d (ASCII account 101, accented %d): %v", accepted.UserID, res.UserID, err)

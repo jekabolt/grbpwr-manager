@@ -83,7 +83,7 @@ func TestAdditiveEntryRPCsUseNeighbourInterceptorPath(t *testing.T) {
 		name   string
 		reason string
 	}{
-		{name: "ExchangeHandoff", reason: "teams mode is off"},
+		{name: "ExchangeHandoff", reason: "removed"},
 		{name: "ExchangeOperatorEntry", reason: "teams mode is off"},
 		{name: "ListMyTeams", reason: "teams mode is off"},
 		{name: "EnterWorkspace", reason: "workspace entry is not implemented"},
@@ -180,6 +180,19 @@ func TestTeamsOffEntryAnswersByteForByte(t *testing.T) {
 		}
 		if a.err.Error() != "rpc error: code = Unimplemented desc = teams mode is off" {
 			t.Errorf("%s: error text %q", name, a.err.Error())
+		}
+	}
+}
+
+// A nil receiver guarantees a retired transport cannot reach the store or a limiter.
+func TestMemberTransfersRemoved(t *testing.T) {
+	var s *Server
+	_, issue := s.IssueHandoff(t.Context(), nil)
+	_, exchange := s.ExchangeHandoff(t.Context(), nil)
+	_, bridge := s.IssueRootSignInCode(t.Context(), nil)
+	for name, err := range map[string]error{"issue": issue, "exchange": exchange, "bridge": bridge} {
+		if status.Code(err) != codes.Unimplemented || status.Convert(err).Message() != "removed" {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

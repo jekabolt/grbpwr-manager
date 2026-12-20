@@ -78,7 +78,7 @@ func TestEnterWorkspaceMint(t *testing.T) {
 		User: platformstore.User{ID: 301, Handle: "anna"},
 		Team: tenant.Team{ID: 30, Slug: "alpha", DBName: "alpha", Status: tenant.StatusActive},
 		Role: "member", SID: "child",
-		Head: platformstore.BridgeHead{Aud: platformstore.SessionRoot, CreatedAt: now},
+		Head: platformstore.SessionHead{Aud: platformstore.SessionRoot, CreatedAt: now},
 	}
 	perms := []entity.AdminPermission{{Section: rbac.SectionOrders, Access: entity.AccessRead}}
 	var wait time.Duration
@@ -141,15 +141,19 @@ func enterAt(f *flow, root, ip, slug string) (*auth.EnterWorkspaceResponse, erro
 
 func TestEnterWorkspaceRoot(t *testing.T) {
 	f, root := newEntryFlow(t)
-	teamToken := profToken(t, f, 301, "prof-anna", profAnnaTeamSID, 30, false)
-	limited, _ := f.bridge(ctxFrom(entryIP, "prof-alpha"), teamToken)
+	const limitedSID = "limited0000000000000000000000000"
+	entryExec(t, f, "INSERT INTO user_session (sid,user_id,aud,cred_gen,parent_sid,created_at) VALUES (?,301,'root',0,?,?)", limitedSID, profAnnaTeamSID, f.clock)
+	limited := profToken(t, f, 301, "prof-anna", limitedSID, 0, false)
 	_, err := enterAt(f, limited, entryIP, "prof-alpha")
-	wantKey(t, err, codes.FailedPrecondition, "full_sign_in", "live bridge")
-	if err := f.st.RevokeSession(t.Context(), profAnnaTeamSID, f.clock); err != nil {
-		t.Fatal(err)
-	}
-	_, err = enterAt(f, limited, entryIP, "prof-alpha")
-	wantKey(t, err, codes.Unauthenticated, "sign_in_again", "dead bridge")
+	wantKey(t, err, codes.FailedPrecondition, "full_sign_in", "limited workspace entry")
+	_, err = f.svc.ListMyTeams(t.Context(), limited, &auth.ListMyTeamsRequest{})
+	wantKey(t, err, codes.FailedPrecondition, "full_sign_in", "limited list")
+	_, err = f.svc.CreateTeam(t.Context(), limited, &auth.CreateTeamRequest{})
+	wantKey(t, err, codes.FailedPrecondition, "full_sign_in", "limited creation")
+	_, err = f.svc.UpdateMyProfile(t.Context(), limited, &auth.UpdateMyProfileRequest{})
+	wantKey(t, err, codes.FailedPrecondition, "full_sign_in", "limited profile")
+	_, err = f.svc.AcceptMyInvite(t.Context(), limited, &auth.AcceptMyInviteRequest{})
+	wantKey(t, err, codes.FailedPrecondition, "full_sign_in", "limited invite")
 	foreign := entryBearer(t, f.svc, jwt.TeamClaims{UserID: 301, Handle: "prof-boris", SessionID: profAnnaRootSID, Audience: jwt.AudRoot}, RootSessionTTL)
 	_, err = enterAt(f, foreign, entryIP, "prof-alpha")
 	wantKey(t, err, codes.Unauthenticated, "sign_in_again", "wrong handle")
@@ -526,5 +530,22 @@ func TestEnterWorkspaceRightsDeadline(t *testing.T) {
 	wantKey(t, err, codes.Internal, "try_again", "rights deadline")
 	if f.sessionCount() != before || f.count("SELECT COUNT(*) FROM auth_attempt") != 0 {
 		t.Fatal("failed lookup charged a session")
+	}
+}
+
+func TestProviderExchangeRejectsRetiredTransfers(t *testing.T) {
+	f, _ := newEntryFlow(t)
+	before := f.sessionCount()
+	for _, purpose := range []string{"signin", "handoff"} {
+		code, hash, err := NewToken()
+		if err != nil {
+			t.Fatal(err)
+		}
+		entryExec(t, f, "INSERT INTO email_token(user_id,team_id,purpose,token_hash,code_hash,parent_sid,expires_at) VALUES (301,30,?,?,?,?,?)", purpose, hash, hsChallenge, profAnnaTeamSID, f.clock.Add(time.Hour))
+		got, err := f.svc.ExchangeSignInCode(ctxFrom(entryIP, ""), &auth.ExchangeSignInCodeRequest{Code: code, Verifier: hsVerifier})
+		wantCode(t, err, codes.InvalidArgument, purpose)
+		if got.GetToken() != "" || f.sessionCount() != before {
+			t.Fatal("retired transfer yielded a session")
+		}
 	}
 }

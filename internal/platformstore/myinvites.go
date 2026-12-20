@@ -53,21 +53,18 @@ type RootAccept struct {
 	NotBefore time.Time
 }
 
-// MyAcceptParams is AcceptMyInvite's request: the account and its root session, the team's
-// address, and Handoff, Stage and Enable as in AcceptParams (Handoff.ParentSID is set to Root.SID).
+// MyAcceptParams binds an invitation to the current account and its full root.
 type MyAcceptParams struct {
-	Root    RootAccept
-	Slug    string
-	Now     time.Time
-	Handoff NewToken
-	Stage   func(ctx context.Context, team tenant.Team, inv Invite, handle string) error
-	Enable  func(ctx context.Context, inv Invite, userID int64, handle string) (bool, error)
+	Root   RootAccept
+	Slug   string
+	Now    time.Time
+	Stage  func(ctx context.Context, team tenant.Team, inv Invite, handle string) error
+	Enable func(ctx context.Context, inv Invite, userID int64, handle string) (bool, error)
 }
 
 // AcceptMyInvite joins the team at Slug with the newest live invite addressed to the account's
 // email: AcceptInvite's three steps, the root session in place of the password (AcceptParams.Root),
-// so the role, the rights, the staged row and the first entry are the letter's. The hand-off it
-// inserts hangs off the root session (ParentSID): the root's sign-out spends it. ErrTokenInvalid
+// so the staged rights and first entry match the letter flow. ErrTokenInvalid
 // when the account has no live invite to that team (or it is not the account's to accept), else
 // AcceptInvite's refusals (ErrTeamReadOnly, ErrAlreadyMember, ErrResetPasswordFirst, ErrTryAgain).
 func (s *Store) AcceptMyInvite(ctx context.Context, p MyAcceptParams) (AcceptResult, error) {
@@ -82,10 +79,8 @@ func (s *Store) AcceptMyInvite(ctx context.Context, p MyAcceptParams) (AcceptRes
 		return AcceptResult{}, ErrTokenInvalid
 	}
 	root := p.Root
-	h := p.Handoff
-	h.ParentSID = root.SID
 	return s.AcceptInvite(ctx, AcceptParams{
-		TokenHash: hash, Now: p.Now, Root: &root, Handoff: h, Stage: p.Stage, Enable: p.Enable,
+		TokenHash: hash, Now: p.Now, Root: &root, Stage: p.Stage, Enable: p.Enable,
 	})
 }
 

@@ -404,23 +404,23 @@ func TestIdentityFlow(t *testing.T) {
 
 	// Wrong codes: an unknown email and a known one answer identically.
 	cctx := ctxFrom("10.0.0.2", "")
-	_, eu := f.svc.VerifyEmail(cctx, &auth.VerifyEmailRequest{Email: "delivered+b3nobody@resend.dev", Code: code, Challenge: hsChallenge})
-	_, ek := f.svc.VerifyEmail(cctx, &auth.VerifyEmailRequest{Email: anna, Code: wrong(code), Challenge: hsChallenge})
+	_, eu := f.svc.VerifyEmail(cctx, &auth.VerifyEmailRequest{Email: "delivered+b3nobody@resend.dev", Code: code})
+	_, ek := f.svc.VerifyEmail(cctx, &auth.VerifyEmailRequest{Email: anna, Code: wrong(code)})
 	wantCode(t, eu, codes.InvalidArgument, "unknown email")
 	if eu.Error() != ek.Error() {
 		t.Fatalf("code answers differ: %v / %v", eu, ek)
 	}
 	// Four more wrong codes (five in all) do not consume the letter: the right one still works.
 	for range 4 {
-		_, err := f.svc.VerifyEmail(cctx, &auth.VerifyEmailRequest{Email: anna, Code: wrong(code), Challenge: hsChallenge})
+		_, err := f.svc.VerifyEmail(cctx, &auth.VerifyEmailRequest{Email: anna, Code: wrong(code)})
 		wantCode(t, err, codes.InvalidArgument, "wrong code")
 	}
-	vr, err := f.svc.VerifyEmail(cctx, &auth.VerifyEmailRequest{Email: anna, Code: code, Challenge: hsChallenge})
-	if err != nil || vr.GetTeamSlug() != "atelier-anna" || vr.GetHandoffCode() == "" {
+	vr, err := f.svc.VerifyEmail(cctx, &auth.VerifyEmailRequest{Email: anna, Code: code})
+	if err != nil || vr.GetTeamSlug() != "atelier-anna" || vr.GetHandoffCode() != "" {
 		t.Fatalf("verify after wrong codes = %v, %v", vr, err)
 	}
 	// The matching code consumed the whole letter, link included.
-	_, err = f.svc.VerifyEmail(cctx, &auth.VerifyEmailRequest{Token: link, Challenge: hsChallenge})
+	_, err = f.svc.VerifyEmail(cctx, &auth.VerifyEmailRequest{Token: link})
 	wantCode(t, err, codes.InvalidArgument, "link after code")
 
 	// Sign-in on the root host lists the team, not ready while provisioning; a wrong password and an
@@ -436,9 +436,11 @@ func TestIdentityFlow(t *testing.T) {
 	if err != nil || len(si.GetTeams()) != 1 || si.GetTeams()[0].GetReady() || si.GetTeams()[0].GetRole() != "owner" {
 		t.Fatalf("root sign-in = %v, %v", si, err)
 	}
-	// The hand-off waits while the workspace is prepared, then works once the team is active.
-	_, err = f.svc.ExchangeHandoff(ctxFrom("10.0.0.3", "atelier-anna"), &auth.ExchangeHandoffRequest{Code: vr.GetHandoffCode(), Verifier: hsVerifier})
-	wantCode(t, err, codes.Unavailable, "hand-off while provisioning")
+	enter := func(root string) (*auth.EnterWorkspaceResponse, error) {
+		return f.svc.EnterWorkspace(sctx, root, &auth.EnterWorkspaceRequest{TeamSlug: "atelier-anna"})
+	}
+	_, err = enter(vr.GetRootToken())
+	wantCode(t, err, codes.Unavailable, "entry while provisioning")
 	var teamID int64
 	if err := f.st.DB().Get(&teamID, `SELECT id FROM team WHERE slug = 'atelier-anna'`); err != nil {
 		t.Fatal(err)
@@ -452,24 +454,11 @@ func TestIdentityFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.teams.ensured[annaHandle] = nil // the provisioner wrote her as the team's super
-	ex, err := f.svc.ExchangeHandoff(ctxFrom("10.0.0.3", "atelier-anna"), &auth.ExchangeHandoffRequest{Code: vr.GetHandoffCode(), Verifier: hsVerifier})
+	ex, err := enter(vr.GetRootToken())
 	if err != nil || ex.GetToken() == "" {
 		t.Fatalf("exchange = %v, %v", ex, err)
 	}
-	_, err = f.svc.ExchangeHandoff(ctxFrom("10.0.0.3", "atelier-anna"), &auth.ExchangeHandoffRequest{Code: vr.GetHandoffCode(), Verifier: hsVerifier})
-	wantCode(t, err, codes.InvalidArgument, "hand-off reused")
-	// A root token issues a fresh hand-off into the team.
-	ih, err := f.svc.IssueHandoff(sctx, si.GetToken(), &auth.IssueHandoffRequest{TeamSlug: "atelier-anna", Challenge: hsChallenge})
-	if err != nil || !strings.HasPrefix(ih.GetUrl(), "https://atelier-anna.beta.lekalo.studio/auth#code=") {
-		t.Fatalf("issue hand-off = %v, %v", ih, err)
-	}
-
-	// The team's database falls behind the binary: a hand-off and a team sign-in are refused before
-	// the code is spent, a session opened or the team database read; caught up, the same code works.
-	ih2, err := f.svc.IssueHandoff(sctx, si.GetToken(), &auth.IssueHandoffRequest{TeamSlug: "atelier-anna", Challenge: hsChallenge})
-	if err != nil {
-		t.Fatal(err)
-	}
+	// A workspace behind the binary refuses entry without creating a session.
 	countSessions := func() (n int) {
 		if err := f.st.DB().Get(&n, `SELECT COUNT(*) FROM user_session`); err != nil {
 			t.Fatal(err)
@@ -478,15 +467,13 @@ func TestIdentityFlow(t *testing.T) {
 	}
 	sessionsBefore := countSessions()
 	f.behind[teamID] = true
-	_, err = f.svc.ExchangeHandoff(ctxFrom("10.0.0.3", "atelier-anna"), &auth.ExchangeHandoffRequest{Code: ih2.GetCode(), Verifier: hsVerifier})
-	wantCode(t, err, codes.Unavailable, "hand-off into a team behind the binary")
-	_, err = f.svc.SignIn(ctxFrom("10.0.0.5", "atelier-anna"), &auth.SignInRequest{Login: anna, Password: pw, Target: auth.SignInTarget_SIGN_IN_TARGET_TEAM})
-	wantCode(t, err, codes.Unavailable, "team sign-in into a team behind the binary")
+	_, err = enter(si.GetToken())
+	wantCode(t, err, codes.Unavailable, "entry while updating")
 	if n := countSessions(); n != sessionsBefore {
 		t.Fatalf("a refused schema-behind sign-in opened %d sessions", n-sessionsBefore)
 	}
 	f.behind[teamID] = false
-	if ex, err := f.svc.ExchangeHandoff(ctxFrom("10.0.0.3", "atelier-anna"), &auth.ExchangeHandoffRequest{Code: ih2.GetCode(), Verifier: hsVerifier}); err != nil || ex.GetToken() == "" {
+	if ex, err := enter(si.GetToken()); err != nil || ex.GetToken() == "" {
 		t.Fatalf("hand-off after the catch-up = %v, %v", ex, err)
 	}
 
@@ -520,7 +507,7 @@ func TestIdentityFlow(t *testing.T) {
 	if _, err := f.svc.ResetPassword(ownerReset, &auth.ResetPasswordRequest{Email: anna, Code: rcode, NewPassword: "new-password-1"}); err != nil {
 		t.Fatalf("owner reset from an independent source: %v", err)
 	}
-	_, err = f.svc.IssueHandoff(sctx, si.GetToken(), &auth.IssueHandoffRequest{TeamSlug: "atelier-anna", Challenge: hsChallenge})
+	_, err = f.svc.EnterWorkspace(sctx, si.GetToken(), &auth.EnterWorkspaceRequest{TeamSlug: "atelier-anna"})
 	wantCode(t, err, codes.Unauthenticated, "root token after reset")
 	// The edge is told which sessions died (root + team: its cache would keep them for its TTL),
 	// and the legacy team #1 credential generation advances.
@@ -536,9 +523,6 @@ WHERE u.email = ? AND s.revoked_at IS NULL`, anna); err != nil {
 	if err := f.st.DB().Get(&gen, `SELECT credential_gen FROM platform_user WHERE email = ?`, anna); err != nil || gen != 1 {
 		t.Fatalf("credential_gen after the reset = %d, %v", gen, err)
 	}
-	// The hand-off issued before the reset (never exchanged) died with the old password.
-	_, err = f.svc.ExchangeHandoff(ctxFrom("10.0.0.3", "atelier-anna"), &auth.ExchangeHandoffRequest{Code: ih.GetCode(), Verifier: hsVerifier})
-	wantCode(t, err, codes.InvalidArgument, "hand-off issued before the reset")
 	if _, err := f.svc.SignIn(sctx, &auth.SignInRequest{Login: anna, Password: "new-password-1", Target: auth.SignInTarget_SIGN_IN_TARGET_ROOT}); err != nil {
 		t.Fatalf("sign-in with the new password: %v", err)
 	}
@@ -565,26 +549,21 @@ VALUES (?, ?, 'member', '[{"section":"products","access":"write"}]', ?, ?, ?)`, 
 	if err != nil || gi.GetTeamName() != "Atelier Anna" || gi.GetAccountExists() {
 		t.Fatalf("get invite = %v, %v", gi, err)
 	}
-	// Without the accepting browser's challenge nothing is accepted; the invite stays usable.
-	for _, bad := range []string{"", "nothex"} {
-		_, err = f.svc.AcceptInvite(ctx, &auth.AcceptInviteRequest{Token: btok, Password: "bob-password-1", Handle: "bob.k", TermsAccepted: true, Challenge: bad})
-		wantKey(t, err, codes.InvalidArgument, "bad_challenge", "accept with challenge "+bad)
-	}
 	// A new account needs the terms; the invite stays usable after the refusal.
-	_, err = f.svc.AcceptInvite(ctx, &auth.AcceptInviteRequest{Token: btok, Password: "bob-password-1", Handle: "bob.k", Challenge: hsChallenge})
+	_, err = f.svc.AcceptInvite(ctx, &auth.AcceptInviteRequest{Token: btok, Password: "bob-password-1", Handle: "bob.k"})
 	if status.Code(err) != codes.InvalidArgument || status.Convert(err).Message() != "terms_required" {
 		t.Fatalf("invite for a new account without terms = %v", err)
 	}
 	// While the team's database is behind the binary the invite is refused and stays usable.
 	f.behind[teamID] = true
-	_, err = f.svc.AcceptInvite(ctx, &auth.AcceptInviteRequest{Token: btok, Password: "bob-password-1", Handle: "bob.k", TermsAccepted: true, Challenge: hsChallenge})
+	_, err = f.svc.AcceptInvite(ctx, &auth.AcceptInviteRequest{Token: btok, Password: "bob-password-1", Handle: "bob.k", TermsAccepted: true})
 	wantCode(t, err, codes.Unavailable, "invite into a team behind the binary")
 	if _, ok := f.teams.ensured["bob.k"]; ok {
 		t.Fatal("a schema-behind invite staged a team row")
 	}
 	f.behind[teamID] = false
-	ai, err := f.svc.AcceptInvite(ctx, &auth.AcceptInviteRequest{Token: btok, Password: "bob-password-1", Handle: "bob.k", TermsAccepted: true, Challenge: hsChallenge})
-	if err != nil || ai.GetTeamSlug() != "atelier-anna" || ai.GetHandoffCode() == "" {
+	ai, err := f.svc.AcceptInvite(ctx, &auth.AcceptInviteRequest{Token: btok, Password: "bob-password-1", Handle: "bob.k", TermsAccepted: true})
+	if err != nil || ai.GetTeamSlug() != "atelier-anna" || ai.GetHandoffCode() != "" {
 		t.Fatalf("accept = %v, %v", ai, err)
 	}
 	if p := f.teams.ensured["bob.k"]; len(p) != 1 || p[0].Section != "products" || p[0].Access != entity.AccessWrite || f.teams.disabled["bob.k"] {
@@ -594,22 +573,22 @@ VALUES (?, ?, 'member', '[{"section":"products","access":"write"}]', ?, ?, ?)`, 
 		terms.Version.String != DefaultTermsVersion || !terms.At.Valid {
 		t.Fatalf("terms of bob = %+v, %v", terms, err)
 	}
-	_, err = f.svc.AcceptInvite(ctx, &auth.AcceptInviteRequest{Token: btok, Password: "bob-password-1", Handle: "bob.k", TermsAccepted: true, Challenge: hsChallenge})
+	_, err = f.svc.AcceptInvite(ctx, &auth.AcceptInviteRequest{Token: btok, Password: "bob-password-1", Handle: "bob.k", TermsAccepted: true})
 	wantCode(t, err, codes.InvalidArgument, "invite reused")
 	// An existing account (removed from the team meanwhile) is not asked for the terms again.
 	if _, err := f.st.DB().Exec(`UPDATE team_member m JOIN platform_user u ON u.id = m.user_id SET m.status = 'removed'
 WHERE m.team_id = ? AND u.email = ?`, teamID, bob); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.svc.AcceptInvite(ctx, &auth.AcceptInviteRequest{Token: invite(bob), Password: "bob-password-1", Challenge: hsChallenge}); err != nil {
+	if _, err := f.svc.AcceptInvite(ctx, &auth.AcceptInviteRequest{Token: invite(bob), Password: "bob-password-1"}); err != nil {
 		t.Fatalf("invite for an existing account without terms: %v", err)
 	}
 	// Password guesses through an invite share the address's sign-in bucket, whatever the IP.
 	gtok := invite(bob)
-	_, err = f.svc.AcceptInvite(ctxFrom("10.2.0.1", ""), &auth.AcceptInviteRequest{Token: gtok, Password: "not-bobs-password", Challenge: hsChallenge})
+	_, err = f.svc.AcceptInvite(ctxFrom("10.2.0.1", ""), &auth.AcceptInviteRequest{Token: gtok, Password: "not-bobs-password"})
 	wantCode(t, err, codes.Unauthenticated, "invite with a wrong password")
 	for i := 2; i <= 6; i++ {
-		_, err = f.svc.AcceptInvite(ctxFrom(fmt.Sprintf("10.2.0.%d", i), ""), &auth.AcceptInviteRequest{Token: gtok, Password: "not-bobs-password", Challenge: hsChallenge})
+		_, err = f.svc.AcceptInvite(ctxFrom(fmt.Sprintf("10.2.0.%d", i), ""), &auth.AcceptInviteRequest{Token: gtok, Password: "not-bobs-password"})
 	}
 	wantCode(t, err, codes.ResourceExhausted, "invite guesses from rotating IPs")
 	// Two steps around the team write: a failed write leaves a reserved, inactive membership and a
@@ -617,7 +596,7 @@ WHERE m.team_id = ? AND u.email = ?`, teamID, bob); err != nil {
 	const dan = "delivered+b3dan@resend.dev"
 	dtok := invite(dan)
 	f.teams.onEnsure = func(string) error { return errors.New("team database down") }
-	_, err = f.svc.AcceptInvite(ctxFrom("10.4.0.1", ""), &auth.AcceptInviteRequest{Token: dtok, Password: "dan-password-1", Handle: "dan", TermsAccepted: true, Challenge: hsChallenge})
+	_, err = f.svc.AcceptInvite(ctxFrom("10.4.0.1", ""), &auth.AcceptInviteRequest{Token: dtok, Password: "dan-password-1", Handle: "dan", TermsAccepted: true})
 	wantCode(t, err, codes.Internal, "invite while the team write fails")
 	memberStatus := func(email string) string {
 		var st string
@@ -638,12 +617,15 @@ WHERE u.email = ? AND e.purpose = 'handoff'`, dan); err != nil {
 	if st := memberStatus(dan); st != "joining" || accepted != 0 || handoffs != 0 {
 		t.Fatalf("after a failed team write: membership %s, accepted %d, hand-offs %d", st, accepted, handoffs)
 	}
+	// Use real time for signing and validating this JWT. The mail tests above
+	// advanced the fixture clock beyond the JWT verifier's clock.
+	mailClock := f.clock
+	f.clock = time.Now().UTC().Truncate(time.Second)
 	dctx := ctxFrom("10.4.0.2", "")
 	dsi, err := f.svc.SignIn(dctx, &auth.SignInRequest{Login: dan, Password: "dan-password-1", Target: auth.SignInTarget_SIGN_IN_TARGET_ROOT})
 	if err != nil || len(dsi.GetTeams()) != 0 {
 		t.Fatalf("root sign-in of a reserved member = %v, %v", dsi, err)
 	}
-	// (The test clock runs ahead of the JWT clock here, so the hand-off is checked on the store.)
 	var danID int64
 	if err := f.st.DB().Get(&danID, `SELECT id FROM platform_user WHERE email = ?`, dan); err != nil {
 		t.Fatal(err)
@@ -651,13 +633,14 @@ WHERE u.email = ? AND e.purpose = 'handoff'`, dan); err != nil {
 	if _, ok, err := f.st.Membership(ctx, danID, teamID); err != nil || ok {
 		t.Fatalf("membership of a reserved member = %v, %v", ok, err)
 	}
-	_, err = f.svc.SignIn(ctxFrom("10.4.0.3", "atelier-anna"), &auth.SignInRequest{Login: dan, Password: "dan-password-1", Target: auth.SignInTarget_SIGN_IN_TARGET_TEAM})
-	wantKey(t, err, codes.PermissionDenied, "not_member", "team sign-in of a reserved member") // not active yet (D3)
+	_, err = enter(dsi.GetToken())
+	f.clock = mailClock
+	wantCode(t, err, codes.PermissionDenied, "no active membership")
 	f.teams.onEnsure = nil
 	if gi, err := f.svc.GetInvite(ctx, &auth.GetInviteRequest{Token: dtok}); err != nil || !gi.GetAccountExists() {
 		t.Fatalf("invite after the failed write = %v, %v", gi, err)
 	}
-	if _, err := f.svc.AcceptInvite(ctxFrom("10.4.0.4", ""), &auth.AcceptInviteRequest{Token: dtok, Password: "dan-password-1", Challenge: hsChallenge}); err != nil {
+	if _, err := f.svc.AcceptInvite(ctxFrom("10.4.0.4", ""), &auth.AcceptInviteRequest{Token: dtok, Password: "dan-password-1"}); err != nil {
 		t.Fatalf("retry of the invite: %v", err)
 	}
 	if st := memberStatus(dan); st != "active" {
@@ -686,7 +669,7 @@ WHERE m.team_id = ? AND u.email = ?`, teamID, dan); err != nil {
 		}
 		return nil
 	}
-	if _, err := f.svc.AcceptInvite(ctxFrom("10.4.0.5", ""), &auth.AcceptInviteRequest{Token: etok, Password: "dan-password-1", Challenge: hsChallenge}); err != nil {
+	if _, err := f.svc.AcceptInvite(ctxFrom("10.4.0.5", ""), &auth.AcceptInviteRequest{Token: etok, Password: "dan-password-1"}); err != nil {
 		t.Fatalf("join with a removal waiting: %v", err)
 	}
 	f.teams.onEnsure = nil
@@ -704,7 +687,7 @@ WHERE m.team_id = ? AND u.email = ?`, teamID, dan); err != nil {
 	if _, err := f.st.DB().Exec(`UPDATE team SET status = 'suspended' WHERE id = ?`, teamID); err != nil {
 		t.Fatal(err)
 	}
-	_, err = f.svc.AcceptInvite(ctx, &auth.AcceptInviteRequest{Token: ctok, Password: "cara-password-1", Handle: "cara", TermsAccepted: true, Challenge: hsChallenge})
+	_, err = f.svc.AcceptInvite(ctx, &auth.AcceptInviteRequest{Token: ctok, Password: "cara-password-1", Handle: "cara", TermsAccepted: true})
 	wantCode(t, err, codes.FailedPrecondition, "suspended team")
 
 	// Operators: the env list creates the operator with an unusable password.
@@ -765,7 +748,7 @@ func TestSignupApproval(t *testing.T) {
 	// Verify by link: the account is active, the team waits in review, no hand-off; the person is
 	// signed in (one root session, its token in the answer).
 	_, link := signUp(anna, "Atelier Anna", "atelier-anna")
-	vr, err := f.svc.VerifyEmail(ctx, &auth.VerifyEmailRequest{Token: link, Challenge: hsChallenge})
+	vr, err := f.svc.VerifyEmail(ctx, &auth.VerifyEmailRequest{Token: link})
 	if err != nil || vr.GetTeamSlug() != "atelier-anna" || vr.GetHandoffCode() != "" || !vr.GetAwaitingApproval() || vr.GetRootToken() == "" {
 		t.Fatalf("verify under approval = %v, %v", vr, err)
 	}
@@ -790,7 +773,7 @@ func TestSignupApproval(t *testing.T) {
 	if err != nil || len(mt.GetTeams()) != 1 || !mt.GetTeams()[0].GetAwaitingApproval() {
 		t.Fatalf("teams of the verify token = %v, %v", mt, err)
 	}
-	_, err = f.svc.IssueHandoff(ctx, vr.GetRootToken(), &auth.IssueHandoffRequest{TeamSlug: "atelier-anna", Challenge: hsChallenge})
+	_, err = f.svc.EnterWorkspace(ctx, vr.GetRootToken(), &auth.EnterWorkspaceRequest{TeamSlug: "atelier-anna"})
 	if status.Code(err) != codes.FailedPrecondition || status.Convert(err).Message() != "team_awaiting_approval" {
 		t.Fatalf("hand-off with the verify token = %v", err)
 	}
@@ -811,7 +794,7 @@ func TestSignupApproval(t *testing.T) {
 	}
 	// A second click on the link answers the same and writes no second operator letter.
 	// It mints no second session: the repeat carries no token.
-	again, err := f.svc.VerifyEmail(ctx, &auth.VerifyEmailRequest{Token: link, Challenge: hsChallenge})
+	again, err := f.svc.VerifyEmail(ctx, &auth.VerifyEmailRequest{Token: link})
 	if err != nil || again.GetTeamSlug() != "atelier-anna" || again.GetHandoffCode() != "" || !again.GetAwaitingApproval() || again.GetRootToken() != "" {
 		t.Fatalf("second verify = %v, %v", again, err)
 	}
@@ -824,7 +807,7 @@ func TestSignupApproval(t *testing.T) {
 
 	// Verify by code goes the same way.
 	bcode, _ := signUp(bob, "Bob Studio", "bob-studio")
-	bv, err := f.svc.VerifyEmail(ctx, &auth.VerifyEmailRequest{Email: bob, Code: bcode, Challenge: hsChallenge})
+	bv, err := f.svc.VerifyEmail(ctx, &auth.VerifyEmailRequest{Email: bob, Code: bcode})
 	if err != nil || bv.GetHandoffCode() != "" || !bv.GetAwaitingApproval() || bv.GetRootToken() == "" {
 		t.Fatalf("verify by code under approval = %v, %v", bv, err)
 	}
@@ -841,7 +824,7 @@ func TestSignupApproval(t *testing.T) {
 	if ref := sr.GetTeams()[0]; ref.GetSlug() != "atelier-anna" || ref.GetReady() || !ref.GetAwaitingApproval() {
 		t.Fatalf("team ref = %v", ref)
 	}
-	_, err = f.svc.IssueHandoff(sctx, sr.GetToken(), &auth.IssueHandoffRequest{TeamSlug: "atelier-anna", Challenge: hsChallenge})
+	_, err = f.svc.EnterWorkspace(sctx, sr.GetToken(), &auth.EnterWorkspaceRequest{TeamSlug: "atelier-anna"})
 	if status.Code(err) != codes.FailedPrecondition || status.Convert(err).Message() != "team_awaiting_approval" {
 		t.Fatalf("hand-off into a team in review = %v", err)
 	}
@@ -850,8 +833,8 @@ func TestSignupApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, e1 := f.svc.IssueHandoff(sctx, br.GetToken(), &auth.IssueHandoffRequest{TeamSlug: "atelier-anna", Challenge: hsChallenge})
-	_, e2 := f.svc.IssueHandoff(sctx, br.GetToken(), &auth.IssueHandoffRequest{TeamSlug: "no-such-team", Challenge: hsChallenge})
+	_, e1 := f.svc.EnterWorkspace(sctx, br.GetToken(), &auth.EnterWorkspaceRequest{TeamSlug: "atelier-anna"})
+	_, e2 := f.svc.EnterWorkspace(sctx, br.GetToken(), &auth.EnterWorkspaceRequest{TeamSlug: "no-such-team"})
 	wantCode(t, e1, codes.PermissionDenied, "hand-off into another's team in review")
 	if e2 == nil || e1.Error() != e2.Error() {
 		t.Fatalf("no-access answers differ: %v / %v", e1, e2)
@@ -859,7 +842,7 @@ func TestSignupApproval(t *testing.T) {
 	// On the team's own host the review slug is an unknown team.
 	_, eh := f.svc.SignIn(ctxFrom("10.0.1.3", "atelier-anna"), &auth.SignInRequest{Login: anna, Password: pw, Target: auth.SignInTarget_SIGN_IN_TARGET_TEAM})
 	_, eu := f.svc.SignIn(ctxFrom("10.0.1.3", "no-such-team"), &auth.SignInRequest{Login: anna, Password: pw, Target: auth.SignInTarget_SIGN_IN_TARGET_TEAM})
-	wantCode(t, eh, codes.Unauthenticated, "team sign-in on a review slug")
+	wantCode(t, eh, codes.InvalidArgument, "team target on a review slug")
 	if eu == nil || eh.Error() != eu.Error() {
 		t.Fatalf("team-host answers differ: %v / %v", eh, eu)
 	}
@@ -891,7 +874,7 @@ func TestSignupApproval(t *testing.T) {
 		t.Fatalf("team_approved payload = %s, %v", ok[0].Payload, err)
 	}
 	// After approval a second click on the old link is an ordinary used link.
-	_, err = f.svc.VerifyEmail(ctx, &auth.VerifyEmailRequest{Token: link, Challenge: hsChallenge})
+	_, err = f.svc.VerifyEmail(ctx, &auth.VerifyEmailRequest{Token: link})
 	wantCode(t, err, codes.InvalidArgument, "old link after approval")
 
 	var stray int

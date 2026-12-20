@@ -336,15 +336,14 @@ func TestTeamSessionNeedsActiveMembership(t *testing.T) {
 	if err := st.DB().Get(&n, `SELECT COUNT(*) FROM user_session WHERE sid = 'sbob2000000000000000000000000000'`); err != nil || n != 0 {
 		t.Fatalf("session row written: %d %v", n, err)
 	}
-	// A hand-off issued before the removal is refused too.
 	h := func(c string) string { return strings.Repeat(c, 64) }
-	if err := st.IssueHandoff(ctx, bob, "sbob1000000000000000000000000000", platformstore.NewToken{CodeHash: hsChallenge, TeamID: 2, TokenHash: h("h"), ExpiresAt: now.Add(time.Minute)}, now); err != nil {
+	const root = "member00000000000000000000000000"
+	if err := st.CreateSession(ctx, root, bob, 0, platformstore.SessionRoot, 0, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.ExchangeHandoff(ctx, h("h"), hsVerifier, 2, "sbob3000000000000000000000000000", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
-		t.Fatalf("hand-off after removal: %v", err)
+	if _, err := openMember(ctx, st, bob, 2, root, "sbob3000000000000000000000000000", now); !errors.Is(err, platformstore.ErrNotMember) {
+		t.Fatalf("entry after removal: %v", err)
 	}
-
 	// A session left behind from before the removal (written by an older build) …
 	if _, err := st.DB().Exec(`INSERT INTO user_session (sid, user_id, team_id, aud) VALUES ('sbobleak000000000000000000000000', 102, 2, 'team')`); err != nil {
 		t.Fatal(err)
@@ -357,7 +356,7 @@ func TestTeamSessionNeedsActiveMembership(t *testing.T) {
 	}
 	res, err := st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: h("i"), Now: now,
 		PasswordMatches: func(string) bool { return true },
-		Handoff:         platformstore.NewToken{CodeHash: hsChallenge, TokenHash: h("j"), ExpiresAt: now.Add(time.Minute)}})
+		ProviderCode:    platformstore.NewToken{CodeHash: hsChallenge, TokenHash: h("j"), ExpiresAt: now.Add(time.Minute)}})
 	if err != nil || res.UserID != bob {
 		t.Fatalf("re-join %+v %v", res, err)
 	}
@@ -471,7 +470,7 @@ func TestOperatorHandoff(t *testing.T) {
 		if _, err := st.DB().Exec(`INSERT IGNORE INTO user_session (sid, user_id, team_id, aud, cred_gen) VALUES (?, ?, NULL, 'console', 0)`, root, uid); err != nil {
 			t.Fatal(err)
 		}
-		if err := st.IssueHandoff(ctx, uid, root, platformstore.NewToken{CodeHash: hsChallenge, TeamID: team, TokenHash: hash, ExpiresAt: now.Add(10 * time.Minute)}, now); err != nil {
+		if err := st.IssueOperatorEntry(ctx, uid, root, platformstore.NewToken{CodeHash: hsChallenge, TeamID: team, TokenHash: hash, ExpiresAt: now.Add(10 * time.Minute)}, now); err != nil {
 			t.Fatal(err)
 		}
 	}

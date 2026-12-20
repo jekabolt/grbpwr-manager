@@ -76,7 +76,7 @@ func TestAcceptInviteAndJoinTakeOneLockOrder(t *testing.T) {
 	go func() {
 		_, err := st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: hex64('i'), Now: at,
 			PasswordMatches: func(string) bool { return true },
-			Handoff:         platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('j'), ExpiresAt: at.Add(time.Hour)}})
+			ProviderCode:    platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('j'), ExpiresAt: at.Add(time.Hour)}})
 		acceptDone <- err
 	}()
 	<-staged

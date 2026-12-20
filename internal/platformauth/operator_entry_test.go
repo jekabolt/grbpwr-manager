@@ -223,7 +223,7 @@ func TestOperatorEntryLimiterIsolation(t *testing.T) {
 func TestExchangeOperatorEntryExpired(t *testing.T) {
 	f, _ := operatorEntryFlow(t)
 	code := f.issueEntry()
-	f.clock = f.clock.Add(HandoffLongTTL)
+	f.clock = f.clock.Add(OperatorEntryCodeTTL)
 	_, err := f.svc.ExchangeOperatorEntry(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeOperatorEntryRequest{Code: code, Verifier: hsVerifier})
 	wantStatus(t, err, codes.InvalidArgument, "invalid or expired code", "at the expiry deadline")
 	if f.count(`SELECT COUNT(*) FROM user_session WHERE aud = 'team'`) != 0 {
