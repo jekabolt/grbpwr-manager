@@ -2,6 +2,7 @@ package platformauth
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -38,9 +39,9 @@ func TestJoinSignUpRunsProofOfWork(t *testing.T) {
 // workspace sign-up from the same address is not refused because of the joins.
 func TestJoinSignUpHasItsOwnIPBudget(t *testing.T) {
 	j := newJoinTeam(t, "office-team")
-	link, err := j.st.EnsureJoinLink(context.Background(), platformstore.JoinLinkChange{
+	link, err := j.st.SetJoinLinkEnabled(context.Background(), platformstore.JoinLinkChange{
 		TeamID: j.teamID, Actor: platformstore.Actor{UserID: j.ownerID}, IP: "10.6.0.1", Now: time.Now(),
-	})
+	}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,5 +79,102 @@ func TestJoinSignUpHasItsOwnIPBudget(t *testing.T) {
 	}
 	if kind, _, _ := j.lastLetter("founder@studio.io"); kind != "verify" {
 		t.Fatalf("workspace sign-up after the office joins sent %q, want a verify letter", kind)
+	}
+}
+
+// joinCode is the code of the newest join_code letter to the address.
+func (j *joinTeam) joinCode(to string) string {
+	j.t.Helper()
+	var payload []byte
+	if err := j.st.DB().Get(&payload, `SELECT payload FROM platform_email WHERE to_email = ? AND template = 'join_code'
+ORDER BY id DESC LIMIT 1`, to); err != nil {
+		j.t.Fatalf("no join_code letter to %s: %v", to, err)
+	}
+	var p struct{ Code string }
+	if err := json.Unmarshal(payload, &p); err != nil || p.Code == "" {
+		j.t.Fatalf("join_code letter without a code (%v)", err)
+	}
+	return p.Code
+}
+
+func (j *joinTeam) setLink(on bool) {
+	j.t.Helper()
+	if _, err := j.st.SetJoinLinkEnabled(context.Background(), platformstore.JoinLinkChange{
+		TeamID: j.teamID, Actor: platformstore.Actor{UserID: j.ownerID}, IP: "10.6.0.1", Now: time.Now(),
+	}, on); err != nil {
+		j.t.Fatal(err)
+	}
+}
+
+// A switched-off link is an unknown link on every step of the sign-up path: a join sign-up with it
+// answers link_invalid and writes no account; a sign-up made while it was on gets no new code
+// after it is turned off, and its code no longer confirms (link_invalid, no membership, no
+// request). Turning the link on again does not revive that sign-up: it belongs to the old link.
+func TestJoinLinkOffRefusesSignUpPath(t *testing.T) {
+	j := newJoinTeam(t, "off-signup")
+	ctx := tenant.With(ctxFrom("10.9.4.1", ""), tenant.Team{ID: j.teamID, Slug: "off-signup"})
+	const pw = "join-password-1"
+	signUp := func(email, link string) error {
+		_, err := j.svc.SignUp(ctx, &auth.SignUpRequest{Email: email, Password: pw, Name: "Off Person", TermsAccepted: true, JoinLink: link})
+		return err
+	}
+	isInvalid := func(err error) bool {
+		return status.Code(err) == codes.NotFound && status.Convert(err).Message() == "link_invalid"
+	}
+	letters := func(email string) int {
+		return j.count(`SELECT COUNT(*) FROM platform_email WHERE to_email = ? AND template = 'join_code'`, email)
+	}
+
+	// Never turned on: the default for every team.
+	const never = "delivered+offnever@resend.dev"
+	if err := signUp(never, "any-link"); !isInvalid(err) {
+		t.Fatalf("join sign-up on a team whose link was never on = %v", err)
+	}
+
+	link := j.joinLink()
+	const early = "delivered+offearly@resend.dev"
+	if err := signUp(early, link); err != nil {
+		t.Fatalf("join sign-up while on = %v", err)
+	}
+	code := j.joinCode(early)
+	if letters(early) != 1 {
+		t.Fatalf("join sign-up while on sent %d letters", letters(early))
+	}
+
+	j.setLink(false)
+	const late = "delivered+offlate@resend.dev"
+	if err := signUp(late, link); !isInvalid(err) {
+		t.Fatalf("join sign-up with a switched-off link = %v", err)
+	}
+	if n := j.count(`SELECT COUNT(*) FROM platform_user WHERE email IN (?, ?)`, never, late); n != 0 {
+		t.Fatalf("refused join sign-ups wrote %d accounts", n)
+	}
+	if _, err := j.svc.ResendVerification(ctx, &auth.ResendVerificationRequest{Email: early}); err != nil {
+		t.Fatalf("resend while off = %v", err)
+	}
+	if letters(early) != 1 {
+		t.Fatalf("resend while off sent a join code (%d letters)", letters(early))
+	}
+	if _, err := j.svc.ConfirmJoinCode(ctx, &auth.ConfirmJoinCodeRequest{Email: early, Code: code, Password: pw}); !isInvalid(err) {
+		t.Fatalf("confirm join code while off = %v", err)
+	}
+	joined := func() int {
+		return j.count(`SELECT COUNT(*) FROM team_member m JOIN platform_user u ON u.id = m.user_id
+WHERE m.team_id = ? AND u.email = ?`, j.teamID, early)
+	}
+	asked := func() int {
+		return j.count(`SELECT COUNT(*) FROM team_join_request r JOIN platform_user u ON u.id = r.user_id
+WHERE r.team_id = ? AND u.email = ?`, j.teamID, early)
+	}
+	if joined() != 0 || asked() != 0 {
+		t.Fatalf("confirm while off: %d memberships, %d requests", joined(), asked())
+	}
+
+	j.setLink(true)
+	if _, err := j.svc.ConfirmJoinCode(ctx, &auth.ConfirmJoinCodeRequest{Email: early, Code: code, Password: pw}); !isInvalid(err) {
+		t.Fatalf("confirm after the link came back with a new generation = %v", err)
+	}
+	if joined() != 0 || asked() != 0 {
+		t.Fatalf("confirm after on again: %d memberships, %d requests", joined(), asked())
 	}
 }

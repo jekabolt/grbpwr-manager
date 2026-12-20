@@ -272,3 +272,67 @@ func TestTeamMembersFlow(t *testing.T) {
 	require.NoError(t, st.DB().Get(&audits, `SELECT COUNT(*) FROM platform_audit WHERE team_id = 2 AND action LIKE 'member_%'`))
 	require.Equal(t, 8, audits) // invite ×2, resend, revoke ×2, remove, role ×2 (the repair is not a change)
 }
+
+// Only the team's own owner (or an entered operator) turns the join link on or off: a member of
+// the team, the owner of another team (their token is for their own team) and a token that claims
+// the owner role for someone who is not an owner of this team are all refused, and the team's link
+// stays off. Reading the state is the owner's too, and gives no link while it is off.
+func TestTeamJoinLinkToggleRights(t *testing.T) {
+	st := membersStore(t)
+	for _, q := range []string{
+		`INSERT INTO platform_user (id, email, handle, password_hash, status) VALUES (104, 'dan@x.io', 'dan', 'h', 'active')`,
+		`INSERT INTO team (id, slug, name, db_name, status) VALUES (3, 'other', 'Other', 'lk_t_other001', 'active')`,
+		`INSERT INTO team_member (team_id, user_id, role, status) VALUES (3, 104, 'owner', 'active')`,
+	} {
+		_, err := st.DB().Exec(q)
+		require.NoError(t, err)
+	}
+	s := &Server{}
+	s.SetPlatform(st, platformstore.Config{BaseDomain: "beta.lekalo.studio", TokenPepper: strings.Repeat("p", 32)})
+
+	acme := tenant.Team{ID: 2, Slug: "acme", Name: "Acme", DBName: "lk_t_acme0001", Status: tenant.StatusActive}
+	other := tenant.Team{ID: 3, Slug: "other", Name: "Other", DBName: "lk_t_other001", Status: tenant.StatusActive}
+	as := func(team tenant.Team, handle string, uid int64, role string) context.Context {
+		ctx := authsrv.PutAdminUsername(context.Background(), handle)
+		ctx = authsrv.PutWorkspace(ctx, authsrv.Workspace{Team: team, Role: role, UserID: uid, Features: []feature.Key{feature.Products}})
+		return tenant.With(ctx, team)
+	}
+	ann, bob := as(acme, "ann", 101, "owner"), as(acme, "bob", 102, "member")
+	danOther, danForged := as(other, "dan", 104, "owner"), as(acme, "dan", 104, "owner")
+	acmeOn := func() bool {
+		var on int
+		require.NoError(t, st.DB().Get(&on, `SELECT COALESCE(MAX(enabled), 0) FROM team_join_link WHERE team_id = 2`))
+		return on == 1
+	}
+	on := &pb_admin.SetTeamJoinLinkEnabledRequest{Enabled: true}
+
+	_, err := s.GetTeamJoinLink(bob, &pb_admin.GetTeamJoinLinkRequest{})
+	require.Equal(t, codes.PermissionDenied, status.Code(err), "a member reading the link")
+	got, err := s.GetTeamJoinLink(ann, &pb_admin.GetTeamJoinLinkRequest{})
+	require.NoError(t, err)
+	require.False(t, got.Enabled)
+	require.Empty(t, got.Link)
+
+	_, err = s.SetTeamJoinLinkEnabled(bob, on)
+	require.Equal(t, codes.PermissionDenied, status.Code(err), "a member")
+	_, err = s.SetTeamJoinLinkEnabled(danForged, on)
+	require.Equal(t, codes.PermissionDenied, status.Code(err), "an owner role claimed for a non-owner")
+	require.False(t, acmeOn())
+
+	// The other team's owner changes only their own team's link.
+	res, err := s.SetTeamJoinLinkEnabled(danOther, on)
+	require.NoError(t, err)
+	require.True(t, res.Enabled)
+	require.False(t, acmeOn(), "another team's owner turned acme's link on")
+
+	res, err = s.SetTeamJoinLinkEnabled(ann, on)
+	require.NoError(t, err)
+	require.True(t, res.Enabled)
+	require.NotEmpty(t, res.Link)
+	require.True(t, acmeOn())
+	_, err = s.SetTeamJoinLinkEnabled(bob, &pb_admin.SetTeamJoinLinkEnabledRequest{Enabled: false})
+	require.Equal(t, codes.PermissionDenied, status.Code(err), "a member turning it off")
+	_, err = s.SetTeamJoinLinkEnabled(danOther, &pb_admin.SetTeamJoinLinkEnabledRequest{Enabled: false})
+	require.NoError(t, err)
+	require.True(t, acmeOn(), "another team's owner turned acme's link off")
+}
