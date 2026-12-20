@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jmoiron/sqlx"
+
 	"github.com/jekabolt/grbpwr-manager/internal/mail"
 )
 
@@ -28,7 +30,7 @@ func TestRenderLetters(t *testing.T) {
 		{KindReset, Payload{Code: "731054", Link: "https://beta.lekalo.studio/reset#token=def"},
 			"731 054 · reset password", []string{"731 054", "reset#token=def"}},
 		{KindInvite, Payload{TeamName: "Atelier & Co", From: "anna", Link: "https://beta.lekalo.studio/join#token=ghi"},
-			"join Atelier & Co", []string{"join#token=ghi", "anna"}},
+			"join Atelier & Co", []string{"join#token=ghi", "invited by anna", "Atelier & Co"}},
 		{KindJoinCode, Payload{Code: "182736", TeamName: "Atelier Anna", Slug: "atelier-anna", Link: "https://atelier-anna.beta.lekalo.studio/join"},
 			"182 736 · join Atelier Anna", []string{"182 736", "Atelier Anna", "return to join"}},
 		{KindJoinRequest, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Email: "joiner@example.com", Link: "https://atelier-anna.beta.lekalo.studio/workspace#people"},
@@ -70,6 +72,103 @@ func TestRenderLetters(t *testing.T) {
 	m, _ := tpl.render(KindInvite, Payload{TeamName: "<b>x</b>", Link: "https://x/join#token=1"}, "x")
 	if strings.Contains(m.HTML, "<b>x</b>") {
 		t.Fatal("team name not escaped in html")
+	}
+}
+
+// The letters follow the mockup «same letter, three edits»: «invited by» only with a name, the team
+// under a reset's heading only when a team asked for it, and «not expecting this? ignore it» above
+// the footer of every letter someone may ask for with another person's address.
+func TestLetterLines(t *testing.T) {
+	tpl, err := parseTemplates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const ignore = "not expecting this? ignore it"
+	until := time.Date(2026, 12, 20, 23, 30, 0, 0, time.UTC)
+	render := func(kind string, p Payload) Message {
+		t.Helper()
+		m, err := tpl.render(kind, p, "beta.lekalo.studio")
+		if err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+		return m
+	}
+	both := func(m Message, s string) bool { return strings.Contains(m.Text, s) && strings.Contains(m.HTML, s) }
+	none := func(m Message, s string) bool { return !strings.Contains(m.Text, s) && !strings.Contains(m.HTML, s) }
+
+	for _, c := range []struct {
+		kind string
+		p    Payload
+		want bool
+	}{
+		{KindVerify, Payload{Code: "482913", Link: "l"}, true},
+		{KindJoinCode, Payload{Code: "182736", TeamName: "Atelier Anna", Slug: "atelier-anna", Link: "l"}, true},
+		{KindInvite, Payload{TeamName: "Atelier Anna", Link: "l"}, true},
+		{KindReset, Payload{Code: "731054", Link: "l"}, true},
+		{KindRestore, Payload{Code: "120934", Link: "l", Until: &until}, true},
+		{KindJoinRequest, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Email: "j@example.com", Link: "l"}, false},
+		{KindJoinApproved, Payload{TeamName: "Atelier Anna", Link: "l"}, false},
+		{KindTeamApproved, Payload{TeamName: "Atelier Anna", Link: "l"}, false},
+		{KindAccountDeleted, Payload{Link: "l", Until: &until}, false},
+	} {
+		m := render(c.kind, c.p)
+		if c.want && !both(m, ignore) {
+			t.Fatalf("%s misses the ignore line:\n%s\n%s", c.kind, m.Text, m.HTML)
+		}
+		if !c.want && !none(m, ignore) {
+			t.Fatalf("%s carries the ignore line", c.kind)
+		}
+		// The footer stays last, under the ignore line.
+		if c.want && strings.Index(m.Text, ignore) > strings.LastIndex(m.Text, "beta.lekalo.studio") {
+			t.Fatalf("%s: the ignore line is below the footer:\n%s", c.kind, m.Text)
+		}
+	}
+
+	// Invite: the team is named; «invited by» only with a name.
+	named := render(KindInvite, Payload{TeamName: "Atelier Anna", From: "Anna K", Link: "l"})
+	if !both(named, "invited by Anna K") || !both(named, "join Atelier Anna") || named.Subject != "join Atelier Anna" {
+		t.Fatalf("named invite:\n%s", named.Text)
+	}
+	bare := render(KindInvite, Payload{TeamName: "Atelier Anna", Link: "l"})
+	if !none(bare, "invited by") || !none(bare, "from ") {
+		t.Fatalf("invite without a name has a sender line:\n%s", bare.Text)
+	}
+
+	// Reset: the team under the heading only when a team asked for it.
+	self := render(KindReset, Payload{Code: "731054", Link: "l"})
+	if !none(self, "requested by") || !both(self, "reset password") {
+		t.Fatalf("own reset:\n%s", self.Text)
+	}
+	team := render(KindReset, Payload{Code: "731054", Link: "l", TeamName: "Atelier & Co"})
+	if !strings.Contains(team.Text, "reset password\nrequested by Atelier & Co\n") ||
+		!strings.Contains(team.HTML, "requested by Atelier &amp; Co") || team.Subject != "731 054 · reset password" {
+		t.Fatalf("team reset:\n%s\n%s", team.Text, team.HTML)
+	}
+	if strings.Index(team.HTML, "requested by") > strings.LastIndex(team.HTML, "731 054") { // the subject in <title> also has it
+		t.Fatal("team reset: the team is below the code, not under the heading")
+	}
+}
+
+// A PLATFORM_MAIL_FROM with only an address is sent under «lekalo»; a named one is left as set.
+func TestSenderFrom(t *testing.T) {
+	for in, want := range map[string]string{
+		"no-reply@lekalo.studio":           "lekalo <no-reply@lekalo.studio>",
+		" <no-reply@lekalo.studio> ":       "lekalo <no-reply@lekalo.studio>",
+		"lekalo <no-reply@lekalo.studio>":  "lekalo <no-reply@lekalo.studio>",
+		"Lekalo Beta <beta@lekalo.studio>": "Lekalo Beta <beta@lekalo.studio>",
+		"":                                 "",
+		"not an address":                   "not an address",
+	} {
+		if got := senderFrom(in); got != want {
+			t.Fatalf("senderFrom(%q) = %q, want %q", in, got, want)
+		}
+	}
+	w, err := New(&sqlx.DB{}, nil, Config{From: "no-reply@lekalo.studio"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.cfg.From != "lekalo <no-reply@lekalo.studio>" {
+		t.Fatalf("worker from = %q", w.cfg.From)
 	}
 }
 

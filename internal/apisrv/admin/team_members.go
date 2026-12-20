@@ -138,8 +138,20 @@ func (s *Server) people(ctx context.Context) (peopleCtx, error) {
 	return p, nil
 }
 
+// inviteSigner is the «invited by» of an invite letter: the inviter's first + last name only. No name,
+// or a failed profile read, leaves the line out ("") — the letter never shows a login or handle.
+func (s *Server) inviteSigner(ctx context.Context, p peopleCtx) string {
+	prof, err := s.platform.store.Profile(ctx, p.userID)
+	if err != nil {
+		return ""
+	}
+	return platformstore.DisplayName(prof.FirstName, prof.LastName)
+}
+
 // inviterName is the «from» of an invite letter: the inviter's first + last name, else their
 // @username, else the handle. A failed profile read falls back to the handle, never fails the invite.
+//
+//nolint:unused // the member password-set letter (#168) signs with it.
 func (s *Server) inviterName(ctx context.Context, p peopleCtx) string {
 	prof, err := s.platform.store.Profile(ctx, p.userID)
 	if err != nil {
@@ -563,7 +575,7 @@ func (s *Server) InviteTeamMember(ctx context.Context, req *pb_admin.InviteTeamM
 		return nil, peopleErr(ctx, "token", err)
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	from := s.inviterName(ctx, p)
+	from := s.inviteSigner(ctx, p)
 	inv, err := s.platform.store.UpsertInvite(ctx, platformstore.InviteParams{
 		TeamID: p.w.Team.ID, Email: email, Role: role, Permissions: perms, KeepPermissions: !named, TokenHash: hash,
 		Name:      platformstore.DisplayName(first, last),
@@ -642,7 +654,7 @@ func (s *Server) ResendTeamInvite(ctx context.Context, req *pb_admin.ResendTeamI
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	link := s.inviteLink(p.w.Team.Slug, token)
-	from := s.inviterName(ctx, p)
+	from := s.inviteSigner(ctx, p)
 	if err := s.platform.store.ResendInvite(ctx, platformstore.ResendParams{
 		TeamID: p.w.Team.ID, InviteID: inv.ID, Actor: p.actor(), TokenHash: hash, ExpiresAt: now.Add(InviteTTL),
 		Now: now, MaxPerHour: inviteLettersPerHour, TeamCap: s.platform.cfg.InviteTeamCap(),
