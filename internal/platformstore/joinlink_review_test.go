@@ -86,7 +86,7 @@ func TestRemovedMemberCannotRejoinThroughInvite(t *testing.T) {
 	// an invite sent while the person is a member dies with the removal
 	invite('b', now.Add(3*time.Minute))
 	if _, err := st.RemoveMember(ctx, platformstore.MemberChangeParams{
-		TeamID: 2, UserID: stranger, Actor: platformstore.Actor{UserID: owner}, MirrorOwners: []int64{owner}, Now: now.Add(4 * time.Minute),
+		TeamID: 2, UserID: stranger, Actor: platformstore.Actor{UserID: owner}, MirrorOwners: platformstore.Mirror(owner), Now: now.Add(4 * time.Minute),
 	}); err != nil {
 		t.Fatalf("remove: %v", err)
 	}

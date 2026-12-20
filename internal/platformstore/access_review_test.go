@@ -45,7 +45,7 @@ func TestTeamOneLegacyTokensDieWithEveryChange(t *testing.T) {
 	now := time.Now().UTC()
 	by := func(actor platformstore.Actor, team, target int64) platformstore.MemberChangeParams {
 		return platformstore.MemberChangeParams{TeamID: team, UserID: target, Actor: actor,
-			MirrorOwners: []int64{boss, helper}, Now: now}
+			MirrorOwners: platformstore.Mirror(boss, helper), Now: now}
 	}
 	bossA, opA := platformstore.Actor{UserID: boss}, platformstore.Actor{UserID: op, Operator: true}
 	g := credGen(t, st, helper)
@@ -221,7 +221,7 @@ func TestNoLiveCreatorGuardsEveryOwner(t *testing.T) {
 	now := time.Now().UTC()
 	by := func(actor, target int64) platformstore.MemberChangeParams {
 		return platformstore.MemberChangeParams{TeamID: 2, UserID: target, Actor: platformstore.Actor{UserID: actor},
-			MirrorOwners: []int64{ann, carl, dave}, Now: now}
+			MirrorOwners: platformstore.Mirror(ann, carl, dave), Now: now}
 	}
 	guarded := func(handle string) bool {
 		t.Helper()

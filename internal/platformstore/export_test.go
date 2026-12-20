@@ -62,3 +62,8 @@ WHERE m.team_id = 1 AND m.role = 'owner' AND m.status = 'active' AND (? = '' OR 
 	}
 	return s.ResetTeamOneByAdmin(ctx, AccountGuard{TeamID: tenant.TeamOneID, Handle: handle, Actor: a}, hash, by, now)
 }
+
+// Mirror is a fixed confirmed-owner answer for MemberChangeParams.MirrorOwners in tests.
+func Mirror(ids ...int64) func(context.Context) ([]int64, error) {
+	return func(context.Context) ([]int64, error) { return ids, nil }
+}

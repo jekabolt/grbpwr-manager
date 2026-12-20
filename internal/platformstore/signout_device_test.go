@@ -193,7 +193,7 @@ func TestLeaveTeamEndsOnlyThatTeam(t *testing.T) {
 	seedS3Devices(t, st, now)
 	ch, err := st.RemoveMember(ctx, platformstore.MemberChangeParams{
 		TeamID: s3TeamA, UserID: s3User, Actor: platformstore.Actor{UserID: s3User},
-		MirrorOwners: []int64{s3User, s3Other}, Now: now.Add(time.Second),
+		MirrorOwners: platformstore.Mirror(s3User, s3Other), Now: now.Add(time.Second),
 	})
 	if err != nil || len(ch.RevokedSessions) != 2 {
 		t.Fatalf("leave = %+v, %v", ch, err)

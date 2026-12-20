@@ -834,17 +834,13 @@ func (s *Server) mirrorOwners(ctx context.Context, p peopleCtx, target string) (
 	return out, nil
 }
 
-// change builds the store's member change for target; an owner target carries the confirmed owners.
-func (s *Server) change(ctx context.Context, p peopleCtx, m platformstore.ConsoleMember) (platformstore.MemberChangeParams, error) {
-	ch := platformstore.MemberChangeParams{TeamID: p.w.Team.ID, UserID: m.UserID, Actor: p.actor(), Now: time.Now().UTC()}
-	if m.Role == roleOwner {
-		mirror, err := s.mirrorOwners(ctx, p, m.Handle)
-		if err != nil {
-			return ch, err
-		}
-		ch.MirrorOwners = mirror
-	}
-	return ch, nil
+// change builds the store's member change for target: the confirmed owners are read by the store
+// under the team lock, right before an owner is demoted or removed.
+func (s *Server) change(_ context.Context, p peopleCtx, m platformstore.ConsoleMember) (platformstore.MemberChangeParams, error) {
+	return platformstore.MemberChangeParams{
+		TeamID: p.w.Team.ID, UserID: m.UserID, Actor: p.actor(), Now: time.Now().UTC(),
+		MirrorOwners: func(ctx context.Context) ([]int64, error) { return s.mirrorOwners(ctx, p, m.Handle) },
+	}, nil
 }
 
 // RemoveTeamMember removes a member (owner only): membership removed and their team sessions

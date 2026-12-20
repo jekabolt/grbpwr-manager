@@ -413,10 +413,12 @@ type MemberChange struct {
 type MemberChangeParams struct {
 	TeamID, UserID int64
 	Actor          Actor
-	// MirrorOwners are the owners whose admins row in the team database is confirmed super and
-	// enabled. Demoting or removing an owner needs another active owner in this set: the team is
-	// never left without an owner who can actually work.
-	MirrorOwners []int64
+	// MirrorOwners reads the owners whose admins row in the team database is confirmed super and
+	// enabled. It is called under the team lock, right before an owner is demoted or removed (never a
+	// list taken before the lock: a parallel disable or removal must be seen); that needs another
+	// active owner in its answer, so the team is never left without an owner who can actually work.
+	// Nil = no confirmed owner (ErrLastOwner).
+	MirrorOwners func(context.Context) ([]int64, error)
 	Now          time.Time
 }
 
@@ -478,8 +480,17 @@ WHERE m.team_id = ? AND m.user_id = ? AND m.status = 'active' FOR UPDATE`, teamI
 		if role == m.Role {
 			return nil
 		}
-		if out.WasOwner && !otherWorkingOwner(owners, p.MirrorOwners, userID) {
-			return ErrLastOwner
+		if out.WasOwner {
+			var mirror []int64
+			if p.MirrorOwners != nil {
+				var err error
+				if mirror, err = p.MirrorOwners(ctx); err != nil {
+					return fmt.Errorf("platformstore: working owners: %w", err)
+				}
+			}
+			if !otherWorkingOwner(owners, mirror, userID) {
+				return ErrLastOwner
+			}
 		}
 		if role == "" {
 			_, err := tx.ExecContext(ctx, `UPDATE team_member SET status = 'removed' WHERE team_id = ? AND user_id = ?`, teamID, userID)

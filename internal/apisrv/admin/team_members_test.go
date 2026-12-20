@@ -374,8 +374,8 @@ func TestTeamMembersFlow(t *testing.T) {
 	adm.EXPECT().GetAdminByUsername(mock.Anything, "carl").Return(&entity.Admin{Username: "carl"}, nil).Once()
 	_, err = s.SetTeamMemberRole(ann, &pb_admin.SetTeamMemberRoleRequest{Username: "ann", Role: "member"})
 	require.Equal(t, "FailedPrecondition last_owner", msg(err))
-	// A retry with the role carl already has repairs his row instead of answering "same role".
-	adm.EXPECT().GetAdminByUsername(mock.Anything, "ann").Return(&entity.Admin{Username: "ann", IsSuper: true}, nil).Once()
+	// A retry with the role carl already has repairs his row instead of answering "same role" (no
+	// owner leaves: the working owners are not read).
 	adm.EXPECT().SetAccountRole(mock.Anything, "carl", true).Return(true, nil).Once()
 	_, err = s.SetTeamMemberRole(ann, &pb_admin.SetTeamMemberRoleRequest{Username: "carl", Role: "owner"})
 	require.NoError(t, err)

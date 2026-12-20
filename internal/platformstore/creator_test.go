@@ -28,7 +28,7 @@ func TestCreatorProtected(t *testing.T) {
 	now := time.Now().UTC()
 	by := func(a platformstore.Actor, target int64) platformstore.MemberChangeParams {
 		return platformstore.MemberChangeParams{TeamID: 2, UserID: target, Actor: a,
-			MirrorOwners: []int64{ann, bob, carl}, Now: now}
+			MirrorOwners: platformstore.Mirror(ann, bob, carl), Now: now}
 	}
 	annA, carlA := platformstore.Actor{UserID: ann}, platformstore.Actor{UserID: carl}
 
@@ -91,7 +91,7 @@ func TestNoCreatorGuardsNobody(t *testing.T) {
 	now := time.Now().UTC()
 	by := func(a platformstore.Actor, target int64) platformstore.MemberChangeParams {
 		return platformstore.MemberChangeParams{TeamID: 2, UserID: target, Actor: a,
-			MirrorOwners: []int64{ann, carl}, Now: now}
+			MirrorOwners: platformstore.Mirror(ann, carl), Now: now}
 	}
 	annA, carlA := platformstore.Actor{UserID: ann}, platformstore.Actor{UserID: carl}
 	guarded := func() map[string]bool {

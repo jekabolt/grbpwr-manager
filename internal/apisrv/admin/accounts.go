@@ -284,16 +284,19 @@ func (s *Server) UpdateAccountPermissions(ctx context.Context, req *pb_admin.Upd
 	}
 	// Demoting the last remaining super-admin would leave nobody able to manage
 	// accounts; block it.
-	if current.IsSuper && !req.IsSuper {
-		if err := s.ensureNotLastSuper(ctx); err != nil {
-			return nil, err
-		}
-	}
 	refusal, err := s.guardAccount(ctx, tp, username, true, func() error {
+		if current.IsSuper && !req.IsSuper {
+			if err := s.keepWorkingSuper(ctx, tp, username); err != nil {
+				return err
+			}
+		}
 		return s.repo.Admin().SetAccountPermissions(ctx, username, req.IsSuper, perms)
 	})
 	if refusal != nil {
 		return nil, refusal
+	}
+	if isStatus(err) {
+		return nil, err
 	}
 	if err != nil {
 		slog.Default().ErrorContext(ctx, "failed to update admin permissions",
@@ -331,16 +334,19 @@ func (s *Server) SetAccountDisabled(ctx context.Context, req *pb_admin.SetAccoun
 	if current.IsSuper && !az.FullAccess() {
 		return nil, status.Error(codes.PermissionDenied, superAccountManageRefusal)
 	}
-	if req.Disabled && current.IsSuper {
-		if err := s.ensureNotLastSuper(ctx); err != nil {
-			return nil, err
-		}
-	}
 	refusal, err := s.guardAccount(ctx, tp, username, !req.Disabled, func() error {
+		if req.Disabled && current.IsSuper {
+			if err := s.keepWorkingSuper(ctx, tp, username); err != nil {
+				return err
+			}
+		}
 		return s.repo.Admin().SetAccountDisabled(ctx, username, req.Disabled)
 	})
 	if refusal != nil {
 		return nil, refusal
+	}
+	if isStatus(err) {
+		return nil, err
 	}
 	if err != nil {
 		slog.Default().ErrorContext(ctx, "failed to set account disabled",
@@ -447,16 +453,20 @@ func (s *Server) DeleteAccount(ctx context.Context, req *pb_admin.DeleteAccountR
 		if err := s.removeMember(ctx, tp, *member); err != nil {
 			return nil, err
 		}
-	} else if current.IsSuper {
-		if err := s.ensureNotLastSuper(ctx); err != nil {
-			return nil, err
-		}
 	}
 	refusal, err := s.guardAccount(ctx, tp, username, false, func() error {
+		if member == nil && current.IsSuper {
+			if err := s.keepWorkingSuper(ctx, tp, username); err != nil {
+				return err
+			}
+		}
 		return s.repo.Admin().DeleteAdmin(ctx, username)
 	})
 	if refusal != nil {
 		return nil, refusal
+	}
+	if isStatus(err) {
+		return nil, err
 	}
 	if err != nil {
 		slog.Default().ErrorContext(ctx, "failed to delete account",
@@ -585,9 +595,36 @@ func (s *Server) ensureNotLastSuper(ctx context.Context) error {
 		return status.Error(codes.Internal, "failed to verify super-admin count")
 	}
 	if n <= 1 {
-		return status.Error(codes.FailedPrecondition, "cannot remove the last super-admin")
+		return errLastSuper
 	}
 	return nil
+}
+
+var errLastSuper = status.Error(codes.FailedPrecondition, "cannot remove the last super-admin")
+
+// keepWorkingSuper refuses taking the super row username out of work when no other would be left.
+// Called inside guardAccount's write, right before the admins row write: in teams mode that is
+// under the team lock every people change takes, and the other working owner (an active owner
+// whose admins row is super and enabled) is read there, fresh — two owners disabling each other,
+// or a disable racing a removal, cannot both pass on a stale count (Codex on #183, finding 3).
+func (s *Server) keepWorkingSuper(ctx context.Context, p peopleCtx, username string) error {
+	if !s.teamsOn() {
+		return s.ensureNotLastSuper(ctx)
+	}
+	others, err := s.mirrorOwners(ctx, p, username)
+	if err != nil {
+		return err
+	}
+	if len(others) == 0 {
+		return errLastSuper
+	}
+	return nil
+}
+
+// isStatus: err is already the caller's answer (a refusal from inside a guarded write).
+func isStatus(err error) bool {
+	_, ok := status.FromError(err)
+	return err != nil && ok
 }
 
 func normalizeUsername(u string) string { return strings.ToLower(strings.TrimSpace(u)) }

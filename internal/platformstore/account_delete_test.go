@@ -127,7 +127,7 @@ func TestDeleteAccountRacesDemotion(t *testing.T) {
 			<-start
 			for {
 				_, demoteErr = st.SetMemberRole(ctx, platformstore.MemberChangeParams{TeamID: 2, UserID: 102,
-					Actor: platformstore.Actor{UserID: 103, Operator: true}, MirrorOwners: []int64{101, 102}, Now: now}, bobMember)
+					Actor: platformstore.Actor{UserID: 103, Operator: true}, MirrorOwners: platformstore.Mirror(101, 102), Now: now}, bobMember)
 				if !isLockRace(demoteErr) {
 					return
 				}
