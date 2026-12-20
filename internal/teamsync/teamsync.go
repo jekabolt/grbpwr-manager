@@ -26,12 +26,13 @@ import (
 const unusablePrefix = "!unusable$"
 
 // MirrorRole writes a member's role onto their admins row in the ctx team's database: the super flag
-// only (a promotion also deletes the per-section rows: an owner holds none). It never enables the
-// row, never clears join_pending and never writes rights: a row is turned on only by whoever turned
-// it off (an access write's last step, an invite's accept, an explicit enable), and a member who
-// steps down has no zones until an owner grants some. A missing row (a mirror write lost earlier) is
-// created with no rights: a repair, not a grant.
-func MirrorRole(ctx context.Context, admins dependency.Admin, handle string, super bool) error {
+// (dependency.Admin.SetAccountRole). A promotion keeps the member's sections behind the flag, so a
+// step down gives back exactly the sections they had; a step down of a row with no sections at all
+// (invited straight as an owner) writes fallback, the new member's grant, under the same row lock. It
+// never enables the row and never clears join_pending: a row is turned on only by whoever turned it
+// off (an access write's last step, an invite's accept, an explicit enable). A missing row (a mirror
+// write lost earlier) is created: an owner's with no rows, a member's with fallback.
+func MirrorRole(ctx context.Context, admins dependency.Admin, handle string, super bool, fallback []entity.AdminPermission) error {
 	if _, ok := tenant.From(ctx); !ok {
 		return tenant.ErrNoTenant
 	}
@@ -39,7 +40,10 @@ func MirrorRole(ctx context.Context, admins dependency.Admin, handle string, sup
 	if handle == "" {
 		return errors.New("teamsync: empty handle")
 	}
-	found, err := admins.SetAccountRole(ctx, handle, super)
+	if super {
+		fallback = nil
+	}
+	found, err := admins.SetAccountRole(ctx, handle, super, fallback)
 	if err != nil {
 		return fmt.Errorf("teamsync: set role of %s: %w", handle, err)
 	}
@@ -50,17 +54,17 @@ func MirrorRole(ctx context.Context, admins dependency.Admin, handle string, sup
 	if err != nil {
 		return err
 	}
-	if err := admins.AddAccount(ctx, handle, hash, super, nil); err != nil {
+	if err := admins.AddAccount(ctx, handle, hash, super, fallback); err != nil {
 		return fmt.Errorf("teamsync: add %s: %w", handle, err)
 	}
 	return nil
 }
 
-// RestoreOwner writes an owner's row back after an access write lost the race to a promotion: super,
-// no per-section rows (the rights that write staged are not kept), enabled. The enable is that
+// RestoreOwner writes an owner's row back after an access write lost the race to a promotion: super
+// (the rights that write staged stay behind the flag, as any owner's do), enabled. The enable is that
 // write's own: its stage turned the row off. A missing row is created as an owner's.
 func RestoreOwner(ctx context.Context, admins dependency.Admin, handle string) error {
-	if err := MirrorRole(ctx, admins, handle, true); err != nil {
+	if err := MirrorRole(ctx, admins, handle, true, nil); err != nil {
 		return err
 	}
 	return EnableAdmin(ctx, admins, handle)

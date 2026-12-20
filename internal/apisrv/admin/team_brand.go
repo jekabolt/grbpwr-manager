@@ -436,24 +436,3 @@ func (s *Server) applyAccess(ctx context.Context, handle string, perms []entity.
 	}
 	return ch, nil
 }
-
-// refence closes a mirror write against a removal that committed meanwhile: the control plane is read
-// again and a target no longer a member has their admins row disabled (the removal may have found
-// nothing to disable before the mirror write created the row, or have disabled it before
-// RestoreOwner turned it on). A failed read is an internal error and disables nothing: an active
-// member is not locked out by it.
-func (s *Server) refence(ctx context.Context, handle string, plane accessPlane) error {
-	_, member, err := plane.role()
-	if err != nil {
-		slog.Default().ErrorContext(ctx, "team members: membership re-read", slog.String("err", err.Error()))
-		return status.Error(codes.Internal, "internal error")
-	}
-	if member {
-		return nil
-	}
-	if err := teamsync.DisableAdmin(ctx, s.repo.Admin(), handle); err != nil {
-		slog.Default().ErrorContext(ctx, "team members: re-disable", slog.String("err", err.Error()))
-	}
-	s.invalidateAccountAuth(handle)
-	return nil
-}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -363,7 +364,7 @@ func TestTeamMembersFlow(t *testing.T) {
 	// Role change: carl becomes owner, his session dies so the new claims apply.
 	_, live, _ = b.TeamSession(ctx, "scarl000000000000000000000000000", 103, 2)
 	require.True(t, live)
-	adm.EXPECT().SetAccountRole(mock.Anything, "carl", true).Return(true, nil).Once()
+	adm.EXPECT().SetAccountRole(mock.Anything, "carl", true, []entity.AdminPermission(nil)).Return(true, nil).Once()
 	_, err = s.SetTeamMemberRole(ann, &pb_admin.SetTeamMemberRoleRequest{Username: "carl", Role: "owner"})
 	require.NoError(t, err)
 	_, live, _ = b.TeamSession(ctx, "scarl000000000000000000000000000", 103, 2)
@@ -376,14 +377,25 @@ func TestTeamMembersFlow(t *testing.T) {
 	require.Equal(t, "FailedPrecondition last_owner", msg(err))
 	// A retry with the role carl already has repairs his row instead of answering "same role" (no
 	// owner leaves: the working owners are not read).
-	adm.EXPECT().SetAccountRole(mock.Anything, "carl", true).Return(true, nil).Once()
+	adm.EXPECT().SetAccountRole(mock.Anything, "carl", true, []entity.AdminPermission(nil)).Return(true, nil).Once()
 	_, err = s.SetTeamMemberRole(ann, &pb_admin.SetTeamMemberRoleRequest{Username: "carl", Role: "owner"})
 	require.NoError(t, err)
 
-	// With carl a confirmed owner, ann may step down. The role write is the super flag only: no
-	// grant, no enable (the mock is strict: no rights write, no SetAccountDisabled).
+	// With carl a confirmed owner, ann may step down. The role write carries the new member's grant
+	// as the fallback for a row with no sections (the store writes it under the row lock only then),
+	// and nothing else: no rights write, no enable (the mock is strict: no SetAccountDisabled).
 	adm.EXPECT().GetAdminByUsername(mock.Anything, "carl").Return(&entity.Admin{Username: "carl", IsSuper: true}, nil).Once()
-	adm.EXPECT().SetAccountRole(mock.Anything, "ann", false).Return(true, nil).Once()
+	adm.EXPECT().SetAccountRole(mock.Anything, "ann", false, mock.MatchedBy(func(fb []entity.AdminPermission) bool {
+		if len(fb) == 0 {
+			return false
+		}
+		for _, p := range fb {
+			if !slices.Contains(rbac.WorkshopSections, p.Section) || p.Access != entity.AccessWrite {
+				return false
+			}
+		}
+		return true
+	})).Return(true, nil).Once()
 	_, err = s.SetTeamMemberRole(ann, &pb_admin.SetTeamMemberRoleRequest{Username: "ann", Role: "member"})
 	require.NoError(t, err)
 
