@@ -71,8 +71,8 @@ func createSessionTx(ctx context.Context, e sqlx.ExtContext, sid string, userID,
 	if aud == SessionConsole {
 		console = ` AND is_operator = 1 AND password_set_team IS NULL`
 	}
-	r, err := e.ExecContext(ctx, `INSERT INTO user_session (sid, user_id, team_id, aud, created_at, last_seen_at, parent_sid, user_agent, ip)
-SELECT ?, id, ?, ?, ?, ?, ?, ?, ? FROM platform_user WHERE id = ? AND credential_gen = ?`+console,
+	r, err := e.ExecContext(ctx, `INSERT INTO user_session (sid, user_id, team_id, aud, created_at, last_seen_at, parent_sid, user_agent, ip, cred_gen)
+SELECT ?, id, ?, ?, ?, ?, ?, ?, ?, credential_gen FROM platform_user WHERE id = ? AND credential_gen = ?`+console,
 		sid, team, aud, now, now, parent, ua, ip, userID, credGen)
 	if err != nil {
 		return fmt.Errorf("platformstore: create session: %w", err)

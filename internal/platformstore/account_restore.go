@@ -81,6 +81,9 @@ WHERE user_id = ? AND status = 'frozen'`, u.ID); err != nil {
 			return AccountRestore{}, fmt.Errorf("platformstore: restore account: memberships: %w", err)
 		}
 	}
+	if err := clearUserRightsMarksTx(ctx, tx, u.ID); err != nil {
+		return AccountRestore{}, err
+	}
 	if err := createSessionTx(ctx, tx, rootSID, u.ID, 0, SessionRoot, "", u.CredGen, now); err != nil {
 		return AccountRestore{}, err
 	}

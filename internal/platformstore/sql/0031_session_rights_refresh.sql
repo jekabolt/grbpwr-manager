@@ -15,5 +15,20 @@ PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
+-- user_session.cred_gen: the account's credential generation the session was opened under (and, for
+-- a session a password change of its own device kept alive, the new one). A swap requires it to equal
+-- the account's current generation, so no password change or reset, by any binary, leaves a swappable
+-- session behind. Existing rows: NULL, never swappable.
+SET @has_cred_gen := (
+  SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user_session' AND COLUMN_NAME = 'cred_gen'
+);
+SET @ddl := IF(@has_cred_gen = 0,
+  'ALTER TABLE user_session ADD COLUMN cred_gen BIGINT NULL',
+  'SELECT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
 -- +migrate Down
--- Additive: the column stays.
+-- Additive: the columns stay.

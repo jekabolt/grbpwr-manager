@@ -1084,6 +1084,13 @@ func (s *Server) setRole(ctx context.Context, p peopleCtx, m platformstore.Conso
 	if err := s.settleRole(ctx, ch.Handle, role, DefaultInvitePermissions(p.w.Features), s.memberPlane(ctx, p, m)); err != nil {
 		return err
 	}
+	// After the last write: a token swapped while the role and its mirror were moving dies and swaps
+	// again for the settled rights (RefreshTeamSession, D1).
+	again, err := s.platform.store.RevokeRightsSessions(ctx, m.UserID, p.w.Team.ID, time.Now().UTC())
+	if err != nil {
+		return peopleErr(ctx, "revoke sessions", err)
+	}
+	s.dropChange(again)
 	if m.Role != role {
 		s.peopleAudit(ctx, p, "member_role", map[string]string{"handle": ch.Handle, "role": role})
 	}

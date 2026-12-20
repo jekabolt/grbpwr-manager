@@ -307,6 +307,11 @@ WHERE sid = ? AND user_id = ? AND team_id IS NULL AND aud = ? AND revoked_at IS 
 		return User{}, "", false, fmt.Errorf("platformstore: sign-out session: %w", err)
 	}
 	if len(chains) == 0 {
+		// A token a rights change ended is still signed out: it can never be swapped (D1).
+		if _, err := tx.ExecContext(ctx, `UPDATE user_session SET rights_revoked_at = NULL
+WHERE sid = ? AND user_id = ? AND rights_revoked_at IS NOT NULL`, p.SID, p.UserID); err != nil {
+			return User{}, "", false, fmt.Errorf("platformstore: sign-out: clear rights mark: %w", err)
+		}
 		return User{}, "", false, nil
 	}
 	return u, chains[0], true, nil

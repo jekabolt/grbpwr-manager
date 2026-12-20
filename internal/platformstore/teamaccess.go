@@ -200,6 +200,12 @@ password_changed_at = ? WHERE id = ?`, hash, now, userID); err != nil {
 		}
 		c.SIDs, c.Devices = d.SIDs, d.Devices
 	}
+	// The sessions this change leaves alive carry the new generation (a later rights change may swap
+	// them, RefreshTeamSession); every ended one keeps the old and can never be swapped.
+	if _, err := tx.ExecContext(ctx, `UPDATE user_session SET cred_gen = ? WHERE user_id = ? AND revoked_at IS NULL`,
+		c.Gen, userID); err != nil {
+		return keptChainChange{}, fmt.Errorf("platformstore: change password: session generation: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE email_token SET used_at = ?
 WHERE user_id = ? AND purpose IN ('handoff', 'signin', 'verify', 'verify_join', 'reset') AND used_at IS NULL`, now, userID); err != nil {
 		return keptChainChange{}, fmt.Errorf("platformstore: expire codes and letters: %w", err)

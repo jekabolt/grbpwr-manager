@@ -21,6 +21,9 @@ import (
 func TestRefreshTeamSessionFlow(t *testing.T) {
 	f := newFlow(t)
 	seedProfiles(t, f)
+	if _, err := f.st.DB().Exec(`UPDATE user_session s JOIN platform_user u ON u.id = s.user_id SET s.cred_gen = u.credential_gen`); err != nil {
+		t.Fatal(err)
+	}
 	alpha := ctxFrom("10.9.0.1", "prof-alpha")
 	setRights := func(role string, perms []entity.AdminPermission) {
 		t.Helper()
@@ -51,13 +54,13 @@ func TestRefreshTeamSessionFlow(t *testing.T) {
 
 	setRights("member", workshop)
 	old := profToken(t, f, 301, "prof-anna", profAnnaTeamSID, 30, false)
-	_, err := f.svc.RefreshTeamSession(alpha, old)
+	_, err := f.svc.RefreshTeamSession(alpha, old, 30)
 	wantCode(t, err, codes.Unauthenticated, "a live token")
 
 	// Sections widened: the swap carries them, the old token stays dead, the swap is single use.
 	setRights("member", admin)
 	mark(profAnnaTeamSID)
-	r, err := f.svc.RefreshTeamSession(alpha, old)
+	r, err := f.svc.RefreshTeamSession(alpha, old, 30)
 	if err != nil {
 		t.Fatalf("refresh: %v", err)
 	}
@@ -74,20 +77,20 @@ func TestRefreshTeamSessionFlow(t *testing.T) {
 	if _, ok, _ := f.st.TeamSession(context.Background(), c.SessionID, 301, 30); !ok {
 		t.Fatal("the new session is not live")
 	}
-	_, err = f.svc.RefreshTeamSession(alpha, old)
+	_, err = f.svc.RefreshTeamSession(alpha, old, 30)
 	wantCode(t, err, codes.Unauthenticated, "the old token twice")
 
 	// Promoted to admin (owner), then back.
 	tok := r.GetToken()
 	setRights("owner", nil)
 	mark(c.SessionID)
-	if r, err = f.svc.RefreshTeamSession(alpha, tok); err != nil || !claimsOf(r.GetToken()).Super {
+	if r, err = f.svc.RefreshTeamSession(alpha, tok, 30); err != nil || !claimsOf(r.GetToken()).Super {
 		t.Fatalf("→ owner: %v", err)
 	}
 	tok = r.GetToken()
 	setRights("member", workshop)
 	mark(claimsOf(tok).SessionID)
-	if r, err = f.svc.RefreshTeamSession(alpha, tok); err != nil || claimsOf(r.GetToken()).Super ||
+	if r, err = f.svc.RefreshTeamSession(alpha, tok, 30); err != nil || claimsOf(r.GetToken()).Super ||
 		strings.Join(claimsOf(r.GetToken()).Perms, ",") != strings.Join(rbac.EncodePermissions(workshop), ",") {
 		t.Fatalf("→ member: %v", err)
 	}
@@ -98,12 +101,12 @@ func TestRefreshTeamSessionFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	mark(claimsOf(tok).SessionID)
-	_, err = f.svc.RefreshTeamSession(alpha, tok)
+	_, err = f.svc.RefreshTeamSession(alpha, tok, 30)
 	wantCode(t, err, codes.Unavailable, "role not mirrored yet")
 	f.teams.mu.Lock()
 	f.teams.disabled["prof-anna"] = true // a toggle's staged row
 	f.teams.mu.Unlock()
-	_, err = f.svc.RefreshTeamSession(alpha, tok)
+	_, err = f.svc.RefreshTeamSession(alpha, tok, 30)
 	wantCode(t, err, codes.Unavailable, "row staged")
 
 	// Mid-write after the swap: the token carries no rights and its session is ended and marked, so
@@ -119,7 +122,7 @@ func TestRefreshTeamSessionFlow(t *testing.T) {
 		}
 		return acc, ok, err
 	}
-	r, err = f.svc.RefreshTeamSession(alpha, tok)
+	r, err = f.svc.RefreshTeamSession(alpha, tok, 30)
 	f.svc.d.Hooks.TeamAccount = orig
 	if err != nil {
 		t.Fatalf("mid-write after the swap: %v", err)
@@ -131,16 +134,18 @@ func TestRefreshTeamSessionFlow(t *testing.T) {
 	if _, ok, _ := f.st.TeamSession(context.Background(), c.SessionID, 301, 30); ok {
 		t.Fatal("mid-write session left live")
 	}
-	if r, err = f.svc.RefreshTeamSession(alpha, r.GetToken()); err != nil || !claimsOf(r.GetToken()).Super {
+	if r, err = f.svc.RefreshTeamSession(alpha, r.GetToken(), 30); err != nil || !claimsOf(r.GetToken()).Super {
 		t.Fatalf("settled: %v", err)
 	}
 	tok = r.GetToken()
 
 	// Another team's host, an expired token.
 	mark(claimsOf(tok).SessionID)
-	_, err = f.svc.RefreshTeamSession(ctxFrom("10.9.0.1", "prof-beta"), tok)
+	_, err = f.svc.RefreshTeamSession(alpha, tok, 31)
 	wantCode(t, err, codes.Unauthenticated, "another team's host")
+	_, err = f.svc.RefreshTeamSession(alpha, tok, 0)
+	wantCode(t, err, codes.Unauthenticated, "a request naming no team")
 	f.clock = f.clock.Add(2 * time.Hour)
-	_, err = f.svc.RefreshTeamSession(alpha, tok)
+	_, err = f.svc.RefreshTeamSession(alpha, tok, 30)
 	wantCode(t, err, codes.Unauthenticated, "expired")
 }

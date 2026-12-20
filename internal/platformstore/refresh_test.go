@@ -15,6 +15,7 @@ func TestRefreshTeamSession(t *testing.T) {
 	st := openFresh(t)
 	ctx := context.Background()
 	ann, bob, _ := seedConsole(t, st)
+	stampGen(t, st)
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	n := 0
 	newSID := func() string {
@@ -56,6 +57,9 @@ func TestRefreshTeamSession(t *testing.T) {
 	s1, ok := refresh(old)
 	if !ok || !live(s1) {
 		t.Fatalf("toggle → refresh: ok=%v live=%v", ok, live(s1))
+	}
+	if countRows(t, st, `SELECT COUNT(*) FROM user_session n JOIN user_session o ON o.sid = ? WHERE n.sid = ? AND n.created_at = o.created_at`, old, s1) != 1 {
+		t.Fatal("the swap moved the chain's age")
 	}
 	if _, ok := refresh(old); ok {
 		t.Fatal("the old session was swapped twice")
@@ -125,7 +129,7 @@ func TestRefreshTeamSession(t *testing.T) {
 
 	// A password change after a toggle: no swap.
 	s6 := sid32('p', 1)
-	if _, err := st.DB().Exec(`INSERT INTO user_session (sid, user_id, team_id, aud) VALUES (?, ?, 2, 'team')`, s6, bob); err != nil {
+	if _, err := st.DB().Exec(`INSERT INTO user_session (sid, user_id, team_id, aud, cred_gen) SELECT ?, id, 2, 'team', credential_gen FROM platform_user WHERE id = ?`, s6, bob); err != nil {
 		t.Fatal(err)
 	}
 	toggle()
@@ -139,7 +143,7 @@ func TestRefreshTeamSession(t *testing.T) {
 
 	// Removal after a toggle: no swap.
 	s7 := sid32('r', 1)
-	if _, err := st.DB().Exec(`INSERT INTO user_session (sid, user_id, team_id, aud) VALUES (?, ?, 2, 'team')`, s7, bob); err != nil {
+	if _, err := st.DB().Exec(`INSERT INTO user_session (sid, user_id, team_id, aud, cred_gen) SELECT ?, id, 2, 'team', credential_gen FROM platform_user WHERE id = ?`, s7, bob); err != nil {
 		t.Fatal(err)
 	}
 	toggle()
@@ -151,6 +155,14 @@ func TestRefreshTeamSession(t *testing.T) {
 	}
 	if countRows(t, st, `SELECT COUNT(*) FROM user_session WHERE user_id = ? AND team_id = 2 AND rights_revoked_at IS NOT NULL`, bob) != 0 {
 		t.Fatal("removal left a rights mark")
+	}
+}
+
+// stampGen gives the seeded sessions the generation createSessionTx records.
+func stampGen(t *testing.T, st *platformstore.Store) {
+	t.Helper()
+	if _, err := st.DB().Exec(`UPDATE user_session s JOIN platform_user u ON u.id = s.user_id SET s.cred_gen = u.credential_gen WHERE s.cred_gen IS NULL`); err != nil {
+		t.Fatal(err)
 	}
 }
 

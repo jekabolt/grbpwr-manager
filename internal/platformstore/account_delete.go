@@ -342,6 +342,9 @@ WHERE user_id = ? AND status = 'active' AND team_id IN (?)`, userID, frozen)
 		}
 		// Sessions: every live one of the person, then whatever else lives in a closing team (an
 		// operator's entry).
+		if err := clearUserRightsMarksTx(ctx, tx, userID); err != nil {
+			return err
+		}
 		if err := tx.SelectContext(ctx, &res.SIDs,
 			`SELECT sid FROM user_session WHERE user_id = ? AND revoked_at IS NULL FOR UPDATE`, userID); err != nil {
 			return fmt.Errorf("platformstore: delete account: live sessions: %w", err)

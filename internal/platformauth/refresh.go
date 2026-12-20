@@ -21,15 +21,16 @@ func errSettling() error { return status.Error(codes.Unavailable, "rights are be
 // ended is swapped, once, for a token with the current rights, so a toggle in the people screen does
 // not send the person to sign in. The old token itself stays refused everywhere else. The new token
 // keeps the old one's expiry (a refresh never extends a sign-in). Refused like a dead token
-// (unauthenticated) unless platformstore.RefreshTeamSession finds the session marked and the account,
+// (unauthenticated) unless the request names the token's team (requestedTeamID, from Host / X-Team)
+// and platformstore.RefreshTeamSession finds the session marked and the account,
 // membership, team and device chain live; UNAVAILABLE while the rights are mid-write (the page asks
 // again; the old session is not spent by that answer).
-func (s *Service) RefreshTeamSession(ctx context.Context, token string) (*auth.RefreshTeamSessionResponse, error) {
+func (s *Service) RefreshTeamSession(ctx context.Context, token string, requestedTeamID int64) (*auth.RefreshTeamSessionResponse, error) {
 	if err := s.usable(); err != nil {
 		return nil, err
 	}
 	claims, err := jwt.VerifyTeamToken(s.d.JWT, token, &jwt.Expectations{Audience: jwt.AudTeam})
-	if err != nil || claims.Legacy || claims.Operator || claims.Audience != jwt.AudTeam ||
+	if err != nil || claims.Legacy || claims.Operator || claims.Audience != jwt.AudTeam || requestedTeamID != claims.TeamID ||
 		claims.SessionID == "" || claims.UserID <= 0 || claims.TeamID <= 0 || claims.Handle == "" {
 		return nil, errAuth()
 	}
@@ -40,9 +41,6 @@ func (s *Service) RefreshTeamSession(ctx context.Context, token string) (*auth.R
 	}
 	team, err := s.d.Store.Directory().ByID(ctx, claims.TeamID)
 	if err != nil || team.DBName == "" {
-		return nil, errAuth()
-	}
-	if slug := tenant.HeaderSlug(ctx); slug != "" && slug != team.Slug {
 		return nil, errAuth()
 	}
 	if s.schemaBehind(team) {

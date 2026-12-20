@@ -157,7 +157,28 @@ func (s *Server) RefreshTeamSession(ctx context.Context, _ *auth.RefreshTeamSess
 	if err != nil {
 		return nil, err
 	}
-	return svc.RefreshTeamSession(ctx, bearer(ctx))
+	requested, err := s.requestedTeamID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return svc.RefreshTeamSession(ctx, bearer(ctx), requested)
+}
+
+// requestedTeamID is the team the request names (Host / X-Team, as every team call resolves it), 0
+// for none; RefreshTeamSession refuses a token of any other team, and a request that names none. A
+// refused address is unauthenticated, like a dead token.
+func (s *Server) requestedTeamID(ctx context.Context) (int64, error) {
+	if s.edge == nil {
+		return 0, nil
+	}
+	team, named, err := s.edge.RequestedTeam(ctx, grpcHost(ctx), tenant.HeaderSlug(ctx))
+	if err != nil {
+		return 0, status.Error(codes.Unauthenticated, "unauthorized")
+	}
+	if !named {
+		return 0, nil
+	}
+	return team.ID, nil
 }
 
 func (s *Server) RequestPasswordReset(ctx context.Context, req *auth.RequestPasswordResetRequest) (*auth.RequestPasswordResetResponse, error) {
