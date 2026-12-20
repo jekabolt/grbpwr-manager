@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -56,9 +57,9 @@ func TestDisableEachOtherKeepsOneOwner(t *testing.T) {
 		}).Maybe()
 	w.adm.EXPECT().SetAccountDisabled(mock.Anything, mock.Anything, true).RunAndReturn(
 		func(_ context.Context, u string, d bool) error {
-			// the first write lingers under the team lock: the other request is already past its
-			// own pre-lock reads and waits for the lock
-			time.Sleep(300 * time.Millisecond)
+			// Barrier: the first write holds the team lock until the other request is parked on it
+			// (a WAITING lock on the team row), so both passed their pre-lock reads.
+			waitTeamLockWaiter(t, w)
 			mu.Lock()
 			defer mu.Unlock()
 			disabled[u] = d
@@ -96,4 +97,25 @@ func TestDisableEachOtherKeepsOneOwner(t *testing.T) {
 	require.Equal(t, 1, refused)
 	require.Equal(t, 1, writes, "only one admins row written")
 	require.False(t, disabled["ann"] && disabled["dave"], "both owners out of work")
+}
+
+// waitTeamLockWaiter returns once some transaction waits on a team row lock in the control plane.
+func waitTeamLockWaiter(t *testing.T, w workspaceWorld) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		var n int
+		err := w.st.DB().Get(&n, `SELECT COUNT(*) FROM performance_schema.data_locks
+WHERE OBJECT_SCHEMA = DATABASE() AND OBJECT_NAME = 'team' AND LOCK_STATUS = 'WAITING'`)
+		if err != nil || n > 0 { // not FailNow: this runs under a guarded transaction in another goroutine
+			if err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Error("the other request never reached the team lock")
+			return
+		}
+		runtime.Gosched()
+	}
 }

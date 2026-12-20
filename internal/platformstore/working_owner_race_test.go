@@ -3,6 +3,7 @@ package platformstore_test
 import (
 	"context"
 	"errors"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ func TestWorkingOwnersReadUnderTeamLock(t *testing.T) {
 	st := openFresh(t)
 	ctx := context.Background()
 	ann, bob, _ := seedConsole(t, st)
+	st.DB().SetMaxOpenConns(8) // the guard, the removal and the probe at once
 	if _, err := st.DB().Exec(`UPDATE team_member SET role = 'owner' WHERE team_id = 2 AND user_id = ?`, bob); err != nil {
 		t.Fatal(err)
 	}
@@ -49,10 +51,19 @@ func TestWorkingOwnersReadUnderTeamLock(t *testing.T) {
 			Actor: platformstore.Actor{UserID: ann}, MirrorOwners: read, Now: time.Now().UTC()})
 		removeDone <- err
 	}()
-	select {
-	case err := <-removeDone:
-		t.Fatalf("removal did not wait for the team lock: %v", err)
-	case <-time.After(300 * time.Millisecond):
+	// Barrier: the removal is parked on the team row lock (a WAITING lock in performance_schema),
+	// not a guess that it got there in time.
+	for deadline := time.Now().Add(10 * time.Second); countRows(t, st, `SELECT COUNT(*) FROM performance_schema.data_locks
+WHERE OBJECT_SCHEMA = DATABASE() AND OBJECT_NAME = 'team' AND LOCK_STATUS = 'WAITING'`) == 0; {
+		select {
+		case err := <-removeDone:
+			t.Fatalf("removal did not wait for the team lock: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the removal never reached the team lock")
+		}
+		runtime.Gosched()
 	}
 	close(release)
 	if err := <-guardDone; err != nil {
