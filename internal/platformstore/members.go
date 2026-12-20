@@ -377,7 +377,7 @@ WHERE team_id = ? AND role = 'owner' AND status = 'active' FOR UPDATE`, teamID);
 			Email  sql.NullString `db:"email"`
 		}
 		if err := tx.GetContext(ctx, &m, `SELECT m.role, u.handle, u.email FROM team_member m JOIN platform_user u ON u.id = m.user_id
-WHERE m.team_id = ? AND m.user_id = ? AND m.status = 'active' FOR UPDATE`, teamID, userID); err != nil {
+WHERE m.team_id = ? AND m.user_id = ? AND m.status = 'active' FOR UPDATE OF m`, teamID, userID); err != nil {
 			if isNoRows(err) {
 				return ErrNotMember
 			}
@@ -449,15 +449,17 @@ WHERE user_id = ? AND team_id = ? AND revoked_at IS NULL`, now.UTC(), userID, te
 
 // CreateTeamSession opens a team session only while the team is active or read-only and the user
 // is an active member of it. The team row (FOR SHARE), the account and the membership row are
-// locked in that order (lock order at DeleteTeam): a delete, removal or role change either runs
-// first (ok=false, nothing written) or waits for this commit and then sees and revokes the new
-// session.
+// locked in that order, the one order of every team write (team → account → membership, as
+// changeMember and the joins take it): a delete, removal or role change either runs first
+// (ok=false, nothing written) or waits for this commit and then sees and revokes the new session.
+// A deadlock victim is run again (inTxRetry).
 func (s *Store) CreateTeamSession(ctx context.Context, sid string, userID, teamID, credGen int64, now time.Time) (bool, error) {
 	if teamID <= 0 {
 		return false, errors.New("platformstore: a team session needs a team")
 	}
 	ok := false
-	err := s.inTx(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxRetry(ctx, func(tx *sqlx.Tx) error {
+		ok = false
 		st, err := shareTeamTx(ctx, tx, teamID)
 		if err != nil {
 			return err

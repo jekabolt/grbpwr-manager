@@ -103,7 +103,7 @@ func (s *Store) IssueRootCode(ctx context.Context, r RootCode, t NewToken, now t
 		if err := tx.SelectContext(ctx, &sids, `SELECT s.sid FROM user_session s
 JOIN team_member m ON m.team_id = s.team_id AND m.user_id = s.user_id
 WHERE s.sid = ? AND s.user_id = ? AND s.team_id = ? AND s.aud = 'team' AND s.revoked_at IS NULL AND m.status = 'active'
-FOR SHARE`, r.TeamSID, r.UserID, r.TeamID); err != nil {
+FOR SHARE OF s, m`, r.TeamSID, r.UserID, r.TeamID); err != nil {
 			return fmt.Errorf("platformstore: root code session: %w", err)
 		}
 		if len(sids) == 0 {
