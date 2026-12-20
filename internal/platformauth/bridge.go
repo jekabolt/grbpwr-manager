@@ -106,17 +106,21 @@ func (s *Service) chainDeadline(h platformstore.BridgeHead) time.Time {
 }
 
 // bridgedTTL is the lifetime of a token minted for a bridged session: ttl, cut to the deadline of
-// its chain's head (nil head: ttl as is). What is left is rounded down to the second, so the token
-// never outlives its head; under a second left (or a clock step past the deadline) the head counts
-// as ended: false, and the caller refuses as for an expired head.
+// its chain's head (nil head: ttl as is). The cut ends on the deadline's own whole second, so the
+// token's exp (whole seconds, rounded down) is that second exactly: never after the head, and less
+// than a second before it, which IssueRootSignInCode's check allows. Cutting the time left instead
+// (rounded down, then rounded down again in exp) lost up to two seconds, and about every other
+// team token handed off from a bridged root was refused the bridge (full_sign_in) on beta. Under a
+// second left (or a clock step past the deadline) the head counts as ended: false, and the caller
+// refuses as for an expired head.
 func (s *Service) bridgedTTL(h *platformstore.BridgeHead, ttl time.Duration, now time.Time) (time.Duration, bool) {
 	if h == nil {
 		return ttl, true
 	}
-	if left := s.chainDeadline(*h).Sub(now).Truncate(time.Second); left < ttl {
+	if left := s.chainDeadline(*h).Truncate(time.Second).Sub(now); left < ttl {
 		ttl = left
 	}
-	return ttl, ttl > 0
+	return ttl, ttl >= time.Second
 }
 
 // refuseEndedHead closes the session an exchange just opened under a head with no time left.

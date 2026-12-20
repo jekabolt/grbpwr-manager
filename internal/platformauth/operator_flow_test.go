@@ -146,7 +146,7 @@ func TestBridgedTTLRoundsDownAndRefusesAtZero(t *testing.T) {
 		want time.Duration
 		ok   bool
 	}{
-		{1500 * time.Millisecond, time.Second, true},
+		{1500 * time.Millisecond, 1500 * time.Millisecond, true},
 		{time.Second, time.Second, true},
 		{999 * time.Millisecond, 0, false},
 		{0, 0, false},

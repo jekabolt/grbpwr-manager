@@ -388,6 +388,38 @@ func TestRootBridgeKeepsTheDeviceDeadline(t *testing.T) {
 	wantKey(t, err, codes.FailedPrecondition, "full_sign_in", "a root code past the device's deadline")
 }
 
+// Times that are not whole seconds (beta, 20.12): the head stored with milliseconds, a hand-off a
+// fraction into a second. A team token handed off from a bridged root still bridges: its exp is the
+// head's deadline second, not up to two seconds short of it (which the bridge refused as a token
+// shorter than its head, full_sign_in, and the header's list lost the other teams).
+func TestRootBridgeFractionalSeconds(t *testing.T) {
+	f := newFlow(t)
+	seedBridge(t, f)
+	base := f.clock
+	opened := base.Add(-59*time.Minute + 200*time.Millisecond)
+	if _, err := f.st.DB().Exec(`INSERT INTO user_session (sid, user_id, team_id, aud, created_at) VALUES (?, 301, 30, 'team', ?)`,
+		bridgeTeam3SID, opened); err != nil {
+		t.Fatal(err)
+	}
+	old := profToken(t, f, 301, "prof-anna", bridgeTeam3SID, 30, false)
+	deadline := opened.Add(f.svc.d.TeamTTL)
+	// .9 into a second, never ahead of the wall clock the tokens are checked on
+	f.clock = base.Add(-100 * time.Millisecond)
+	root, _ := f.bridge(ctxFrom("10.9.0.1", "prof-alpha"), old)
+	beta := f.enter(root, "prof-beta")
+	for name, tok := range map[string]string{"bridged root": root, "team token": beta} {
+		exp := f.tokenExp(tok)
+		if exp.After(deadline) || deadline.Sub(exp) >= time.Second {
+			t.Fatalf("%s expires %v, want the second of the device's deadline %v", name, exp, deadline)
+		}
+	}
+	// the list from team b: the bridge again, from the handed-off token
+	root2, _ := f.bridge(ctxFrom("10.9.0.1", "prof-beta"), beta)
+	if exp := f.tokenExp(root2); exp.After(deadline) {
+		t.Fatalf("second bridged root expires %v, after the device's deadline %v", exp, deadline)
+	}
+}
+
 func TestRootBridgeLimit(t *testing.T) {
 	f := newFlow(t)
 	seedBridge(t, f)
