@@ -542,11 +542,15 @@ service AdminService {
     };
   }
 
-  // Already-used values of a free-text column group, folded by normalisation key. Any signed-in member.
+  // Already-used values of a free-text column group, folded by normalisation key. Needs READ on the
+  // records that hold the group's values — products for colourway colours, tech_cards for material
+  // colours — and that section's feature; the handler decides per group (PERMISSION_DENIED otherwise).
   rpc ListUsedValues(ListUsedValuesRequest) returns (ListUsedValuesResponse) {
     option (google.api.http) = {get: "/api/admin/used-values"};
   }
-  // Rewrite every spelling of one used value across the group's columns (dictionaries:write).
+  // Rewrite every spelling of one used value across the group's places. Needs WRITE on the records
+  // that hold them (products for colourway colours, tech_cards for material colours) — the same right
+  // as editing one such record; the dictionaries section grants nothing here.
   rpc RenameUsedValue(RenameUsedValueRequest) returns (RenameUsedValueResponse) {
     option (google.api.http) = {
       post: "/api/admin/used-values/rename"
@@ -5914,7 +5918,9 @@ message ArchiveColorResponse {
 // suppliers); an unknown group is refused.
 enum UsedValueGroup {
   USED_VALUE_GROUP_UNKNOWN = 0;
-  // product.color (display name), product.dev_name, product_colour.label of live colourways.
+  // Live colourways: the colourway's NAME — product.dev_name, or product.color when it has no name of
+  // its own; one place per colourway, product.color is otherwise a projection of the name — and each
+  // product_colour.label. A colourway that is archived, or whose style is, is not live.
   USED_VALUE_GROUP_COLORWAY_COLOUR = 1;
   // material.color of non-archived catalogue materials.
   USED_VALUE_GROUP_MATERIAL_COLOUR = 2;

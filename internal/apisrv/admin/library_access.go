@@ -35,8 +35,8 @@ func libraryAccessOf(ctx context.Context) libraryAccess {
 		have, ok := az.Perms[section]
 		return ok && have.Covers(lvl)
 	}
-	media := teamFeatureOn(ctx, feature.Media)
-	files := teamFeatureOn(ctx, feature.Files)
+	media := libraryFeatureOn(ctx, feature.Media)
+	files := libraryFeatureOn(ctx, feature.Files)
 	return libraryAccess{
 		MediaRead:  media && covers(rbac.SectionContent, entity.AccessRead),
 		MediaWrite: media && covers(rbac.SectionContent, entity.AccessWrite),
@@ -45,9 +45,9 @@ func libraryAccessOf(ctx context.Context) libraryAccess {
 	}
 }
 
-// teamFeatureOn reports whether the team has feature k on. A missing workspace (teams mode off,
+// libraryFeatureOn reports whether the team has feature k on. A missing workspace (teams mode off,
 // in-process callers) means every feature is on.
-func teamFeatureOn(ctx context.Context, k feature.Key) bool {
+func libraryFeatureOn(ctx context.Context, k feature.Key) bool {
 	w, ok := authsrv.GetWorkspace(ctx)
 	if !ok {
 		return true

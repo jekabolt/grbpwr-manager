@@ -65,6 +65,13 @@ func usedValueAccessFor(az authsrv.AdminAuthz, present bool, g entity.UsedValueG
 	return ok && have.Covers(lvl)
 }
 
+// teamFeatureOn reports whether the team has feature k on (no workspace in context — teams mode
+// off, in-process callers — means every feature is on). It is the library's check under a neutral
+// name; the rule itself lives in libraryFeatureOn and is not copied here.
+func teamFeatureOn(ctx context.Context, k feature.Key) bool {
+	return libraryFeatureOn(ctx, k)
+}
+
 // requireUsedValueAccess is the one authority over both RPCs (rbac only allowlists them, with their
 // access class): the records' section at lvl, and the records' feature on for the team.
 func requireUsedValueAccess(ctx context.Context, g entity.UsedValueGroup, lvl entity.AccessLevel) error {
