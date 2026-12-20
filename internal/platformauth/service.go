@@ -276,9 +276,13 @@ func (s *Service) letter(purpose, email string, ttl time.Duration, now time.Time
 		case PurposeVerify:
 			l.Link = s.rootURL("/confirm", "token", tok)
 		case PurposeVerifyJoin:
-			// Code only: the person types it on the join page they are still on. A link to the
-			// team's /join would open without the shared link's key and read «link expired».
+			// The letter prints the code alone: the person types it on the join page they are still
+			// on, and a link to the team's /join opens without the shared link's key («link
+			// expired»). The link stays in the row for one release only: a worker of the previous
+			// build refuses a join_code row without one, and it runs beside this code during a
+			// deployment.
 			l.Template = "join_code"
+			l.Link = platformurl.Workspace(s.base, team.Slug, platformurl.Path("join"), nil, "")
 		case PurposeReset:
 			l.Link = s.rootURL("/reset", "token", tok)
 		case PurposeRestore:
