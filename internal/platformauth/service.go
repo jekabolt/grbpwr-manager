@@ -1369,6 +1369,8 @@ func (s *Service) AcceptInvite(ctx context.Context, req *auth.AcceptInviteReques
 		return nil, errAccountDeleted()
 	case errors.Is(err, platformstore.ErrTokenInvalid):
 		return nil, errCode()
+	case errors.Is(err, platformstore.ErrTryAgain):
+		return nil, errTryAgain()
 	case err != nil:
 		s.log(ctx, "accept invite", err)
 		return nil, errInternal()

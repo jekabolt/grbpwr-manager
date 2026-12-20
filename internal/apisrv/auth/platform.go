@@ -82,6 +82,8 @@ func (s *Server) teamOneSet(ctx context.Context, via string) platformstore.TeamO
 // (platformstore.setOthersPasswordTx) the way the people screen's set maps them; nil for the rest.
 func othersPasswordErr(ctx context.Context, username string, err error) error {
 	switch {
+	case errors.Is(err, platformstore.ErrTryAgain):
+		return status.Error(codes.Aborted, "try_again")
 	case errors.Is(err, platformstore.ErrMemberElsewhere):
 		slog.Default().WarnContext(ctx, "team #1 password refused: the account is in another team or is an operator",
 			slog.String("username", username))

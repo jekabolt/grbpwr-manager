@@ -248,7 +248,7 @@ func (s *Store) SetPasswordAndRevokeSessions(ctx context.Context, p TeamOneChang
 		return TeamOneChanged{}, errors.New("platformstore: a password change without the current password")
 	}
 	var out TeamOneChanged
-	err := s.inTxFresh(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxFreshRetry(ctx, func(tx *sqlx.Tx) error {
 		out = TeamOneChanged{}
 		team, err := shareTeamOneTx(ctx, tx)
 		if err != nil {
@@ -300,9 +300,10 @@ const (
 )
 
 // lockTeamOneMemberTx locks the team #1 account under handle as the guarded writes do, after team
-// #1 FOR SHARE: the id read plainly through team #1 membership, then the membership row and the
-// account FOR UPDATE, and the handle re-checked. ErrUserNotFound when there is none. The plain
-// first read comes before the lock, so its callers run in inTxFresh: the pair cap counts after it.
+// #1 FOR SHARE: the id read plainly through team #1 membership, then the account and the membership
+// row FOR UPDATE (team → account → membership, the joins' order), and the handle re-checked.
+// ErrUserNotFound when there is none. The plain first read comes before the lock, so its callers run
+// in inTxFresh: the pair cap counts after it.
 func lockTeamOneMemberTx(ctx context.Context, tx *sqlx.Tx, handle string) (User, error) {
 	var ids []int64
 	if err := tx.SelectContext(ctx, &ids, `SELECT m.user_id FROM team_member m JOIN platform_user u ON u.id = m.user_id
@@ -312,16 +313,16 @@ WHERE m.team_id = 1 AND u.handle = ?`, handle); err != nil {
 	if len(ids) == 0 {
 		return User{}, ErrUserNotFound
 	}
+	u, err := lockUserByID(ctx, tx, ids[0])
+	if err != nil {
+		return User{}, err
+	}
 	var n int
 	if err := tx.GetContext(ctx, &n, `SELECT COUNT(*) FROM team_member WHERE team_id = 1 AND user_id = ? FOR UPDATE`, ids[0]); err != nil {
 		return User{}, fmt.Errorf("platformstore: lock team #1 member: %w", err)
 	}
 	if n == 0 {
 		return User{}, ErrUserNotFound
-	}
-	u, err := lockUserByID(ctx, tx, ids[0])
-	if err != nil {
-		return User{}, err
 	}
 	if u.Handle != handle {
 		return User{}, ErrUserNotFound
@@ -401,13 +402,13 @@ func (s *Store) ResetTeamOneByAdmin(ctx context.Context, handle, hash string, by
 		return CredentialChange{}, fmt.Errorf("platformstore: reset without a usable hash")
 	}
 	var c CredentialChange
-	err := s.inTxFresh(ctx, func(tx *sqlx.Tx) error {
+	err := s.inTxFreshRetry(ctx, func(tx *sqlx.Tx) error {
 		c = CredentialChange{}
 		team, err := shareTeamOneTx(ctx, tx)
 		if err != nil {
 			return err
 		}
-		// Lock order team, member rows, account (the joins' and SetMemberPassword's).
+		// Lock order team, account, member row (the joins' and SetMemberPassword's).
 		u, err := lockTeamOneMemberTx(ctx, tx, handle)
 		if err != nil {
 			return err

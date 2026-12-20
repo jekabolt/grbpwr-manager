@@ -238,6 +238,41 @@ func (s *Store) inTxFresh(ctx context.Context, fn func(tx *sqlx.Tx) error) error
 	return s.inTxWith(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, fn)
 }
 
+// deadlockTries is how many times a deadlock victim (MySQL 1213) of one of the people, join and
+// password transactions is run before ErrTryAgain.
+const deadlockTries = 3
+
+// isDeadlockVictim: MySQL rolled this transaction back to break a deadlock (1213). A lock wait
+// timeout (1205) is not retried: it already waited the server's full wait.
+func isDeadlockVictim(err error) bool {
+	var me *mysql.MySQLError
+	return errors.As(err, &me) && me.Number == 1213
+}
+
+// retryDeadlock runs run again while it is a deadlock victim, up to deadlockTries times, then
+// answers ErrTryAgain. run must be one whole transaction whose closure resets what it captures and
+// does nothing outside the transaction (letters only through the queue in it).
+func (s *Store) retryDeadlock(run func() error) error {
+	var err error
+	for range deadlockTries {
+		if err = run(); !isDeadlockVictim(err) {
+			return err
+		}
+		s.deadlockVictims.Add(1)
+	}
+	return fmt.Errorf("%w: %w", ErrTryAgain, err)
+}
+
+// inTxRetry is inTx retried as a deadlock victim (retryDeadlock).
+func (s *Store) inTxRetry(ctx context.Context, fn func(tx *sqlx.Tx) error) error {
+	return s.retryDeadlock(func() error { return s.inTx(ctx, fn) })
+}
+
+// inTxFreshRetry is inTxFresh retried as a deadlock victim (retryDeadlock).
+func (s *Store) inTxFreshRetry(ctx context.Context, fn func(tx *sqlx.Tx) error) error {
+	return s.retryDeadlock(func() error { return s.inTxFresh(ctx, fn) })
+}
+
 func (s *Store) inTxWith(ctx context.Context, opts *sql.TxOptions, fn func(tx *sqlx.Tx) error) error {
 	tx, err := s.db.BeginTxx(ctx, opts)
 	if err != nil {
