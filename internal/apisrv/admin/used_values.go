@@ -15,6 +15,8 @@ import (
 	authsrv "github.com/jekabolt/grbpwr-manager/internal/apisrv/auth"
 	"github.com/jekabolt/grbpwr-manager/internal/dto"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
+	"github.com/jekabolt/grbpwr-manager/internal/feature"
+	"github.com/jekabolt/grbpwr-manager/internal/rbac"
 	pb_admin "github.com/jekabolt/grbpwr-manager/proto/gen/admin"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -34,11 +36,58 @@ func usedValueGroupFromPb(g pb_admin.UsedValueGroup) (entity.UsedValueGroup, err
 	return "", status.Errorf(codes.InvalidArgument, "unknown used-value group %v", g)
 }
 
+// usedValueRecords is what a group's values live on: the rbac section of the records' own RPCs and
+// the feature that gates them at the edge. Colourways are products (UpdateColorway: products:write,
+// the Products feature); materials are the catalogue (ListMaterials / UpdateMaterial: tech_cards,
+// the Materials feature). The right to read or rename a value is the right to read or edit the
+// records that hold it — never the dictionaries section.
+func usedValueRecords(g entity.UsedValueGroup) (section string, k feature.Key) {
+	switch g {
+	case entity.UsedValueGroupColorwayColour:
+		return rbac.SectionProducts, feature.Products
+	case entity.UsedValueGroupMaterialColour:
+		return rbac.SectionTechCards, feature.Materials
+	}
+	return "", ""
+}
+
+// usedValueAccessFor is the pure rights decision. present is whether an AdminAuthz was found in
+// context; a missing one FAILS CLOSED (as costingAccessFor). Super / legacy tokens pass.
+func usedValueAccessFor(az authsrv.AdminAuthz, present bool, g entity.UsedValueGroup, lvl entity.AccessLevel) bool {
+	section, _ := usedValueRecords(g)
+	if !present || section == "" {
+		return false
+	}
+	if az.FullAccess() {
+		return true
+	}
+	have, ok := az.Perms[section]
+	return ok && have.Covers(lvl)
+}
+
+// requireUsedValueAccess is the one authority over both RPCs (rbac only allowlists them, with their
+// access class): the records' section at lvl, and the records' feature on for the team.
+func requireUsedValueAccess(ctx context.Context, g entity.UsedValueGroup, lvl entity.AccessLevel) error {
+	az, ok := authsrv.GetAdminAuthz(ctx)
+	if !usedValueAccessFor(az, ok, g, lvl) {
+		section, _ := usedValueRecords(g)
+		return status.Errorf(codes.PermissionDenied, "%s:%s is required for %s", section, lvl, g)
+	}
+	if _, k := usedValueRecords(g); !teamFeatureOn(ctx, k) {
+		return status.Errorf(codes.PermissionDenied, "feature %s is off", k)
+	}
+	return nil
+}
+
 // ListUsedValues returns a group's already-used values folded by normalisation key (see
-// entity.UsedValueKey), ranked against the optional query. Any signed-in member (rbac allowlist).
+// entity.UsedValueKey), ranked against the optional query. Needs read on the group's records
+// (requireUsedValueAccess).
 func (s *Server) ListUsedValues(ctx context.Context, req *pb_admin.ListUsedValuesRequest) (*pb_admin.ListUsedValuesResponse, error) {
 	group, err := usedValueGroupFromPb(req.GetGroup())
 	if err != nil {
+		return nil, err
+	}
+	if err := requireUsedValueAccess(ctx, group, entity.AccessRead); err != nil {
 		return nil, err
 	}
 	if req.GetLimit() < 0 {
@@ -57,10 +106,14 @@ func (s *Server) ListUsedValues(ctx context.Context, req *pb_admin.ListUsedValue
 }
 
 // RenameUsedValue rewrites every stored spelling of `from` (by key) to `to` across the group's
-// columns in one transaction (dictionaries:write). Frozen places are left alone and counted.
+// columns in one transaction. Needs write on the group's records (requireUsedValueAccess). Frozen
+// places are left alone and counted.
 func (s *Server) RenameUsedValue(ctx context.Context, req *pb_admin.RenameUsedValueRequest) (*pb_admin.RenameUsedValueResponse, error) {
 	group, err := usedValueGroupFromPb(req.GetGroup())
 	if err != nil {
+		return nil, err
+	}
+	if err := requireUsedValueAccess(ctx, group, entity.AccessWrite); err != nil {
 		return nil, err
 	}
 	if entity.UsedValueKey(req.GetFrom()) == "" {

@@ -18,8 +18,9 @@ import (
 type UsedValueGroup string
 
 const (
-	// UsedValueGroupColorwayColour is the colourway's colour words: product.color (the display
-	// name), product.dev_name and product_colour.label.
+	// UsedValueGroupColorwayColour is the colourway's colour words: its one name (product.dev_name,
+	// or product.color on a row that never had a name of its own — elsewhere product.color is the
+	// name's projection, not a place) and product_colour.label.
 	UsedValueGroupColorwayColour UsedValueGroup = "colorway_colour"
 	// UsedValueGroupMaterialColour is the material catalogue's colour: material.color.
 	UsedValueGroupMaterialColour UsedValueGroup = "material_colour"

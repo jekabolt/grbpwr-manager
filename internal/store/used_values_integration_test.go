@@ -12,7 +12,10 @@ import (
 
 // Already-used values (dictionaries rework S2): ListUsedValues counts every place of a group across
 // its columns, RenameUsedValue rewrites them in one transaction, skips frozen (released) styles and
-// leaves archived rows alone. The words are made up so seed data never matches them.
+// leaves archived rows — an archived colourway, or any colourway of an archived (obsolete) style —
+// alone. A colourway has ONE name place: dev_name, or color on a row with no name of its own;
+// otherwise product.color is the name's projection and never a place. The words are made up so
+// seed data never matches them.
 
 func usedValuesStore(ctx context.Context, t *testing.T) *MYSQLStore {
 	t.Helper()
@@ -79,6 +82,9 @@ func TestUsedValuesColourwayListAndRename(t *testing.T) {
 	released := insertSeasonedTestStyle(ctx, t, "UVREL", "SS", "SS26", 2026)
 	_, err := testDB.ExecContext(ctx, `UPDATE tech_card SET approval_state = 'released' WHERE id = ?`, released)
 	require.NoError(t, err)
+	obsolete := insertSeasonedTestStyle(ctx, t, "UVOBS", "SS", "SS26", 2026)
+	_, err = testDB.ExecContext(ctx, `UPDATE tech_card SET approval_state = 'obsolete' WHERE id = ?`, obsolete)
+	require.NoError(t, err)
 
 	legacy := usedValuesColourway(ctx, t, live, "BLK", "Zorblue", sql.NullString{}, 1) // no name of its own
 	named := usedValuesColourway(ctx, t, live, "WHT", "ZORBLUE", ns("Zorblue"), 1)
@@ -86,31 +92,38 @@ func TestUsedValuesColourwayListAndRename(t *testing.T) {
 	require.NoError(t, err)
 	frozen := usedValuesColourway(ctx, t, released, "BLK", "Zorblue", sql.NullString{}, 1)
 	archived := usedValuesColourway(ctx, t, live, "GRY", "Zorblue", sql.NullString{}, 4)
+	// Not archived itself, but its style is: an archive all the same.
+	ofObsolete := usedValuesColourway(ctx, t, obsolete, "BLK", "Zorblue", sql.NullString{}, 1)
 	other := usedValuesColourway(ctx, t, live, "OFW", "Zorbleu", sql.NullString{}, 1) // near spelling, another key
 
 	got, err := D.ListUsedValues(ctx, entity.UsedValueGroupColorwayColour, "zorb", 20)
 	require.NoError(t, err)
 	require.Len(t, got, 2)
-	// legacy.color + named.color + named.dev_name + named label + frozen.color; the archived one is not offered.
-	require.Equal(t, entity.UsedValue{Value: "Zorblue", Count: 5, Key: "zorblue"}, got[0])
+	// legacy.color + named.dev_name + named label + frozen.color. Not named.color «ZORBLUE» (the
+	// projection of its own name), not the archived colourway, not the obsolete style's one.
+	require.Equal(t, entity.UsedValue{Value: "Zorblue", Count: 4, Key: "zorblue"}, got[0])
 	require.Equal(t, entity.UsedValue{Value: "Zorbleu", Count: 1, Key: "zorbleu"}, got[1])
 
 	lockBefore := usedValuesLockVersion(ctx, t, live)
 	frozenLockBefore := usedValuesLockVersion(ctx, t, released)
+	obsoleteLockBefore := usedValuesLockVersion(ctx, t, obsolete)
 
 	res, err := D.RenameUsedValue(ctx, entity.UsedValueGroupColorwayColour, " ZORBLUE ", "  Midnight   Zor ", "uv-tester")
 	require.NoError(t, err)
-	// The storefront redraws the rewritten colourways only: not the released style's, not the archived one.
+	// The storefront redraws the rewritten colourways only: not the released style's, not the archived
+	// one, not the obsolete style's. Three places: legacy's name (color), named's name (dev_name), its label.
 	wantIDs := []int{legacy, named}
 	if wantIDs[0] > wantIDs[1] {
 		wantIDs[0], wantIDs[1] = wantIDs[1], wantIDs[0]
 	}
-	require.Equal(t, entity.UsedValueRenameResult{Changed: 4, Skipped: 1, ColorwayIDs: wantIDs}, res)
+	require.Equal(t, entity.UsedValueRenameResult{Changed: 3, Skipped: 1, ColorwayIDs: wantIDs}, res)
 	require.NotContains(t, res.ColorwayIDs, frozen)
 	require.NotContains(t, res.ColorwayIDs, archived)
+	require.NotContains(t, res.ColorwayIDs, ofObsolete)
 
-	// The legacy colourway gets the word as its own name in the same statement, so the next colourway
-	// write's display-name refresh keeps it (TestUsedValuesRenameSticksOnLegacyColourway).
+	// The legacy colourway gets the word as its own name, so the next colourway write's display-name
+	// refresh keeps it (TestUsedValuesRenameSticksOnLegacyColourway); product.color of both is the
+	// display-name rule's projection of the new name, not a hand-written copy.
 	require.Equal(t, usedValuesProductRow{Color: "Midnight Zor", DevName: ns("Midnight Zor")}, usedValuesReadProduct(ctx, t, legacy))
 	require.Equal(t, usedValuesProductRow{Color: "Midnight Zor", DevName: ns("Midnight Zor")}, usedValuesReadProduct(ctx, t, named))
 	var label string
@@ -118,17 +131,20 @@ func TestUsedValuesColourwayListAndRename(t *testing.T) {
 	require.Equal(t, "Midnight Zor", label)
 	require.Equal(t, usedValuesProductRow{Color: "Zorblue"}, usedValuesReadProduct(ctx, t, frozen), "a released style is frozen")
 	require.Equal(t, usedValuesProductRow{Color: "Zorblue"}, usedValuesReadProduct(ctx, t, archived), "an archived colourway is an archive")
+	require.Equal(t, usedValuesProductRow{Color: "Zorblue"}, usedValuesReadProduct(ctx, t, ofObsolete), "an obsolete style's colourway is an archive")
 	require.Equal(t, usedValuesProductRow{Color: "Zorbleu"}, usedValuesReadProduct(ctx, t, other), "a near spelling is another value")
 
 	require.Equal(t, lockBefore+1, usedValuesLockVersion(ctx, t, live), "an open editor of the style must conflict")
 	require.Equal(t, frozenLockBefore, usedValuesLockVersion(ctx, t, released))
-	require.Equal(t, []string{"uv-tester|colorways|updated|colour renamed «ZORBLUE» → «Midnight Zor» (4 places)"},
+	require.Equal(t, []string{"uv-tester|colorways|updated|colour renamed «ZORBLUE» → «Midnight Zor» (3 places)"},
 		usedValuesRevisions(ctx, t, live))
 	require.Empty(t, usedValuesRevisions(ctx, t, released))
+	require.Equal(t, obsoleteLockBefore, usedValuesLockVersion(ctx, t, obsolete), "an archived style's lock is not touched")
+	require.Empty(t, usedValuesRevisions(ctx, t, obsolete), "an archived style's journal is not touched")
 
 	got, err = D.ListUsedValues(ctx, entity.UsedValueGroupColorwayColour, "midnight zor", 20)
 	require.NoError(t, err)
-	require.Equal(t, entity.UsedValue{Value: "Midnight Zor", Count: 5, Key: "midnight zor"}, got[0])
+	require.Equal(t, entity.UsedValue{Value: "Midnight Zor", Count: 3, Key: "midnight zor"}, got[0])
 
 	// Again: only the frozen place still holds the old word — nothing to change, still reported.
 	res, err = D.RenameUsedValue(ctx, entity.UsedValueGroupColorwayColour, "zorblue", "Midnight Zor", "uv-tester")
@@ -144,6 +160,42 @@ func TestUsedValuesColourwayListAndRename(t *testing.T) {
 	_, err = D.RenameUsedValue(ctx, entity.UsedValueGroupColorwayColour, "zorbleu", "   ", "uv-tester")
 	require.ErrorIs(t, err, entity.ErrUsedValueEmpty)
 	require.Equal(t, usedValuesProductRow{Color: "Zorbleu"}, usedValuesReadProduct(ctx, t, other))
+}
+
+// A colourway whose stored display name diverges from its own name (older rows: color = the
+// family's name, dev_name = the colourway's own word) has ONE name place, dev_name. product.color
+// there is a projection: not offered, not matched by a rename of its word, and recomputed by the
+// display-name rule when the name is renamed. Made-up words stand in for «Black» / «Midnight» so no
+// seed colourway is touched.
+func TestUsedValuesDivergentColourwayHasOneName(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	s := usedValuesStore(ctx, t)
+	D := s.Dictionary()
+	ns := func(v string) sql.NullString { return sql.NullString{String: v, Valid: true} }
+
+	style := insertSeasonedTestStyle(ctx, t, "UVDIV", "SS", "SS26", 2026)
+	divergent := usedValuesColourway(ctx, t, style, "BLK", "Zorblack", ns("Zormidnight"), 1)
+	// A row that only ever had the display name: its color IS its name place.
+	plain := usedValuesColourway(ctx, t, style, "WHT", "Zorblack", sql.NullString{}, 1)
+
+	got, err := D.ListUsedValues(ctx, entity.UsedValueGroupColorwayColour, "zorblack", 20)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, entity.UsedValue{Value: "Zorblack", Count: 1, Key: "zorblack"}, got[0], "the divergent row's projection is not offered")
+
+	res, err := D.RenameUsedValue(ctx, entity.UsedValueGroupColorwayColour, "Zorblack", "Zorjet Black", "uv-tester")
+	require.NoError(t, err)
+	require.Equal(t, entity.UsedValueRenameResult{Changed: 1, ColorwayIDs: []int{plain}}, res)
+	require.Equal(t, usedValuesProductRow{Color: "Zorblack", DevName: ns("Zormidnight")}, usedValuesReadProduct(ctx, t, divergent),
+		"renaming the projection's word does not touch the row")
+	require.Equal(t, usedValuesProductRow{Color: "Zorjet Black", DevName: ns("Zorjet Black")}, usedValuesReadProduct(ctx, t, plain))
+
+	res, err = D.RenameUsedValue(ctx, entity.UsedValueGroupColorwayColour, "zormidnight", "Zornightfall", "uv-tester")
+	require.NoError(t, err)
+	require.Equal(t, entity.UsedValueRenameResult{Changed: 1, ColorwayIDs: []int{divergent}}, res)
+	require.Equal(t, usedValuesProductRow{Color: "Zornightfall", DevName: ns("Zornightfall")}, usedValuesReadProduct(ctx, t, divergent),
+		"the storefront prints the renamed name")
 }
 
 // A legacy colourway (no name of its own, product.color = the dictionary family's name) renamed and

@@ -56,7 +56,7 @@ func TestRenameUsedValueColourwayRevalidatesRenamedColourways(t *testing.T) {
 	hero.EXPECT().RefreshHero(mock.Anything).Return(nil).Once()
 	dc.EXPECT().GetDictionaryInfo(mock.Anything).Return(&entity.DictionaryInfo{}, nil).Once()
 
-	resp, err := s.RenameUsedValue(context.Background(), &pb_admin.RenameUsedValueRequest{
+	resp, err := s.RenameUsedValue(usedValuesSuper(), &pb_admin.RenameUsedValueRequest{
 		Group: pb_admin.UsedValueGroup_USED_VALUE_GROUP_COLORWAY_COLOUR, From: "zorblue", To: "midnight",
 	})
 	require.NoError(t, err)
@@ -81,7 +81,7 @@ func TestRenameUsedValueNoRevalidation(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, _, re := renameRig(t, c.group, c.res)
-			_, err := s.RenameUsedValue(context.Background(), &pb_admin.RenameUsedValueRequest{Group: c.pb, From: "zorblue", To: "midnight"})
+			_, err := s.RenameUsedValue(usedValuesSuper(), &pb_admin.RenameUsedValueRequest{Group: c.pb, From: "zorblue", To: "midnight"})
 			require.NoError(t, err)
 			s.revalWG.Wait()
 			require.Empty(t, re.got())

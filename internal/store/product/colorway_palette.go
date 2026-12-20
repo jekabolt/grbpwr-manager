@@ -380,17 +380,9 @@ const (
 		VALUES (:id, :lang, :name)
 		ON DUPLICATE KEY UPDATE name = VALUES(name)`
 	// product.color: the colourway's own name whenever it has one, the family's dictionary name
-	// otherwise (see refreshColorwayDisplayName). updated_at moves with it on purpose — the
-	// display name did change.
-	refreshColorwayDisplayNameQuery = `
-		UPDATE product p
-		JOIN color c ON c.code = p.color_code
-		SET p.color = CASE
-			WHEN NULLIF(TRIM(p.dev_name), '') IS NOT NULL
-			THEN TRIM(p.dev_name)
-			ELSE c.name
-		END
-		WHERE p.id = :id`
+	// otherwise (see refreshColorwayDisplayName). The SQL text lives in storeutil, shared with the
+	// rename of an already-used value (store/dictionary), so the rule has one spelling.
+	refreshColorwayDisplayNameQuery = storeutil.RefreshColorwayDisplayNameQuery
 
 	colorwayPaletteQuery = `
 		SELECT product_id, position, COALESCE(label, '') AS label, COALESCE(hex, '') AS hex,

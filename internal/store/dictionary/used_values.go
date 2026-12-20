@@ -21,11 +21,15 @@ import (
 // collation (a UNION of them would be an illegal mix), and a _ci collation would fold «Black» and
 // «black» into one group and hide the spelling the listing must return.
 //
-// Colourway group columns, on live colourways (lifecycle_status <> 4 — an archived colourway is an
-// archive and is neither offered nor rewritten):
-//   - product.color         the display name every reader prints
-//   - product.dev_name      the colourway's own name
-//   - product_colour.label  the palette colours' words
+// Colourway group places, on live colourways — a colourway that is not archived itself
+// (lifecycle_status <> 4) and whose style is not archived either (tech_card.approval_state
+// obsolete). An archive is neither offered nor rewritten nor reported as skipped:
+//   - the colourway's NAME PLACE, exactly one per colourway: product.dev_name when it is not blank,
+//     else product.color (a row that only ever had the display name). A product.color whose row
+//     has a non-blank dev_name is a projection of that name (storeutil.RefreshColorwayDisplayNames)
+//     and is never listed, matched or counted — two places for one name would let a rename write
+//     the projection the next save overwrites, or leave the storefront printing the old word.
+//   - product_colour.label, the palette colours' words, each label one place.
 //
 // Material group: material.color of non-archived catalogue materials.
 //
@@ -35,25 +39,45 @@ import (
 // of the signed materials digest), and every frozen copy — order_item.color, release / tech-card
 // snapshots, BOM material_snapshot, SKU tokens.
 
-// colourway live filter, shared by listing and rename. p = product.
-const colourwayLive = `p.lifecycle_status <> 4`
+// colourwayFrom is the colourway with its style (LEFT JOIN — a colourway with no style row is live
+// and mutable). p = product, tc = tech_card.
+const colourwayFrom = `product p LEFT JOIN tech_card tc ON tc.id = p.style_id`
+
+// colourwayLabelFrom is a palette colour with its colourway and style. pc = product_colour.
+const colourwayLabelFrom = `product_colour pc JOIN product p ON p.id = pc.product_id
+		LEFT JOIN tech_card tc ON tc.id = p.style_id`
+
+// colourway live filter, shared by listing and rename.
+const colourwayLive = `p.lifecycle_status <> 4 AND COALESCE(tc.approval_state, '') <> '` +
+	string(entity.TechCardApprovalObsolete) + `'`
 
 // colourwayMutable is colourwayLive minus released styles. A released style's colourways are frozen
 // (storeutil.RequireMutableTechCard refuses every colourway write there), so a rename leaves them as
-// they are and reports them as skipped. tc = tech_card LEFT JOINed on p.style_id.
-const colourwayMutable = colourwayLive + ` AND COALESCE(tc.approval_state, '') <> 'released'`
+// they are and reports them as skipped.
+const colourwayMutable = colourwayLive + ` AND COALESCE(tc.approval_state, '') <> '` +
+	string(entity.TechCardApprovalReleased) + `'`
+
+// colourwayFrozen is the live colourways of released styles — the Skipped places.
+const colourwayFrozen = colourwayLive + ` AND tc.approval_state = '` + string(entity.TechCardApprovalReleased) + `'`
+
+// The name place: dev_name when the colourway has its own name (the same test the display-name rule
+// makes), else color.
+const (
+	colourwayHasOwnName = `NULLIF(TRIM(p.dev_name), '') IS NOT NULL`
+	colourwayNoOwnName  = `NULLIF(TRIM(p.dev_name), '') IS NULL`
+)
 
 const colourwaySpellingsQuery = `
 	SELECT CONVERT(v.b USING utf8mb4) AS value, COUNT(*) AS cnt, MIN(v.first_seen) AS first_seen
 	FROM (
-		SELECT CAST(p.color AS BINARY) AS b, p.created_at AS first_seen
-		FROM product p WHERE ` + colourwayLive + ` AND TRIM(p.color) <> ''
+		SELECT CAST(p.dev_name AS BINARY) AS b, p.created_at AS first_seen
+		FROM ` + colourwayFrom + ` WHERE ` + colourwayLive + ` AND ` + colourwayHasOwnName + `
 		UNION ALL
-		SELECT CAST(p.dev_name AS BINARY), p.created_at
-		FROM product p WHERE ` + colourwayLive + ` AND p.dev_name IS NOT NULL AND TRIM(p.dev_name) <> ''
+		SELECT CAST(p.color AS BINARY), p.created_at
+		FROM ` + colourwayFrom + ` WHERE ` + colourwayLive + ` AND ` + colourwayNoOwnName + ` AND TRIM(p.color) <> ''
 		UNION ALL
 		SELECT CAST(pc.label AS BINARY), p.created_at
-		FROM product_colour pc JOIN product p ON p.id = pc.product_id
+		FROM ` + colourwayLabelFrom + `
 		WHERE ` + colourwayLive + ` AND pc.label IS NOT NULL AND TRIM(pc.label) <> ''
 	) v
 	GROUP BY v.b`
@@ -118,17 +142,8 @@ func matchingSpellings(spellings []entity.UsedValueSpelling, from string) []stri
 	return out
 }
 
-type styleCountRow struct {
-	StyleID sql.NullInt32 `db:"style_id"`
-	N       int           `db:"n"`
-}
-
 type countRow struct {
 	N int `db:"n"`
-}
-
-type productIDRow struct {
-	ID int `db:"product_id"`
 }
 
 // RenameUsedValue rewrites every stored spelling of key(from) to `to` across the group's columns in
@@ -183,92 +198,114 @@ func (s *Store) RenameUsedValue(ctx context.Context, group entity.UsedValueGroup
 	return res, nil
 }
 
-// The three colourway columns, each as (FROM … WHERE match) so the counting and the updating
-// statements cannot drift apart. `cond` is the live/mutable/frozen filter. One row per place:
-// (style_id, product_id) of the colourway holding it.
+// The colourway places, each kind as (FROM … WHERE match) so the counting and the updating
+// statements below cannot drift apart. `cond` is the live/mutable/frozen filter. One row per place:
+// (style_id, product_id) of the colourway holding it, and whether it is the colourway's name place.
+//
+// A place already spelled exactly `to` is not a rewritten place: it is neither matched nor counted
+// nor touched (the `<> CAST(:to AS BINARY)` of every kind), so a rename to the word a place already
+// holds is a no-op there.
 func colourwayPlaces(cond string) string {
 	return `
-		SELECT p.style_id, p.id AS product_id FROM product p LEFT JOIN tech_card tc ON tc.id = p.style_id
-		WHERE ` + cond + ` AND CAST(p.color AS BINARY) IN (:vals) AND CAST(p.color AS BINARY) <> CAST(:to AS BINARY)
+		SELECT p.style_id, p.id AS product_id, TRUE AS name_place FROM ` + colourwayFrom + `
+		WHERE ` + cond + ` AND ` + colourwayOwnNameMatch + `
 		UNION ALL
-		SELECT p.style_id, p.id FROM product p LEFT JOIN tech_card tc ON tc.id = p.style_id
-		WHERE ` + cond + ` AND CAST(p.dev_name AS BINARY) IN (:vals) AND CAST(p.dev_name AS BINARY) <> CAST(:to AS BINARY)
+		SELECT p.style_id, p.id, TRUE FROM ` + colourwayFrom + `
+		WHERE ` + cond + ` AND ` + colourwayDisplayOnlyMatch + `
 		UNION ALL
-		SELECT p.style_id, p.id FROM product_colour pc JOIN product p ON p.id = pc.product_id
-		LEFT JOIN tech_card tc ON tc.id = p.style_id
-		WHERE ` + cond + ` AND CAST(pc.label AS BINARY) IN (:vals) AND CAST(pc.label AS BINARY) <> CAST(:to AS BINARY)`
+		SELECT p.style_id, p.id, FALSE FROM ` + colourwayLabelFrom + `
+		WHERE ` + cond + ` AND ` + colourwayLabelMatch
+}
+
+// The match of each place kind, against the spellings (:vals) and the target (:to).
+const (
+	// the name place is dev_name: the colourway has a name of its own
+	colourwayOwnNameMatch = colourwayHasOwnName +
+		` AND CAST(p.dev_name AS BINARY) IN (:vals) AND CAST(p.dev_name AS BINARY) <> CAST(:to AS BINARY)`
+	// the name place is color: the colourway never had a name of its own, only the display name
+	colourwayDisplayOnlyMatch = colourwayNoOwnName +
+		` AND CAST(p.color AS BINARY) IN (:vals) AND CAST(p.color AS BINARY) <> CAST(:to AS BINARY)`
+	colourwayLabelMatch = `CAST(pc.label AS BINARY) IN (:vals) AND CAST(pc.label AS BINARY) <> CAST(:to AS BINARY)`
+)
+
+type colourwayPlaceRow struct {
+	StyleID   sql.NullInt32 `db:"style_id"`
+	ProductID int           `db:"product_id"`
+	NamePlace bool          `db:"name_place"`
 }
 
 func renameColourwayColour(ctx context.Context, db dependency.DB, params map[string]any, from, to, actor string) (entity.UsedValueRenameResult, error) {
 	var res entity.UsedValueRenameResult
 	frozen, err := storeutil.QueryNamedOne[countRow](ctx, db, `
-		SELECT COUNT(*) AS n FROM (`+colourwayPlaces(colourwayLive+` AND tc.approval_state = 'released'`)+`) x`, params)
+		SELECT COUNT(*) AS n FROM (`+colourwayPlaces(colourwayFrozen)+`) x`, params)
 	if err != nil {
 		return res, fmt.Errorf("count frozen colourway places: %w", err)
 	}
 	res.Skipped = frozen.N
 
-	perStyle, err := storeutil.QueryListNamed[styleCountRow](ctx, db, `
-		SELECT x.style_id, COUNT(*) AS n FROM (`+colourwayPlaces(colourwayMutable)+`) x
-		GROUP BY x.style_id`, params)
+	// The places about to be rewritten, read before the updates under the same match shape.
+	places, err := storeutil.QueryListNamed[colourwayPlaceRow](ctx, db, `
+		SELECT x.style_id, x.product_id, x.name_place FROM (`+colourwayPlaces(colourwayMutable)+`) x`, params)
 	if err != nil {
-		return res, fmt.Errorf("count colourway places: %w", err)
+		return res, fmt.Errorf("list colourway places: %w", err)
 	}
-	want := 0
-	for _, r := range perStyle {
-		want += r.N
-	}
+	want := len(places)
 	if want == 0 {
 		return res, nil
 	}
-	// The colourways about to be rewritten, read before the updates under the same match shape.
-	renamed, err := storeutil.QueryListNamed[productIDRow](ctx, db, `
-		SELECT DISTINCT x.product_id FROM (`+colourwayPlaces(colourwayMutable)+`) x
-		ORDER BY x.product_id`, params)
-	if err != nil {
-		return res, fmt.Errorf("list renamed colourways: %w", err)
+	perStyle := map[int32]int{}
+	styleIDs := make([]int, 0, 4)
+	renamed := map[int]bool{}
+	named := map[int]bool{}
+	for _, r := range places {
+		renamed[r.ProductID] = true
+		if r.NamePlace {
+			named[r.ProductID] = true
+		}
+		if r.StyleID.Valid {
+			if _, seen := perStyle[r.StyleID.Int32]; !seen {
+				styleIDs = append(styleIDs, int(r.StyleID.Int32))
+			}
+			perStyle[r.StyleID.Int32]++
+		}
 	}
-	ids := make([]int, 0, len(renamed))
-	for _, r := range renamed {
-		ids = append(ids, r.ID)
-	}
+	sort.Ints(styleIDs)
 
-	updates := []struct{ col, q string }{
-		// A colourway with no name of its own (dev_name NULL / blank — the legacy code-only ones)
-		// has product.color re-derived from the family's dictionary name on every colourway write
-		// (refreshColorwayDisplayNameQuery). Renaming only product.color there would be undone by
-		// the next save, so the new word becomes its own name in the same statement. Still one place.
-		{"product.color", `
-			UPDATE product p LEFT JOIN tech_card tc ON tc.id = p.style_id
-			SET p.dev_name = IF(p.dev_name IS NULL OR TRIM(p.dev_name) = '', :to, p.dev_name), p.color = :to
-			WHERE ` + colourwayMutable + ` AND CAST(p.color AS BINARY) IN (:vals) AND CAST(p.color AS BINARY) <> CAST(:to AS BINARY)`},
-		{"product.dev_name", `
-			UPDATE product p LEFT JOIN tech_card tc ON tc.id = p.style_id SET p.dev_name = :to
-			WHERE ` + colourwayMutable + ` AND CAST(p.dev_name AS BINARY) IN (:vals) AND CAST(p.dev_name AS BINARY) <> CAST(:to AS BINARY)`},
-		{"product_colour.label", `
-			UPDATE product_colour pc JOIN product p ON p.id = pc.product_id LEFT JOIN tech_card tc ON tc.id = p.style_id
-			SET pc.label = :to
-			WHERE ` + colourwayMutable + ` AND CAST(pc.label AS BINARY) IN (:vals) AND CAST(pc.label AS BINARY) <> CAST(:to AS BINARY)`},
+	updates := []struct{ kind, q string }{
+		{"own name", `
+			UPDATE ` + colourwayFrom + ` SET p.dev_name = :to
+			WHERE ` + colourwayMutable + ` AND ` + colourwayOwnNameMatch},
+		// A colourway with no name of its own (dev_name NULL / blank — the legacy code-only ones) has
+		// product.color re-derived from the family's dictionary name on every colourway write.
+		// Rewriting product.color there would be undone by the next save, so the new word becomes its
+		// own name (dev_name), and the projection below prints it. Still one place.
+		{"display-only name", `
+			UPDATE ` + colourwayFrom + ` SET p.dev_name = :to
+			WHERE ` + colourwayMutable + ` AND ` + colourwayDisplayOnlyMatch},
+		{"palette label", `
+			UPDATE ` + colourwayLabelFrom + ` SET pc.label = :to
+			WHERE ` + colourwayMutable + ` AND ` + colourwayLabelMatch},
 	}
 	for _, u := range updates {
 		n, err := storeutil.ExecNamedRows(ctx, db, u.q, params)
 		if err != nil {
-			return res, fmt.Errorf("rename %s: %w", u.col, err)
+			return res, fmt.Errorf("rename colourway %s: %w", u.kind, err)
 		}
 		res.Changed += int(n)
 	}
 	if res.Changed != want {
-		// The counts were read under the same transaction; a mismatch means the statements drifted.
+		// The places were read under the same transaction; a mismatch means the statements drifted.
+		// Only the name and label updates count: the projection refresh below is not a place.
 		return res, fmt.Errorf("rename colourway colour: counted %d places, rewrote %d", want, res.Changed)
 	}
-	res.ColorwayIDs = ids
 
-	styleIDs := make([]int, 0, len(perStyle))
-	for _, r := range perStyle {
-		if r.StyleID.Valid {
-			styleIDs = append(styleIDs, int(r.StyleID.Int32))
-		}
+	// product.color is never written by hand: the one display-name rule recomputes it for every
+	// colourway whose name place was rewritten.
+	if err := storeutil.RefreshColorwayDisplayNames(ctx, db, sortedIDs(named)); err != nil {
+		return res, err
 	}
+	res.ColorwayIDs = sortedIDs(renamed)
+
 	if len(styleIDs) == 0 {
 		return res, nil
 	}
@@ -277,23 +314,29 @@ func renameColourwayColour(ctx context.Context, db dependency.DB, params map[str
 		map[string]any{"ids": styleIDs}); err != nil {
 		return res, fmt.Errorf("bump style lock versions: %w", err)
 	}
-	for _, r := range perStyle {
-		if !r.StyleID.Valid {
-			continue
-		}
-		note := fmt.Sprintf("colour renamed «%s» → «%s» (%d places)", from, to, r.N)
+	for _, id := range styleIDs {
+		note := fmt.Sprintf("colour renamed «%s» → «%s» (%d places)", from, to, perStyle[int32(id)])
 		if err := storeutil.ExecNamed(ctx, db, `
 			INSERT INTO tech_card_revision (tech_card_id, author, section, action, change_note)
 			VALUES (:tech_card_id, :author, 'colorways', 'updated', :note)`,
 			map[string]any{
-				"tech_card_id": r.StyleID.Int32,
+				"tech_card_id": id,
 				"author":       sql.NullString{String: actor, Valid: actor != ""},
 				"note":         note,
 			}); err != nil {
-			return res, fmt.Errorf("journal colour rename on style %d: %w", r.StyleID.Int32, err)
+			return res, fmt.Errorf("journal colour rename on style %d: %w", id, err)
 		}
 	}
 	return res, nil
+}
+
+func sortedIDs(set map[int]bool) []int {
+	out := make([]int, 0, len(set))
+	for id := range set {
+		out = append(out, id)
+	}
+	sort.Ints(out)
+	return out
 }
 
 func renameMaterialColour(ctx context.Context, db dependency.DB, params map[string]any, actor string) (entity.UsedValueRenameResult, error) {
