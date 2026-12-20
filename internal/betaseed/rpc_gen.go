@@ -11,7 +11,7 @@ import (
 
 var _ = context.Background
 
-// ---- admin (534 rpc) ----
+// ---- admin (535 rpc) ----
 
 func (c *Client) AccrueCorporationTax(ctx context.Context, in *admin.AccrueCorporationTaxRequest) (*admin.AccrueCorporationTaxResponse, error) {
 	out := new(admin.AccrueCorporationTaxResponse)
@@ -2016,6 +2016,14 @@ func (c *Client) IssueMaterialStock(ctx context.Context, in *admin.IssueMaterial
 func (c *Client) LabelLibraryItems(ctx context.Context, in *admin.LabelLibraryItemsRequest) (*admin.LabelLibraryItemsResponse, error) {
 	out := new(admin.LabelLibraryItemsResponse)
 	if err := c.call(ctx, "POST", "/api/admin/library/items/labels", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) LeaveTeam(ctx context.Context, in *admin.LeaveTeamRequest) (*admin.LeaveTeamResponse, error) {
+	out := new(admin.LeaveTeamResponse)
+	if err := c.call(ctx, "POST", "/api/admin/team/leave", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -4285,11 +4293,19 @@ func (c *Client) VoidShippingLabel(ctx context.Context, in *admin.VoidShippingLa
 	return out, nil
 }
 
-// ---- auth (41 rpc) ----
+// ---- auth (43 rpc) ----
 
 func (c *Client) AuthAcceptInvite(ctx context.Context, in *auth.AcceptInviteRequest) (*auth.AcceptInviteResponse, error) {
 	out := new(auth.AcceptInviteResponse)
 	if err := c.call(ctx, "POST", "/api/auth/accept-invite", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) AuthAddMyEmail(ctx context.Context, in *auth.AddMyEmailRequest) (*auth.AddMyEmailResponse, error) {
+	out := new(auth.AddMyEmailResponse)
+	if err := c.call(ctx, "POST", "/api/auth/add-my-email", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -4322,6 +4338,14 @@ func (c *Client) AuthCheckTeamSlug(ctx context.Context, in *auth.CheckTeamSlugRe
 func (c *Client) AuthConfirmJoinCode(ctx context.Context, in *auth.ConfirmJoinCodeRequest) (*auth.ConfirmJoinCodeResponse, error) {
 	out := new(auth.ConfirmJoinCodeResponse)
 	if err := c.call(ctx, "POST", "/api/auth/confirm-join-code", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) AuthConfirmMyEmail(ctx context.Context, in *auth.ConfirmMyEmailRequest) (*auth.ConfirmMyEmailResponse, error) {
+	out := new(auth.ConfirmMyEmailResponse)
+	if err := c.call(ctx, "POST", "/api/auth/confirm-my-email", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil

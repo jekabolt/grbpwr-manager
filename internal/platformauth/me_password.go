@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/middleware"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
@@ -24,6 +26,7 @@ const MaxPasswordChangesPerHr = 10
 func errWrongPassword() error   { return status.Error(codes.InvalidArgument, "wrong_password") }
 func errWeakPassword() error    { return status.Error(codes.InvalidArgument, "weak_password") }
 func errTooManyAttempts() error { return status.Error(codes.ResourceExhausted, "too_many_attempts") }
+func errSamePassword() error    { return status.Error(codes.InvalidArgument, "same_password") }
 
 // errPasswordMoved: the stored password changed between the check and the write.
 var errPasswordMoved = errors.New("platformauth: password changed meanwhile")
@@ -61,6 +64,10 @@ func (s *Service) ChangeMyPassword(ctx context.Context, token string, req *auth.
 		if !s.passwordOK(current, p.PasswordHash) {
 			s.audit(ctx, c.UserID, c.TeamID, "password_change_failed", nil)
 			return nil, errWrongPassword()
+		}
+		// current matched the stored hash, so a new password equal to it is the stored one.
+		if req.GetNewPassword() == current {
+			return nil, errSamePassword()
 		}
 	} else if current != "" {
 		return nil, errWrongPassword()
@@ -105,6 +112,7 @@ func (s *Service) ChangeMyPassword(ctx context.Context, token string, req *auth.
 			s.log(ctx, "team #1 password", err)
 		}
 	}
+	s.passwordChangedLetter(ctx, c.UserID, p.Email, now)
 	action := "password_change"
 	if !p.PasswordSet {
 		action = "password_set"
@@ -119,4 +127,18 @@ func (s *Service) ChangeMyPassword(ctx context.Context, token string, req *auth.
 	}
 	s.audit(ctx, c.UserID, c.TeamID, action, detail)
 	return &auth.ChangeMyPasswordResponse{PasswordChangedAt: timestamppb.New(now), SignedOut: int32(res.Devices)}, nil
+}
+
+// passwordChangedLetter queues the «password changed» letter to the account's email, with a
+// forgot-password link (best effort, after the commit: the change stands without it), in the reset
+// letters' outbox and under their per-address cap (MaxLettersPerEmailHr). An account without an
+// email gets none.
+func (s *Service) passwordChangedLetter(ctx context.Context, userID int64, email string, now time.Time) {
+	if email == "" {
+		return
+	}
+	link := "https://" + s.base + "/reset#email=" + url.QueryEscape(email)
+	if _, err := s.d.Store.QueuePasswordChangedLetter(ctx, userID, link, now, MaxLettersPerEmailHr); err != nil {
+		s.log(ctx, "password changed letter", err)
+	}
 }

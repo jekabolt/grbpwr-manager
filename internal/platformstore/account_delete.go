@@ -25,6 +25,9 @@ var (
 	// ErrAccountDeleted: the account is deleted and its restore window still runs (the right
 	// password on an invite, a provider sign-in, a provider invite). Key account_deleted.
 	ErrAccountDeleted = errors.New("platformstore: account deleted")
+	// ErrDeleteNoEmail: the account has no email, so no restore letter could ever reach it; it adds one
+	// first (AddMyEmail). Key email_required.
+	ErrDeleteNoEmail = errors.New("platformstore: account has no email")
 )
 
 // errTeamsMoved: the person's memberships changed between DeleteAccount's unlocked read of their
@@ -216,6 +219,9 @@ WHERE user_id = ? AND status = 'active' ORDER BY team_id`, userID); err != nil {
 		}
 		if u.Status != UserActive {
 			return ErrUserNotFound
+		}
+		if !u.Email.Valid || u.Email.String == "" {
+			return ErrDeleteNoEmail
 		}
 		var public sql.NullString
 		if err := tx.GetContext(ctx, &public, `SELECT public_username FROM platform_user WHERE id = ?`, userID); err != nil {

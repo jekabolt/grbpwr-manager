@@ -335,7 +335,17 @@ type MemberChangeParams struct {
 // RemoveMember marks an active member removed and revokes their sessions in the team, in one
 // transaction. ErrNotOwner, ErrNotMember; ErrLastOwner when no other working owner is left.
 func (s *Store) RemoveMember(ctx context.Context, p MemberChangeParams) (MemberChange, error) {
-	return s.changeMember(ctx, p, "")
+	return s.changeMember(ctx, p, "", false)
+}
+
+// LeaveTeam is RemoveMember of the caller's own membership (the profile's `leave`, accounts-flow P):
+// no owner rule for the actor, who is the member; ErrLastOwner when the caller is the team's last
+// working owner; ErrNotMember.
+func (s *Store) LeaveTeam(ctx context.Context, p MemberChangeParams) (MemberChange, error) {
+	if p.UserID <= 0 || p.Actor.UserID != p.UserID || p.Actor.Operator {
+		return MemberChange{}, ErrNotMember
+	}
+	return s.changeMember(ctx, p, "", true)
 }
 
 // SetMemberRole changes an active member's role and revokes their sessions in the team so the new
@@ -345,11 +355,11 @@ func (s *Store) SetMemberRole(ctx context.Context, p MemberChangeParams, role st
 	if role != "owner" && role != "member" {
 		return MemberChange{}, fmt.Errorf("platformstore: bad role %q", role)
 	}
-	return s.changeMember(ctx, p, role)
+	return s.changeMember(ctx, p, role, false)
 }
 
 // changeMember: role "" = remove.
-func (s *Store) changeMember(ctx context.Context, p MemberChangeParams, role string) (MemberChange, error) {
+func (s *Store) changeMember(ctx context.Context, p MemberChangeParams, role string, self bool) (MemberChange, error) {
 	var out MemberChange
 	teamID, userID := p.TeamID, p.UserID
 	err := s.inTxRetry(ctx, func(tx *sqlx.Tx) error {
@@ -368,8 +378,11 @@ func (s *Store) changeMember(ctx context.Context, p MemberChangeParams, role str
 WHERE team_id = ? AND role = 'owner' AND status = 'active' FOR UPDATE`, teamID); err != nil {
 			return fmt.Errorf("platformstore: lock owners: %w", err)
 		}
-		if err := checkActorTx(ctx, tx, teamID, p.Actor); err != nil {
-			return err
+		// self: the member leaves on their own; their row below is locked and must be active.
+		if !self {
+			if err := checkActorTx(ctx, tx, teamID, p.Actor); err != nil {
+				return err
+			}
 		}
 		var m struct {
 			Role   string         `db:"role"`
