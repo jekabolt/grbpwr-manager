@@ -1,15 +1,105 @@
-{{define "layout"}}<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>{{.Subject}}</title></head>
-<body style="margin:0;padding:0;background:#ffffff;color:#000000;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#ffffff;"><tr><td align="center" style="padding:40px 16px;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:440px;">
-<tr><td style="padding:0 0 32px 0;font-size:13px;letter-spacing:0.04em;">lekalo</td></tr>
-{{template "body" .}}
-{{if .Ignore}}<tr><td style="padding:28px 0 0 0;"></td></tr>
-<tr><td style="border-top:1px solid #e6e6e6;padding:16px 0 0 0;font-size:12px;color:#777777;">not expecting this? ignore it</td></tr>
-<tr><td style="padding:24px 0 0 0;font-size:12px;color:#777777;">{{.Base}}</td></tr>
-{{else}}<tr><td style="padding:40px 0 0 0;font-size:12px;color:#777777;">{{.Base}}</td></tr>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="supported-color-schemes" content="light dark">
+  <meta name="x-apple-disable-message-reformatting">
+  <title>{{.Subject}}</title>
+  <style>
+    table { border-collapse:collapse; mso-table-lspace:0pt; mso-table-rspace:0pt }
+    a:focus-visible { outline:2px solid currentColor; outline-offset:3px }
+    @media only screen and (max-width:560px) {
+      .outside { padding:0!important }
+      .inset { padding-left:22px!important; padding-right:22px!important }
+      .main { padding-top:32px!important; padding-bottom:30px!important }
+      h1 { font-size:32px!important; line-height:37px!important }
+      .brand { font-size:18px!important }
+      .section { font-size:12px!important }
+    }
+    @media (prefers-color-scheme:dark) {
+      .ground { background-color:#101012!important }
+      .sheet { background-color:#1d1d21!important }
+      .ink { color:#fafafd!important }
+      .bodycopy { color:#dfdfe7!important }
+      .quiet { color:#b9b9c5!important }
+      .rule { border-color:#47474e!important }
+      .code { color:#d5d0ff!important; background-color:#302c49!important }
+      .urgent { color:#ff9797!important }
+      .button { background-color:#bcb5ff!important; color:#141128!important }
+    }
+  </style>
+</head>
+<body class="ground" style="margin:0;padding:0;background-color:#f1f1f3;font-family:Helvetica Neue,Helvetica,Arial,sans-serif;-webkit-text-size-adjust:100%;">
+  <div style="display:none;max-height:0;overflow:hidden;mso-hide:all;">{{if .Intro}}{{.Intro}}{{else}}{{.Title}} · {{.Detail}}{{end}}{{if .Validity}} {{.Validity}}.{{end}}</div>
+  <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" class="ground" style="table-layout:fixed;background-color:#f1f1f3;">
+    <tr><td class="outside" align="center" style="padding:40px 12px;">
+      {{outlookStart}}
+      <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" class="sheet" style="max-width:560px;table-layout:fixed;background-color:#ffffff;text-align:left;overflow-wrap:anywhere;word-break:break-word;">
+        <tr><td bgcolor="#101012" class="inset" style="padding:24px 40px 20px;">
+          <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
+            <tr>
+              <td class="brand" style="font:22px/28px 'Courier New',monospace;letter-spacing:-0.04em;color:#ffffff;"><strong>lekalo.</strong>studio</td>
+              <td class="section" align="right" style="font:14px/20px 'Courier New',monospace;color:#dedee5;">{{.Section}}</td>
+            </tr>
+          </table>
+        </td></tr>
+        <tr><td bgcolor="#101012">
+          <table aria-hidden="true" role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="table-layout:fixed;">
+            <tr>{{range 8}}{{range $i := 5}}<td valign="bottom" align="center" style="font-size:0;line-height:0;"><div style="background-color:#aaaab4;width:1px;height:{{if eq $i 2}}13{{else}}6{{end}}px;"></div></td>{{end}}{{end}}</tr>
+          </table>
+        </td></tr>
+        <tr><td class="main inset ink" style="padding:42px 40px 36px;color:#141418;font-family:Helvetica Neue,Helvetica,Arial,sans-serif;">
+          <h1 style="margin:0;font-size:38px;line-height:43px;letter-spacing:-0.035em;font-weight:700;">{{.Title}}</h1>
+          {{with .Detail}}<p class="quiet" style="margin:9px 0 0;color:#60606c;font:14px/21px 'Courier New',monospace;">{{.}}</p>{{end}}
+          {{with .Intro}}<p class="bodycopy" style="margin:16px 0 0;font-size:17px;line-height:26px;color:#38383f;">{{.}}</p>{{end}}
+          {{with .Address}}<p class="quiet" style="margin:10px 0 0;color:#60606c;font:14px/21px 'Courier New',monospace;">{{.}}</p>{{end}}
+          {{with .Groups}}{{template "tasks" .}}{{end}}
+          {{if or .Action .Code}}
+          <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="table-layout:fixed;">
+            <tr><td height="26" style="font-size:0;line-height:0;">&nbsp;</td></tr>
+            {{with .Code}}
+            <tr><td class="code" align="center" style="padding:18px 0;background-color:#efedff;color:#311eee;font:bold 34px/42px 'Courier New',monospace;letter-spacing:0.06em;user-select:all;">{{.}}</td></tr>
+            {{end}}
+            {{if .Action}}
+            <tr><td class="button" bgcolor="#311eee" align="center" style="background-color:#311eee;mso-padding-alt:16px 18px;">
+              <a class="button" href="{{.Link}}" style="display:block;padding:16px 18px;background-color:#311eee;color:#ffffff;font:bold 16px/22px Helvetica Neue,Helvetica,Arial,sans-serif;text-decoration:none;">{{.Action}}</a>
+            </td></tr>
+            {{end}}
+            {{with .Validity}}<tr><td align="center" class="quiet" style="padding-top:12px;color:#60606c;font:14px/20px Helvetica Neue,Helvetica,Arial,sans-serif;">{{.}}</td></tr>{{end}}
+          </table>
+          {{end}}
+        </td></tr>
+        <tr><td class="inset" style="padding:0 40px 26px;">
+          <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" class="rule" style="border-top:1px solid #dcdce2;">
+            {{if .Ignore}}<tr><td colspan="2" class="quiet" style="padding-top:20px;font:14px/21px Helvetica Neue,Helvetica,Arial,sans-serif;color:#60606c;">If you weren’t expecting this email, you can ignore it.</td></tr>{{end}}
+            <tr>
+              <td class="quiet" style="padding-top:18px;font:13px/20px 'Courier New',monospace;color:#60606c;">{{if .Base}}{{.Base}}{{else}}Lekalo Studio{{end}}</td>
+              {{if .Help}}<td align="right" style="padding-top:18px;"><a href="{{.Help}}" class="ink" style="color:#141418;font:14px/20px Helvetica Neue,Helvetica,Arial,sans-serif;text-decoration:underline;display:inline-block;padding:10px 0;margin:-10px 0;">Help center</a></td>{{end}}
+            </tr>
+          </table>
+        </td></tr>
+      </table>
+      {{outlookEnd}}
+    </td></tr>
+  </table>
+</body>
+</html>
+{{define "tasks"}}
+{{range .}}
+<table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="table-layout:fixed;">
+  <tr>
+    <td class="ink{{if .Red}} urgent{{end}}" style="padding:24px 0 9px;border-bottom:1px solid currentColor;font:bold 16px/22px Helvetica Neue,Helvetica,Arial,sans-serif;color:{{if .Red}}#b42323{{else}}#141418{{end}};">{{.Name}}</td>
+    <td class="ink{{if .Red}} urgent{{end}}" align="right" style="padding:24px 0 9px;border-bottom:1px solid currentColor;font:14px/22px 'Courier New',monospace;color:{{if .Red}}#b42323{{else}}#141418{{end}};">{{.Count}}</td>
+  </tr>
+  {{range .Rows}}
+  <tr>
+    <td class="quiet" style="padding-top:12px;font:13px/19px 'Courier New',monospace;color:#60606c;">{{.Ticker}}</td>
+    <td class="quiet" align="right" style="padding-top:12px;font:13px/19px 'Courier New',monospace;color:#60606c;">{{.Note}}</td>
+  </tr>
+  <tr><td class="ink rule" colspan="2" style="padding:3px 0 12px;border-bottom:1px solid #e6e6ec;font:16px/22px Helvetica Neue,Helvetica,Arial,sans-serif;color:#141418;">{{.Title}}</td></tr>
+  {{end}}
+</table>
 {{end}}
-</table></td></tr></table>
-</body></html>{{end}}
-{{define "button"}}<tr><td style="padding:24px 0 8px 0;"><a href="{{.Link}}" style="display:inline-block;background:#000000;color:#ffffff;text-decoration:none;font-size:15px;padding:14px 22px;">{{.Label}}</a></td></tr>{{end}}
+{{end}}

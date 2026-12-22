@@ -52,23 +52,23 @@ func TestRenderLetters(t *testing.T) {
 		{KindReset, Payload{Code: "731054", Link: "https://beta.lekalo.studio/reset#token=def"},
 			"731 054 · reset password", []string{"731 054", "reset#token=def"}},
 		{KindInvite, Payload{TeamName: "Atelier & Co", From: "anna", Link: "https://beta.lekalo.studio/join#token=ghi"},
-			"join Atelier & Co", []string{"join#token=ghi", "invited by anna", "Atelier & Co"}},
+			"Invitation to join Atelier & Co on Lekalo Studio", []string{"join#token=ghi", "invited by anna", "Atelier & Co"}},
 		{KindJoinCode, Payload{Code: "182736", TeamName: "Atelier Anna", Slug: "atelier-anna"},
-			"182 736 · join Atelier Anna", []string{"182 736", "Atelier Anna", "valid 24 h"}},
+			"182 736 · join Atelier Anna", []string{"182 736", "Atelier Anna", "Valid for 24 hours"}},
 		{KindJoinRequest, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Email: "joiner@example.com", Link: "https://atelier-anna.beta.lekalo.studio/workspace#people"},
-			"join request · Atelier Anna", []string{"Atelier Anna", "joiner@example.com", "review requests"}},
+			"join request · Atelier Anna", []string{"Atelier Anna", "joiner@example.com", "Review requests"}},
 		{KindJoinApproved, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Link: "https://atelier-anna.beta.lekalo.studio/"},
-			"Atelier Anna · joined", []string{"Atelier Anna", "open workspace"}},
+			"Atelier Anna · joined", []string{"Atelier Anna", "Open workspace"}},
 		{KindTeamRequest, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Email: "anna@example.com", Link: "https://console.beta.lekalo.studio/"},
 			"new team · Atelier Anna", []string{"Atelier Anna", "beta.lekalo.studio/atelier-anna", "anna@example.com", "console.beta.lekalo.studio"}},
 		{KindTeamApproved, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Link: "https://atelier-anna.beta.lekalo.studio/"},
-			"Atelier Anna · approved", []string{"open workspace", "https://atelier-anna.beta.lekalo.studio/"}},
+			"Atelier Anna · approved", []string{"Open workspace", "https://atelier-anna.beta.lekalo.studio/"}},
 		{KindRestore, Payload{Code: "120934", Link: "https://beta.lekalo.studio/restore#token=jkl", Until: &until, Deleted: &deleted},
-			"120 934 · restore account", []string{"120 934", "restore#token=jkl", "restore until dec 20", "deleted nov 20"}},
+			"120 934 · restore account", []string{"120 934", "restore#token=jkl", "until Dec 20, 2026", "deleted Nov 20, 2026"}},
 		{KindAccountDeleted, Payload{Link: "https://beta.lekalo.studio/restore", Until: &until},
-			"account deleted", []string{"restore until dec 20", "https://beta.lekalo.studio/restore"}},
+			"account deleted", []string{"until Dec 20, 2026", "https://beta.lekalo.studio/restore"}},
 		{KindPasswordSet, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", From: "anna", Link: "https://atelier-anna.beta.lekalo.studio/"},
-			"Atelier Anna · password changed", []string{"password changed", "by anna · Atelier Anna", "sign in"}},
+			"Atelier Anna · password changed", []string{"Password changed", "by anna · Atelier Anna", "Sign in"}},
 	}
 	for _, c := range cases {
 		m, err := tpl.render(c.kind, c.p, "beta.lekalo.studio")
@@ -122,15 +122,15 @@ func TestRenderLetters(t *testing.T) {
 	}
 }
 
-// The letters follow the mockup «same letter, three edits»: «invited by» only with a name, the team
-// under a reset's heading only when a team asked for it, and «not expecting this? ignore it» above
+// Conditional lines: «invited by» only with a name, the team
+// under a reset's heading only when a team asked for it, and «If you weren’t expecting this email, you can ignore it.» above
 // the footer of every letter someone may ask for with another person's address.
 func TestLetterLines(t *testing.T) {
 	tpl, err := parseTemplates()
 	if err != nil {
 		t.Fatal(err)
 	}
-	const ignore = "not expecting this? ignore it"
+	const ignore = "If you weren’t expecting this email, you can ignore it."
 	until := time.Date(2026, 12, 20, 23, 30, 0, 0, time.UTC)
 	render := func(kind string, p Payload) Message {
 		t.Helper()
@@ -175,7 +175,7 @@ func TestLetterLines(t *testing.T) {
 
 	// Invite: the team is named; «invited by» only with a name.
 	named := render(KindInvite, Payload{TeamName: "Atelier Anna", From: "Anna K", Link: "l"})
-	if !both(named, "invited by Anna K") || !both(named, "join Atelier Anna") || named.Subject != "join Atelier Anna" {
+	if !both(named, "invited by Anna K") || !both(named, "Join Atelier Anna") || named.Subject != "Invitation to join Atelier Anna on Lekalo Studio" {
 		t.Fatalf("named invite:\n%s", named.Text)
 	}
 	bare := render(KindInvite, Payload{TeamName: "Atelier Anna", Link: "l"})
@@ -195,11 +195,11 @@ func TestLetterLines(t *testing.T) {
 
 	// Reset: the team under the heading only when a team asked for it.
 	self := render(KindReset, Payload{Code: "731054", Link: "l"})
-	if !none(self, "requested by") || !both(self, "reset password") {
+	if !none(self, "requested by") || !both(self, "Reset your password") {
 		t.Fatalf("own reset:\n%s", self.Text)
 	}
 	team := render(KindReset, Payload{Code: "731054", Link: "l", TeamName: "Atelier & Co"})
-	if !strings.Contains(team.Text, "reset password\nrequested by Atelier & Co\n") ||
+	if !strings.Contains(team.Text, "Reset your password\nrequested by Atelier & Co\n") ||
 		!strings.Contains(team.HTML, "requested by Atelier &amp; Co") || team.Subject != "731 054 · reset password" {
 		t.Fatalf("team reset:\n%s\n%s", team.Text, team.HTML)
 	}

@@ -1,0 +1,21 @@
+Lekalo Studio · {{.Section}}
+
+{{.Title}}
+{{if .Detail}}{{.Detail}}
+{{end}}{{if .Intro}}
+{{.Intro}}
+{{end}}{{if .Address}}{{.Address}}
+{{end}}{{if .Code}}
+{{.Code}}
+{{end}}{{range .Groups}}
+{{.Name}} · {{.Count}}
+{{range .Rows}}  {{.Ticker}}  {{.Title}}{{if .Note}}  · {{.Note}}{{end}}
+{{end}}{{end}}{{if .Action}}
+{{.Action}}: {{.Link}}
+{{end}}{{if .Validity}}{{.Validity}}
+{{end}}{{if .Ignore}}
+If you weren’t expecting this email, you can ignore it.
+{{end}}
+{{if .Base}}{{.Base}}{{else}}Lekalo Studio{{end}}
+{{if .Help}}Help center: {{.Help}}
+{{end -}}

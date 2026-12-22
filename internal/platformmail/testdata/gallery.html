@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Письма Lekalo Studio</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#17171b;font:15px/1.45 Helvetica Neue,Arial,sans-serif;background:#f1f1f3}
+header,nav,fieldset{display:flex;align-items:center}
+header{background:#101012;color:white;justify-content:space-between;padding:18px 24px;font:18px 'Courier New',monospace;letter-spacing:-.03em}
+header small{font:14px Arial,sans-serif;color:#d4d4de}
+nav{flex-wrap:wrap;gap:12px;padding:14px 24px;border-bottom:1px solid #dcdce2;background:white}
+fieldset{border:0;margin:0;padding:0;gap:2px;background:#ededf2}
+input{position:absolute;opacity:0;width:1px;height:1px}
+label span,select{display:block;font:14px Helvetica Neue,Arial,sans-serif;padding:12px;cursor:pointer}
+select{max-width:100%;margin-right:auto;min-width:260px;background:#fff;border:1px solid #9999a4;color:inherit}
+input:checked+span{background:#311eee;color:white}
+input:focus-visible+span{outline:2px solid #101012;outline-offset:3px}
+label:hover input:not(:checked)+span{background:#dcdce2}
+main{max-width:760px;margin:0 auto;padding:24px 20px}
+h1{font-size:20px;line-height:1.3;margin:0 auto 16px;max-width:560px;letter-spacing:-.02em}
+iframe,pre{display:block;border:0;width:100%;margin:auto}
+iframe{height:600px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;max-width:560px;background:#fff;padding:22px;font:15px/1.5 monospace}
+[hidden]{display:none}
+body.dark{background:#101012;color:white}
+body.dark pre{background:#1d1d21}
+body.dark nav{background:#212125;border-color:#44444a}
+body.dark select{color:#17171b}
+body.dark label{color:#17171b}
+main.mobile{max-width:430px}
+p{text-align:center;font-size:13px;color:#62626a}
+.dark p{color:#b9b9c5}
+@media(max-width:720px){header,nav{padding:14px}nav{gap:10px}select{width:100%}label span{font-size:13px;padding:11px 8px}main{padding:20px 0}h1{padding:0 12px;font-size:17px}main.mobile{max-width:390px}header small{font-size:12px}}
+</style>
+<header><span><b>lekalo.</b>studio</span><small>Письма платформы</small></header>
+<nav aria-label="Настройки просмотра">
+<select id="kind" aria-label="Письмо">
+<optgroup label="Команда">
+<option value="invite">Приглашение в команду</option>
+<option value="join_code">Код для вступления</option>
+<option value="join_request">Запрос на вступление</option>
+<option value="join_approved">Запрос одобрен</option>
+<option value="team_request">Создание команды</option>
+<option value="team_approved">Команда одобрена</option>
+</optgroup>
+<optgroup label="Аккаунт">
+<option value="verify">Подтверждение почты</option>
+<option value="email_add">Добавление почты</option>
+<option value="reset">Сброс пароля</option>
+<option value="password_set">Пароль задал владелец</option>
+<option value="password_changed">Пароль изменён</option>
+<option value="account_deleted">Удаление аккаунта</option>
+<option value="restore">Восстановление аккаунта</option>
+</optgroup>
+<optgroup label="Работа">
+<option value="task_digest">Сводка задач</option>
+<option value="task_due">Напоминание о сроке</option>
+</optgroup>
+<optgroup label="Консоль">
+<option value="operator_setup">Настройка аутентификатора</option>
+<option value="operator_alert">Событие безопасности</option>
+</optgroup>
+</select>
+<fieldset aria-label="Ширина">
+<label><input type="radio" name="size" checked><span>Десктоп</span></label>
+<label><input type="radio" name="size" id="mobile"><span>Телефон</span></label>
+</fieldset>
+<fieldset aria-label="Вид">
+<label><input type="radio" name="mode" checked><span>Светлая</span></label>
+<label><input type="radio" name="mode" id="dark"><span>Тёмная</span></label>
+<label><input type="radio" name="mode" id="plain"><span>Текст</span></label>
+</fieldset>
+</nav>
+<main>
+<h1 aria-live="polite" lang="en"></h1>
+<iframe title="Макет письма" sandbox="allow-same-origin"></iframe>
+<pre lang="en" hidden></pre>
+<p>Пример с тестовыми данными. Ссылки отключены.</p>
+</main>
+<script>
+const messages = {{.}};
+const get = s=>document.querySelector(s), frame=get('iframe');
+function resize(){
+ const table=frame.contentDocument?.querySelector('table');
+ if(table)frame.style.height=Math.ceil(table.getBoundingClientRect().height)+'px';
+}
+function render(){
+ const message=messages[get('#kind').value], dark=get('#dark').checked;
+ document.body.classList.toggle('dark',dark);
+ get('main').classList.toggle('mobile',get('#mobile').checked);
+ get('h1').textContent=message.Subject;
+ get('pre').textContent=message.Text;
+ frame.hidden=get('#plain').checked;
+ get('pre').hidden=!frame.hidden;
+ frame.srcdoc=message.HTML.replace('(prefers-color-scheme:dark)',dark?'all':'not all').replace(/ href="[^"]*"/g,'');
+}
+frame.onload=resize;
+window.addEventListener('resize',resize);
+document.querySelector('nav').onchange=render;
+render();
+</script>
+</html>
