@@ -30,6 +30,7 @@ func parseTemplates() (*templates, error) {
 	// html/template strips HTML comments. Keep the two static Outlook width
 	// guards, without marking any payload or rendered copy as trusted HTML.
 	h, err := htmltemplate.New("layout.html.gohtml").Funcs(htmltemplate.FuncMap{
+		"upper": strings.ToUpper,
 		"outlookStart": func() htmltemplate.HTML {
 			return `<!--[if mso]><table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->`
 		},
@@ -38,7 +39,7 @@ func parseTemplates() (*templates, error) {
 	if err != nil {
 		return nil, fmt.Errorf("platformmail: parse html: %w", err)
 	}
-	x, err := texttemplate.ParseFS(templateFS, "templates/layout.txt.gohtml")
+	x, err := texttemplate.New("layout.txt.gohtml").Funcs(texttemplate.FuncMap{"upper": strings.ToUpper}).ParseFS(templateFS, "templates/layout.txt.gohtml")
 	if err != nil {
 		return nil, fmt.Errorf("platformmail: parse text: %w", err)
 	}

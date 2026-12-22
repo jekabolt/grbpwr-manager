@@ -1,6 +1,6 @@
 Lekalo Studio · {{.Section}}
 
-{{.Title}}
+{{upper .Title}}
 {{if .Detail}}{{.Detail}}
 {{end}}{{if .Intro}}
 {{.Intro}}
@@ -10,10 +10,10 @@ Lekalo Studio · {{.Section}}
 {{end}}{{with .Facts}}
 {{range .}}{{.Label}}: {{.Value}}
 {{end}}{{end}}{{if .Guidance}}
-{{.GuidanceTitle}}
+{{upper .GuidanceTitle}}
 {{.Guidance}}
 {{end}}{{range .Groups}}
-{{.Name}} · {{.Count}}
+{{upper .Name}} · {{.Count}}
 {{range .Rows}}  {{.Ticker}}  {{.Title}}{{if .Note}}  · {{.Note}}{{end}}
 {{end}}{{end}}{{if .Action}}
 {{.Action}}: {{.Link}}

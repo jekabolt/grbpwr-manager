@@ -52,13 +52,13 @@ func TestRenderLetters(t *testing.T) {
 		{KindReset, Payload{Code: "731054", Link: "https://beta.lekalo.studio/reset#token=def"},
 			"731 054 · reset password", []string{"731 054", "reset#token=def"}},
 		{KindInvite, Payload{TeamName: "Atelier & Co", From: "anna", Link: "https://beta.lekalo.studio/join#token=ghi"},
-			"Invitation to join Atelier & Co on Lekalo Studio", []string{"join#token=ghi", "invited by anna", "Atelier & Co"}},
+			"Invitation to join Atelier & Co on Lekalo Studio", []string{"join#token=ghi", "invited by anna", "JOIN ATELIER & CO"}},
 		{KindJoinCode, Payload{Code: "182736", TeamName: "Atelier Anna", Slug: "atelier-anna"},
 			"182 736 · join Atelier Anna", []string{"182 736", "Atelier Anna", "Valid for 24 hours"}},
 		{KindJoinRequest, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Email: "joiner@example.com", Link: "https://atelier-anna.beta.lekalo.studio/workspace#people"},
 			"join request · Atelier Anna", []string{"Atelier Anna", "joiner@example.com", "Review requests"}},
 		{KindJoinApproved, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Link: "https://atelier-anna.beta.lekalo.studio/"},
-			"Atelier Anna · joined", []string{"Atelier Anna", "Open workspace"}},
+			"Atelier Anna · joined", []string{"WELCOME TO ATELIER ANNA", "Open workspace"}},
 		{KindTeamRequest, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Email: "anna@example.com", Link: "https://console.beta.lekalo.studio/"},
 			"new team · Atelier Anna", []string{"Atelier Anna", "beta.lekalo.studio/atelier-anna", "anna@example.com", "console.beta.lekalo.studio"}},
 		{KindTeamApproved, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Link: "https://atelier-anna.beta.lekalo.studio/"},
@@ -68,7 +68,7 @@ func TestRenderLetters(t *testing.T) {
 		{KindAccountDeleted, Payload{Link: "https://beta.lekalo.studio/restore", Until: &until},
 			"account deleted", []string{"until Dec 20, 2026", "https://beta.lekalo.studio/restore"}},
 		{KindPasswordSet, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", From: "anna", Link: "https://atelier-anna.beta.lekalo.studio/"},
-			"Atelier Anna · password changed", []string{"Password changed", "Team: Atelier Anna", "Changed by: anna", "Sign in"}},
+			"Atelier Anna · password changed", []string{"PASSWORD CHANGED", "Team: Atelier Anna", "Changed by: anna", "Sign in"}},
 	}
 	for _, c := range cases {
 		m, err := tpl.render(c.kind, c.p, "beta.lekalo.studio")
@@ -175,7 +175,7 @@ func TestLetterLines(t *testing.T) {
 
 	// Invite: the team is named; «invited by» only with a name.
 	named := render(KindInvite, Payload{TeamName: "Atelier Anna", From: "Anna K", Link: "l"})
-	if !both(named, "invited by Anna K") || !both(named, "Join Atelier Anna") || named.Subject != "Invitation to join Atelier Anna on Lekalo Studio" {
+	if !both(named, "invited by Anna K") || !both(named, "JOIN ATELIER ANNA") || named.Subject != "Invitation to join Atelier Anna on Lekalo Studio" {
 		t.Fatalf("named invite:\n%s", named.Text)
 	}
 	bare := render(KindInvite, Payload{TeamName: "Atelier Anna", Link: "l"})
@@ -195,11 +195,11 @@ func TestLetterLines(t *testing.T) {
 
 	// Reset: the team under the heading only when a team asked for it.
 	self := render(KindReset, Payload{Code: "731054", Link: "l"})
-	if !none(self, "requested by") || !both(self, "Reset your password") {
+	if !none(self, "requested by") || !both(self, "RESET YOUR PASSWORD") {
 		t.Fatalf("own reset:\n%s", self.Text)
 	}
 	team := render(KindReset, Payload{Code: "731054", Link: "l", TeamName: "Atelier & Co"})
-	if !strings.Contains(team.Text, "Reset your password\nrequested by Atelier & Co\n") ||
+	if !strings.Contains(team.Text, "RESET YOUR PASSWORD\nrequested by Atelier & Co\n") ||
 		!strings.Contains(team.HTML, "requested by Atelier &amp; Co") || team.Subject != "731 054 · reset password" {
 		t.Fatalf("team reset:\n%s\n%s", team.Text, team.HTML)
 	}

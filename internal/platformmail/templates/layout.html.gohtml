@@ -9,12 +9,13 @@
   <title>{{.Subject}}</title>
   <style>
     table { border-collapse:collapse; mso-table-lspace:0pt; mso-table-rspace:0pt }
+    body,table,td,th,h1,h2,p,a,div,strong { font-family:{{template "mono"}}!important; font-variant-ligatures:none }
     a:focus-visible { outline:2px solid currentColor; outline-offset:3px }
     @media only screen and (max-width:560px) {
       .outside { padding:0!important }
       .inset { padding-left:22px!important; padding-right:22px!important }
       .main { padding-top:32px!important; padding-bottom:30px!important }
-      h1 { font-size:26px!important; line-height:32px!important }
+      h1 { font-size:25px!important; line-height:31px!important }
       .brand { font-size:18px!important }
       .section { font-size:12px!important }
       .digits { font-size:40px!important; line-height:50px!important }
@@ -61,14 +62,14 @@
           {{else if .WorkspaceName}}
           {{template "workspace-ready" .}}
           {{else}}
-          <h1 style="margin:0;font-size:32px;line-height:39px;letter-spacing:-0.035em;text-wrap:balance;font-weight:700;">{{.Title}}</h1>
+          <h1 style="font-family:{{template "mono"}};margin:0;font-size:32px;line-height:39px;letter-spacing:-0.02em;text-wrap:balance;font-weight:700;">{{upper .Title}}</h1>
           {{with .Detail}}<p class="quiet" style="margin:9px 0 0;color:#60606c;font:14px/21px {{template "mono"}};">{{.}}</p>{{end}}
           {{with .Intro}}<p class="bodycopy" style="margin:16px 0 0;font-size:16px;line-height:25px;color:#38383f;">{{.}}</p>{{end}}
           {{with .Address}}<p class="quiet" style="margin:10px 0 0;color:#60606c;font:14px/21px {{template "mono"}};">{{.}}</p>{{end}}
           {{with .Facts}}{{template "facts" .}}{{end}}
           {{if .Guidance}}
           <div class="rule" style="border-top:1px solid #dcdce2;margin-top:22px;padding-top:20px;">
-            <h2 style="margin:0;font-size:18px;line-height:24px;letter-spacing:-0.02em;">{{.GuidanceTitle}}</h2>
+            <h2 style="font-family:{{template "mono"}};margin:0;font-size:18px;line-height:24px;letter-spacing:-0.02em;">{{upper .GuidanceTitle}}</h2>
             <p class="bodycopy" style="margin:6px 0 0;color:#38383f;font-size:15px;line-height:23px;">{{.Guidance}}</p>
           </div>
           {{end}}
@@ -126,10 +127,10 @@
   </table>
 </body>
 </html>
-{{define "mono"}}FeatureMono,Menlo,Consolas,'Courier New',monospace{{end}}
+{{define "mono"}}FeatureMono,'Courier New',Courier,monospace{{end}}
 {{define "line"}}<div class="rule" style="border-top:1px solid #dcdce2;font-size:0;line-height:0;"></div>{{end}}
 {{define "join-code"}}
-  <h1 align="center" style="margin:0;font-size:30px;line-height:38px;letter-spacing:-0.035em;font-weight:700;">{{.Title}}</h1>
+  <h1 align="center" style="font-family:{{template "mono"}};margin:0;font-size:30px;line-height:38px;letter-spacing:-0.02em;font-weight:700;">{{upper .Title}}</h1>
   <p align="center" class="bodycopy" style="margin:12px 0 24px;color:#38383f;font-size:16px;line-height:25px;text-wrap:balance;">{{.Intro}}</p>
   <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="table-layout:fixed;">
     <tr><td bgcolor="#311eee" align="center" style="padding:22px 0 20px;background-color:#311eee;color:#ffffff;">
@@ -142,7 +143,7 @@
   <div align="center" style="font-size:0;line-height:0;">
     <span aria-hidden="true" style="display:inline-block;background-color:#311eee;color:#ffffff;width:40px;font:bold 24px/40px {{template "mono"}};">&#10003;</span>
   </div>
-  <h1 align="center" style="margin:18px 0 0;font-size:30px;line-height:37px;letter-spacing:-0.035em;text-wrap:balance;">{{.Title}}</h1>
+  <h1 align="center" style="font-family:{{template "mono"}};margin:18px 0 0;font-size:30px;line-height:37px;letter-spacing:-0.02em;text-wrap:balance;">{{upper .Title}}</h1>
   <p class="bodycopy" align="center" style="margin:12px 0 24px;color:#38383f;font-size:16px;line-height:25px;text-wrap:balance;">{{.Intro}}</p>
   <div align="center" class="rule" style="padding-top:20px;border-top:1px solid #dcdce2;">
     <strong style="font-size:20px;line-height:26px;">{{.WorkspaceName}}</strong>
@@ -163,7 +164,7 @@
 {{range .}}
 <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="table-layout:fixed;">
   <tr>
-    <td class="ink{{if .Red}} urgent{{end}}" style="padding:24px 0 9px;border-bottom:1px solid currentColor;font:bold 16px/22px {{template "mono"}};color:{{if .Red}}#b42323{{else}}#141418{{end}};">{{.Name}}</td>
+    <td class="ink{{if .Red}} urgent{{end}}" style="padding:24px 0 9px;border-bottom:1px solid currentColor;font:bold 16px/22px {{template "mono"}};color:{{if .Red}}#b42323{{else}}#141418{{end}};">{{upper .Name}}</td>
     <td class="ink{{if .Red}} urgent{{end}}" align="right" style="padding:24px 0 9px;border-bottom:1px solid currentColor;font:14px/22px {{template "mono"}};color:{{if .Red}}#b42323{{else}}#141418{{end}};">{{.Count}}</td>
   </tr>
   {{range .Rows}}

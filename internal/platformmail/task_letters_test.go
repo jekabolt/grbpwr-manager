@@ -21,7 +21,7 @@ func TestRenderTaskLetters(t *testing.T) {
 	if m.Subject != "grbpwr · 1 overdue" {
 		t.Fatalf("subject %q", m.Subject)
 	}
-	for _, want := range []string{"overdue", "PRD-28", "образец &lt;брюк&gt;", "dec 16", "2 unread", "ya assigned you", "Open tasks", "#b42323"} {
+	for _, want := range []string{"OVERDUE", "PRD-28", "образец &lt;брюк&gt;", "dec 16", "2 unread", "ya assigned you", "Open tasks", "#b42323"} {
 		if !strings.Contains(m.HTML, want) {
 			t.Fatalf("html lacks %q", want)
 		}
