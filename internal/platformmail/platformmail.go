@@ -30,6 +30,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/mail"
 	"github.com/jekabolt/grbpwr-manager/openapi/gen/resend"
 	"github.com/jmoiron/sqlx"
+	openapitypes "github.com/oapi-codegen/runtime/types"
 )
 
 const (
@@ -583,8 +584,14 @@ func (s *resendSender) Send(ctx context.Context, m Message, key string) error {
 // the letter is sent all the same, only its delivery events cannot be matched).
 func (s *resendSender) SendID(ctx context.Context, m Message, key string) (string, error) {
 	html, text := m.HTML, m.Text
-	resp, err := s.cli.PostEmails(ctx, resend.SendEmailRequest{From: m.From, To: []string{m.To}, Subject: m.Subject,
-		Html: &html, Text: &text}, func(_ context.Context, r *http.Request) error {
+	req := resend.SendEmailRequest{From: m.From, To: []string{m.To}, Subject: m.Subject, Html: &html, Text: &text}
+	if strings.Contains(html, `src="cid:lekalo-mark"`) {
+		filename, cid := "lekalo-mark.png", "lekalo-mark"
+		var file openapitypes.File
+		file.InitFromBytes(markPNG, filename)
+		req.Attachments = &[]resend.Attachment{{Content: &file, Filename: &filename, ContentId: &cid}}
+	}
+	resp, err := s.cli.PostEmails(ctx, req, func(_ context.Context, r *http.Request) error {
 		r.Header.Set("Idempotency-Key", key)
 		return nil
 	})

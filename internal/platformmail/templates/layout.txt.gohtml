@@ -16,6 +16,9 @@ Lekalo Studio · {{.Section}}
 {{end}}{{if .Ignore}}
 If you weren’t expecting this email, you can ignore it.
 {{end}}
-{{if .Base}}{{.Base}}{{else}}Lekalo Studio{{end}}
-{{if .Help}}Help center: {{.Help}}
+Lekalo Studio · {{.Contact}}
+{{if .Site}}{{.Site}}
+Help Center: {{.Site}}help
+Terms: {{.Site}}terms
+Privacy: {{.Site}}privacy
 {{end -}}

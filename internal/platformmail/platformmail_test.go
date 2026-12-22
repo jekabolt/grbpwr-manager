@@ -101,7 +101,7 @@ func TestRenderLetters(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, banned := range []string{"return to join", "/join", "<a "} {
+		for _, banned := range []string{"return to join", "/join", `class="button"`} {
 			if strings.Contains(jc.Text, banned) || strings.Contains(jc.HTML, banned) {
 				t.Fatalf("join code letter carries %q:\n%s\n%s", banned, jc.Text, jc.HTML)
 			}

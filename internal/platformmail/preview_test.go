@@ -1,6 +1,8 @@
 package platformmail
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"html/template"
 	"net/http"
@@ -72,6 +74,16 @@ func TestLetterPreviews(t *testing.T) {
 			if m.Subject == "" || !strings.Contains(m.HTML, "<h1 ") || strings.Contains(m.HTML, "ZgotmplZ") {
 				t.Fatal("missing subject, heading or unsafe template output")
 			}
+			if !strings.Contains(m.HTML, `src="cid:lekalo-mark"`) {
+				t.Fatal("missing inline logo")
+			}
+			for _, address := range []string{"hello@lekalo.studio", "https://beta.lekalo.studio/", "https://beta.lekalo.studio/help", "https://beta.lekalo.studio/terms", "https://beta.lekalo.studio/privacy"} {
+				if !strings.Contains(m.HTML, address+`"`) || !strings.Contains(m.Text, address) {
+					t.Fatalf("missing footer address %s", address)
+				}
+			}
+			// A local preview has no MIME attachments. Embed the very same PNG for the browser.
+			m.HTML = strings.Replace(m.HTML, "cid:lekalo-mark", "data:image/png;base64,"+base64.StdEncoding.EncodeToString(markPNG), 1)
 			gallery[k] = m
 			for ext, body := range map[string]string{".html": m.HTML, ".txt": m.Text} {
 				if !strings.Contains(body, "beta.lekalo.studio") || strings.Contains(body, link) != (letterTable[k].needs == needLink) || strings.Contains(body, "482 913") != (p.Code != "") {
@@ -129,6 +141,16 @@ func TestInviteDeliveryFormats(t *testing.T) {
 		}
 		if req.Html == nil || *req.Html != m.HTML || !strings.Contains(*req.Html, `href="https://beta.lekalo.studio/grbpwr/join#token=sample&amp;team=grbpwr"`) || !strings.Contains(*req.Html, "Valid for 7 days") {
 			t.Error("missing HTML invitation, expiry or token link")
+		}
+		if req.Attachments == nil || len(*req.Attachments) != 1 {
+			t.Error("missing embedded logo")
+		} else {
+			a := (*req.Attachments)[0]
+			if a.ContentId == nil || *a.ContentId != "lekalo-mark" || a.Content == nil {
+				t.Error("incorrect logo attachment")
+			} else if b, err := a.Content.Bytes(); err != nil || !bytes.Equal(b, markPNG) {
+				t.Error("incorrect logo bytes")
+			}
 		}
 		if req.Text == nil || *req.Text != m.Text || !strings.Contains(*req.Text, link) {
 			t.Error("missing text invitation or token link")

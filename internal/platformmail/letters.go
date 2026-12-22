@@ -13,6 +13,11 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 )
 
+// White mark from the public site's lekalo-mark.svg, exported at 96px on the header background.
+//
+//go:embed templates/lekalo-mark.png
+var markPNG []byte
+
 //go:embed templates/*.gohtml
 var templateFS embed.FS
 
@@ -45,7 +50,7 @@ func parseTemplates() (*templates, error) {
 type letterData struct {
 	Subject, Section, Title, Detail, Intro string
 	Address, Code, Action, Link, Validity  string
-	Base, Help                             string
+	Base, Site, Contact                    string
 	Groups                                 []TaskGroup
 	Ignore                                 bool
 }
@@ -76,7 +81,10 @@ func spaced(code string) string {
 }
 
 func (t *templates) render(kind string, p Payload, base string) (Message, error) {
-	d := letterData{Base: base, Section: "Account", Ignore: ignoreLine[kind]}
+	d := letterData{
+		Base: base, Site: platformurl.Root(base, "/", nil, ""), Contact: "hello@lekalo.studio",
+		Section: "Account", Ignore: ignoreLine[kind],
+	}
 	if !sendable(kind, p) {
 		return Message{}, fmt.Errorf("platformmail: unknown or incomplete letter %q", kind)
 	}
@@ -245,7 +253,6 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 	}
 	if d.Action != "" {
 		d.Link = p.Link
-		d.Help = platformurl.Root(base, "/help", nil, "")
 	}
 	if expiry := letterTable[kind].expiry; expiry > 0 {
 		unit, label := time.Minute, "minute"

@@ -25,9 +25,9 @@
       .bodycopy { color:#dfdfe7!important }
       .quiet { color:#b9b9c5!important }
       .rule { border-color:#47474e!important }
-      .code { color:#d5d0ff!important; background-color:#302c49!important }
+      .code { color:#ffffff!important; background-color:#333333!important }
       .urgent { color:#ff9797!important }
-      .button { background-color:#bcb5ff!important; color:#141128!important }
+      .button { background-color:#311eee!important; color:#ffffff!important }
     }
   </style>
 </head>
@@ -40,6 +40,7 @@
         <tr><td bgcolor="#101012" class="inset" style="padding:24px 40px 20px;">
           <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
             <tr>
+              <td width="38" valign="middle"><img src="cid:lekalo-mark" alt="" width="30" height="30" style="display:block;border:0;"></td>
               <td class="brand" style="font:22px/28px 'Courier New',monospace;letter-spacing:-0.04em;color:#ffffff;"><strong>lekalo.</strong>studio</td>
               <td class="section" align="right" style="font:14px/20px 'Courier New',monospace;color:#dedee5;">{{.Section}}</td>
             </tr>
@@ -60,7 +61,7 @@
           <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="table-layout:fixed;">
             <tr><td height="26" style="font-size:0;line-height:0;">&nbsp;</td></tr>
             {{with .Code}}
-            <tr><td class="code" align="center" style="padding:18px 0;background-color:#efedff;color:#311eee;font:bold 34px/42px 'Courier New',monospace;letter-spacing:0.06em;user-select:all;">{{.}}</td></tr>
+            <tr><td class="code" align="center" style="padding:18px 0;background-color:#f2f2f2;color:#000000;font:bold 34px/42px 'Courier New',monospace;letter-spacing:0.06em;user-select:all;">{{.}}</td></tr>
             {{end}}
             {{if .Action}}
             <tr><td class="button" bgcolor="#311eee" align="center" style="background-color:#311eee;mso-padding-alt:16px 18px;">
@@ -75,8 +76,18 @@
           <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" class="rule" style="border-top:1px solid #dcdce2;">
             {{if .Ignore}}<tr><td colspan="2" class="quiet" style="padding-top:20px;font:14px/21px Helvetica Neue,Helvetica,Arial,sans-serif;color:#60606c;">If you weren’t expecting this email, you can ignore it.</td></tr>{{end}}
             <tr>
-              <td class="quiet" style="padding-top:18px;font:13px/20px 'Courier New',monospace;color:#60606c;">{{if .Base}}{{.Base}}{{else}}Lekalo Studio{{end}}</td>
-              {{if .Help}}<td align="right" style="padding-top:18px;"><a href="{{.Help}}" class="ink" style="color:#141418;font:14px/20px Helvetica Neue,Helvetica,Arial,sans-serif;text-decoration:underline;display:inline-block;padding:10px 0;margin:-10px 0;">Help center</a></td>{{end}}
+              <td valign="top" class="quiet" style="padding-top:20px;font:14px/24px Helvetica Neue,Helvetica,Arial,sans-serif;color:#60606c;">
+                <strong class="ink" style="color:#141418;">Lekalo Studio</strong><br>
+                <a class="quiet" href="mailto:{{.Contact}}" style="color:#60606c;text-decoration:none;">{{.Contact}}</a>
+                {{if .Site}}<br><a class="quiet" href="{{.Site}}" style="color:#60606c;text-decoration:none;">{{.Base}}</a>{{end}}
+              </td>
+              {{if .Site}}
+              <td align="right" valign="top" style="padding:20px 0 0 10px;font:14px/24px Helvetica Neue,Helvetica,Arial,sans-serif;">
+                <a href="{{.Site}}help" class="ink" style="color:#141418;text-decoration:underline;">Help Center</a><br>
+                <a href="{{.Site}}terms" class="ink" style="color:#141418;text-decoration:underline;">Terms</a><br>
+                <a href="{{.Site}}privacy" class="ink" style="color:#141418;text-decoration:underline;">Privacy</a>
+              </td>
+              {{end}}
             </tr>
           </table>
         </td></tr>
