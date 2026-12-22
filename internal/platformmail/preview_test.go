@@ -51,7 +51,7 @@ func TestLetterPreviews(t *testing.T) {
 		KindVerify:          {Code: code, Link: link, Slug: slug},
 		KindEmailAdd:        {Code: code},
 		KindReset:           {Code: code, Link: link},
-		KindPasswordSet:     {Link: link, TeamName: team, From: "Anna K"},
+		KindPasswordSet:     {Link: link, TeamName: team, Slug: slug, From: "Anna K"},
 		KindPasswordChanged: {Link: link},
 		KindRestore:         {Code: code, Link: link, Until: &until, Deleted: &deleted},
 		KindAccountDeleted:  {Link: link, Until: &until},

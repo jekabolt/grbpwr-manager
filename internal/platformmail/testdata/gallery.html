@@ -97,7 +97,13 @@ function render(){
 }
 frame.onload=resize;
 window.addEventListener('resize',resize);
+function showSelectedLetter(){
+ const kind=location.hash.slice(1);
+ if(Object.hasOwn(messages,kind))get('#kind').value=kind;
+ render();
+}
 document.querySelector('nav').onchange=render;
-render();
+window.addEventListener('hashchange',showSelectedLetter);
+showSelectedLetter();
 </script>
 </html>

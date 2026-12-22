@@ -45,6 +45,8 @@ func parseTemplates() (*templates, error) {
 	return &templates{html: h, text: x}, nil
 }
 
+type letterFact struct{ Label, Value string }
+
 // Both formats share the copy. Only a letter with an explicit action may print
 // its link, even when an older outbox row contains extra fields.
 type letterData struct {
@@ -54,6 +56,19 @@ type letterData struct {
 	Company, Street, City, Registration    string
 	Groups                                 []TaskGroup
 	Ignore                                 bool
+	JoinCode                               bool
+	WorkspaceName                          string
+	Facts                                  []letterFact
+	GuidanceTitle, Guidance                string
+}
+
+// Show the workspace address once, alongside the team it identifies.
+func (d *letterData) addTeamFacts(team string) {
+	d.Facts = append(d.Facts, letterFact{"Team", team})
+	if d.Address != "" {
+		d.Facts = append(d.Facts, letterFact{"Workspace", d.Address})
+		d.Address = ""
+	}
 }
 
 // Only requests a stranger could make on the recipient's behalf can be ignored.
@@ -134,8 +149,11 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 		d.Code = spaced(p.Code)
 		d.Subject = d.Code + " · join " + p.TeamName
 		d.Section = "Workspace"
-		d.Title = "Join " + p.TeamName
-		d.Intro = "Return to the page where you requested access and enter this code to confirm your email."
+		d.JoinCode = true
+		d.Title = "Confirm your email"
+		d.Intro = "Enter this code on the join page for " + p.TeamName + "."
+		// The join page is already open. The workspace address isn't a way back to it.
+		d.Address = ""
 	case KindJoinRequest:
 		if p.TeamName == "" || p.Slug == "" || p.Email == "" {
 			return Message{}, errors.New("platformmail: join request letter without a team or email")
@@ -161,11 +179,12 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 		d.Subject = "new team · " + p.TeamName
 		d.Section = "Console"
 		d.Title = "New team request"
-		d.Intro = p.TeamName + " is waiting for approval in the console."
+		d.Intro = "Approve or decline the request in the console."
+		d.addTeamFacts(p.TeamName)
 		if p.Email != "" {
-			d.Detail = "requested by " + p.Email
+			d.Facts = append(d.Facts, letterFact{"Requested by", p.Email})
 		}
-		d.Action = "Review team"
+		d.Action = "Review request"
 	case KindTeamApproved:
 		if p.TeamName == "" {
 			return Message{}, errors.New("platformmail: team approved letter without a team")
@@ -173,7 +192,8 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 		d.Subject = p.TeamName + " · approved"
 		d.Section = "Workspace"
 		d.Title = "Your workspace is ready"
-		d.Intro = p.TeamName + " has been approved. Open your workspace to start working with your team."
+		d.WorkspaceName = p.TeamName
+		d.Intro = "As the owner, you can now invite teammates and manage their access."
 		d.Action = "Open workspace"
 	case KindRestore:
 		if p.Code == "" || day(p.Until) == "" {
@@ -194,17 +214,21 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 		d.Subject = p.TeamName + " · password changed"
 		d.Section = "Security"
 		d.Title = "Password changed"
-		d.Detail = "by " + p.From
+		d.Intro = "A team owner set a new password for your Lekalo account."
+		d.addTeamFacts(p.TeamName)
 		if p.From != p.TeamName {
-			d.Detail += " · " + p.TeamName
+			d.Facts = append(d.Facts, letterFact{"Changed by", p.From})
 		}
-		d.Intro = "A team owner set a new password for your account. If you weren’t expecting this, contact the owner before signing in."
+		d.GuidanceTitle = "Unexpected change?"
+		d.Guidance = "Check with the owner before you sign in."
 		d.Action = "Sign in"
 	case KindPasswordChanged:
 		d.Subject = "password changed"
 		d.Section = "Security"
 		d.Title = "Password changed"
-		d.Intro = "Your Lekalo password was changed. If you didn’t make this change, reset your password right away."
+		d.Intro = "If you made this change, no action is needed."
+		d.GuidanceTitle = "Didn’t make this change?"
+		d.Guidance = "Reset your password now to secure your account."
 		d.Action = "Reset password"
 	case KindEmailAdd:
 		d.Code = spaced(p.Code)

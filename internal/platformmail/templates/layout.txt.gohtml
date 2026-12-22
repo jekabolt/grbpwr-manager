@@ -4,7 +4,14 @@ Lekalo Studio · {{.Section}}
 {{if .Detail}}{{.Detail}}
 {{end}}{{if .Intro}}
 {{.Intro}}
+{{end}}{{if .WorkspaceName}}
+{{.WorkspaceName}}
 {{end}}{{if .Address}}{{.Address}}
+{{end}}{{with .Facts}}
+{{range .}}{{.Label}}: {{.Value}}
+{{end}}{{end}}{{if .Guidance}}
+{{.GuidanceTitle}}
+{{.Guidance}}
 {{end}}{{range .Groups}}
 {{.Name}} · {{.Count}}
 {{range .Rows}}  {{.Ticker}}  {{.Title}}{{if .Note}}  · {{.Note}}{{end}}

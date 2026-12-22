@@ -17,6 +17,11 @@
       h1 { font-size:26px!important; line-height:32px!important }
       .brand { font-size:18px!important }
       .section { font-size:12px!important }
+      .digits { font-size:40px!important; line-height:50px!important }
+      .facts,.facts tbody,.facts tr { display:block!important; width:100%!important }
+      .fact-label,.fact-value { display:block!important; width:auto!important; text-align:left!important }
+      .fact-label { padding:12px 0 2px!important }
+      .fact-value { padding:0 0 12px!important; border-top:0!important }
     }
     @media (prefers-color-scheme:dark) {
       .ground { background-color:#101012!important }
@@ -51,12 +56,25 @@
           </table>
         </td></tr>
         <tr><td class="main inset ink" style="padding:42px 40px 36px;color:#141418;font-family:{{template "mono"}};">
+          {{if .JoinCode}}
+          {{template "join-code" .}}
+          {{else if .WorkspaceName}}
+          {{template "workspace-ready" .}}
+          {{else}}
           <h1 style="margin:0;font-size:32px;line-height:39px;letter-spacing:-0.035em;text-wrap:balance;font-weight:700;">{{.Title}}</h1>
           {{with .Detail}}<p class="quiet" style="margin:9px 0 0;color:#60606c;font:14px/21px {{template "mono"}};">{{.}}</p>{{end}}
           {{with .Intro}}<p class="bodycopy" style="margin:16px 0 0;font-size:16px;line-height:25px;color:#38383f;">{{.}}</p>{{end}}
           {{with .Address}}<p class="quiet" style="margin:10px 0 0;color:#60606c;font:14px/21px {{template "mono"}};">{{.}}</p>{{end}}
+          {{with .Facts}}{{template "facts" .}}{{end}}
+          {{if .Guidance}}
+          <div class="rule" style="border-top:1px solid #dcdce2;margin-top:22px;padding-top:20px;">
+            <h2 style="margin:0;font-size:18px;line-height:24px;letter-spacing:-0.02em;">{{.GuidanceTitle}}</h2>
+            <p class="bodycopy" style="margin:6px 0 0;color:#38383f;font-size:15px;line-height:23px;">{{.Guidance}}</p>
+          </div>
+          {{end}}
+          {{end}}
           {{with .Groups}}{{template "tasks" .}}{{end}}
-          {{if or .Action .Code}}
+          {{if and (not .JoinCode) (or .Action .Code)}}
           <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="table-layout:fixed;">
             <tr><td height="26" style="font-size:0;line-height:0;">&nbsp;</td></tr>
             {{if .Action}}
@@ -110,6 +128,37 @@
 </html>
 {{define "mono"}}FeatureMono,Menlo,Consolas,'Courier New',monospace{{end}}
 {{define "line"}}<div class="rule" style="border-top:1px solid #dcdce2;font-size:0;line-height:0;"></div>{{end}}
+{{define "join-code"}}
+  <h1 align="center" style="margin:0;font-size:30px;line-height:38px;letter-spacing:-0.035em;font-weight:700;">{{.Title}}</h1>
+  <p align="center" class="bodycopy" style="margin:12px 0 24px;color:#38383f;font-size:16px;line-height:25px;text-wrap:balance;">{{.Intro}}</p>
+  <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="table-layout:fixed;">
+    <tr><td bgcolor="#311eee" align="center" style="padding:22px 0 20px;background-color:#311eee;color:#ffffff;">
+      <div class="digits" style="font:bold 48px/58px {{template "mono"}};letter-spacing:0.06em;white-space:nowrap;-webkit-user-select:all;user-select:all;">{{.Code}}</div>
+      <div style="padding-top:4px;font:14px/21px {{template "mono"}};">{{.Validity}}</div>
+    </td></tr>
+  </table>
+{{end}}
+{{define "workspace-ready"}}
+  <div align="center" style="font-size:0;line-height:0;">
+    <span aria-hidden="true" style="display:inline-block;background-color:#311eee;color:#ffffff;width:40px;font:bold 24px/40px {{template "mono"}};">&#10003;</span>
+  </div>
+  <h1 align="center" style="margin:18px 0 0;font-size:30px;line-height:37px;letter-spacing:-0.035em;text-wrap:balance;">{{.Title}}</h1>
+  <p class="bodycopy" align="center" style="margin:12px 0 24px;color:#38383f;font-size:16px;line-height:25px;text-wrap:balance;">{{.Intro}}</p>
+  <div align="center" class="rule" style="padding-top:20px;border-top:1px solid #dcdce2;">
+    <strong style="font-size:20px;line-height:26px;">{{.WorkspaceName}}</strong>
+    {{with .Address}}<div class="quiet" style="margin-top:4px;color:#60606c;font-size:14px;line-height:21px;">{{.}}</div>{{end}}
+  </div>
+{{end}}
+{{define "facts"}}
+  <table class="facts" width="100%" border="0" cellpadding="0" cellspacing="0" style="table-layout:fixed;margin-top:22px;">
+    {{range .}}
+    <tr>
+      <th class="fact-label quiet rule" width="32%" scope="row" align="left" valign="top" style="border-top:1px solid #dcdce2;padding:14px 0;font:14px/22px {{template "mono"}};color:#60606c;">{{.Label}}</th>
+      <td class="fact-value ink rule" align="right" valign="top" style="border-top:1px solid #dcdce2;padding:14px 0;font:15px/22px {{template "mono"}};color:#141418;overflow-wrap:anywhere;word-break:break-word;">{{.Value}}</td>
+    </tr>
+    {{end}}
+  </table>
+{{end}}
 {{define "tasks"}}
 {{range .}}
 <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="table-layout:fixed;">

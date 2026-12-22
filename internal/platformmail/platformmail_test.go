@@ -68,7 +68,7 @@ func TestRenderLetters(t *testing.T) {
 		{KindAccountDeleted, Payload{Link: "https://beta.lekalo.studio/restore", Until: &until},
 			"account deleted", []string{"until Dec 20, 2026", "https://beta.lekalo.studio/restore"}},
 		{KindPasswordSet, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", From: "anna", Link: "https://atelier-anna.beta.lekalo.studio/"},
-			"Atelier Anna · password changed", []string{"Password changed", "by anna · Atelier Anna", "Sign in"}},
+			"Atelier Anna · password changed", []string{"Password changed", "Team: Atelier Anna", "Changed by: anna", "Sign in"}},
 	}
 	for _, c := range cases {
 		m, err := tpl.render(c.kind, c.p, "beta.lekalo.studio")
@@ -183,13 +183,13 @@ func TestLetterLines(t *testing.T) {
 		t.Fatalf("invite without a name has a sender line:\n%s", bare.Text)
 	}
 
-	// Password set: «by <name> · <team>», only the team when the owner has no name.
+	// Show the actor separately only if the team owner has a display name.
 	setNamed := render(KindPasswordSet, Payload{TeamName: "Atelier Anna", From: "Anna K", Link: "l"})
-	if !both(setNamed, "by Anna K · Atelier Anna") {
+	if !both(setNamed, "Anna K") || !both(setNamed, "Atelier Anna") || !both(setNamed, "Changed by") {
 		t.Fatalf("named password set:\n%s", setNamed.Text)
 	}
 	setBare := render(KindPasswordSet, Payload{TeamName: "Atelier Anna", From: "Atelier Anna", Link: "l"})
-	if !both(setBare, "by Atelier Anna") || !none(setBare, "Atelier Anna · Atelier Anna") {
+	if !both(setBare, "Atelier Anna") || !none(setBare, "Changed by") {
 		t.Fatalf("password set without a name:\n%s", setBare.Text)
 	}
 
@@ -205,6 +205,41 @@ func TestLetterLines(t *testing.T) {
 	}
 	if strings.Index(team.HTML, "requested by") > strings.LastIndex(team.HTML, "731 054") { // the subject in <title> also has it
 		t.Fatal("team reset: the team is below the code, not under the heading")
+	}
+}
+
+func TestWorkspaceAndSecurityDetails(t *testing.T) {
+	tpl, err := parseTemplates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const team = "Atelier & Co"
+	const link = "https://example.test/console"
+	for _, tc := range []struct {
+		kind       string
+		payload    Payload
+		want, omit string
+	}{
+		{KindTeamRequest, Payload{Link: link, TeamName: team, Slug: "atelier"}, "Review request", "Requested by"},
+		{KindTeamApproved, Payload{Link: link, TeamName: team, Slug: "atelier"}, "Open workspace", "Review request"},
+		{KindPasswordSet, Payload{Link: link, TeamName: team, From: team, Slug: "atelier"}, "Sign in", "Changed by"},
+		{KindPasswordChanged, Payload{Link: link}, "Reset password", "Sign in"},
+	} {
+		m, err := tpl.render(tc.kind, tc.payload, "beta.lekalo.studio")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, body := range []string{m.Text, m.HTML} {
+			if !strings.Contains(body, tc.want) || strings.Contains(body, tc.omit) || strings.Count(body, link) != 1 {
+				t.Errorf("%s: wrong action or extra detail", tc.kind)
+			}
+			if tc.payload.Slug != "" && strings.Count(body, "beta.lekalo.studio/atelier") != 1 {
+				t.Errorf("%s: missing or duplicate workspace address", tc.kind)
+			}
+		}
+		if tc.payload.TeamName != "" && (!strings.Contains(m.HTML, "Atelier &amp; Co") || !strings.Contains(m.Text, team)) {
+			t.Errorf("%s: missing or unescaped team", tc.kind)
+		}
 	}
 }
 
