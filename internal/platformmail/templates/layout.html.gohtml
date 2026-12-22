@@ -92,7 +92,7 @@
               </tr></table>
             </td></tr>
             {{end}}
-            <tr><td align="center" class="ink" style="color:#141418;font:bold 36px/44px {{template "mono"}};letter-spacing:0.06em;white-space:nowrap;-webkit-user-select:all;user-select:all;">{{.Code}}</td></tr>
+            <tr><td align="center" class="ink" style="color:#141418;font:bold 36px/44px {{template "sans"}};font-variant-numeric:tabular-nums;letter-spacing:0.04em;white-space:nowrap;-webkit-user-select:all;user-select:all;">{{.Code}}</td></tr>
             {{end}}
             {{with .Validity}}<tr><td align="center" class="quiet" style="padding-top:{{if $.Code}}6{{else}}12{{end}}px;color:#60606c;font:14px/20px {{template "sans"}};">{{.}}</td></tr>{{end}}
           </table>
@@ -134,7 +134,7 @@
   <p align="center" class="bodycopy" style="margin:12px 0 24px;color:#38383f;font-size:16px;line-height:25px;text-wrap:balance;">{{.Intro}}</p>
   <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="table-layout:fixed;">
     <tr><td bgcolor="#311eee" align="center" style="padding:22px 0 20px;background-color:#311eee;color:#ffffff;">
-      <div class="digits" style="font:bold 48px/58px {{template "mono"}};letter-spacing:0.06em;white-space:nowrap;-webkit-user-select:all;user-select:all;">{{.Code}}</div>
+      <div class="digits" style="font:bold 48px/58px {{template "sans"}};font-variant-numeric:tabular-nums;letter-spacing:0.04em;white-space:nowrap;-webkit-user-select:all;user-select:all;">{{.Code}}</div>
       <div style="padding-top:4px;font:14px/21px {{template "sans"}};">{{.Validity}}</div>
     </td></tr>
   </table>
