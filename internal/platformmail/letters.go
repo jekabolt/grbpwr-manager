@@ -50,7 +50,8 @@ func parseTemplates() (*templates, error) {
 type letterData struct {
 	Subject, Section, Title, Detail, Intro string
 	Address, Code, Action, Link, Validity  string
-	Base, Site, Contact                    string
+	Site, Contact                          string
+	Company, Street, City, Registration    string
 	Groups                                 []TaskGroup
 	Ignore                                 bool
 }
@@ -82,7 +83,8 @@ func spaced(code string) string {
 
 func (t *templates) render(kind string, p Payload, base string) (Message, error) {
 	d := letterData{
-		Base: base, Site: platformurl.Root(base, "/", nil, ""), Contact: "hello@lekalo.studio",
+		Site: platformurl.Root(base, "/", nil, ""), Contact: "hello@lekalo.studio",
+		Company: "GRBPWR LIMITED", Street: "167–169 GREAT PORTLAND STREET", City: "LONDON W1W 5PF", Registration: "NO.17015705",
 		Section: "Account", Ignore: ignoreLine[kind],
 	}
 	if !sendable(kind, p) {

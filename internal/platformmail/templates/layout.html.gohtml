@@ -79,24 +79,27 @@
             {{with .Validity}}<tr><td align="center" class="quiet" style="padding-top:{{if $.Code}}6{{else}}12{{end}}px;color:#60606c;font:14px/20px {{template "mono"}};">{{.}}</td></tr>{{end}}
           </table>
           {{end}}
+          {{if .Ignore}}
+          <p align="center" class="quiet" style="margin:22px 0 0;font:13px/20px {{template "mono"}};color:#60606c;text-wrap:balance;">If you weren’t expecting this email, you can ignore it.</p>
+          {{end}}
         </td></tr>
-        <tr><td class="inset" style="padding:0 40px 26px;">
-          <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" class="rule" style="border-top:1px solid #dcdce2;">
-            {{if .Ignore}}<tr><td colspan="2" class="quiet" style="padding-top:20px;font:14px/21px {{template "mono"}};color:#60606c;">If you weren’t expecting this email, you can ignore it.</td></tr>{{end}}
-            <tr>
-              <td valign="top" class="quiet" style="padding-top:20px;font:14px/24px {{template "mono"}};color:#60606c;">
-                <strong class="ink" style="color:#141418;">Lekalo Studio</strong><br>
-                <a class="quiet" href="mailto:{{.Contact}}" style="color:#60606c;text-decoration:none;">{{.Contact}}</a>
-                {{if .Site}}<br><a class="quiet" href="{{.Site}}" style="color:#60606c;text-decoration:none;">{{.Base}}</a>{{end}}
-              </td>
-              {{if .Site}}
-              <td align="right" valign="top" style="padding:20px 0 0 10px;font:14px/24px {{template "mono"}};">
-                <a href="{{.Site}}help" class="ink" style="color:#141418;text-decoration:underline;">Help Center</a><br>
-                <a href="{{.Site}}terms" class="ink" style="color:#141418;text-decoration:underline;">Terms</a><br>
-                <a href="{{.Site}}privacy" class="ink" style="color:#141418;text-decoration:underline;">Privacy</a>
-              </td>
-              {{end}}
-            </tr>
+        <tr><td align="center" bgcolor="#101012" style="padding:14px 22px 24px;background-color:#101012;">
+          <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="max-width:480px;">
+            <tr><td align="center" style="padding-top:16px;border-top:1px solid #aaaaae;font:14px/22px {{template "mono"}};color:#c6c6cc;">
+              NEED HELP? <a href="mailto:{{.Contact}}" style="display:inline-block;color:#ffffff;font-weight:bold;text-decoration:none;">{{.Contact}}</a>
+            </td></tr>
+            {{if .Site}}
+            <tr><td align="center" style="font:13px/20px {{template "mono"}};color:#a7a7af;">
+              <a href="{{.Site}}help" style="display:inline-block;padding:6px 4px;color:#dddddf;text-decoration:underline;text-underline-offset:3px;">HELP CENTER</a> &middot;
+              <a href="{{.Site}}terms" style="display:inline-block;padding:6px 4px;color:#dddddf;text-decoration:underline;text-underline-offset:3px;">TERMS</a> &middot;
+              <a href="{{.Site}}privacy" style="display:inline-block;padding:6px 4px;color:#dddddf;text-decoration:underline;text-underline-offset:3px;">PRIVACY</a>
+            </td></tr>
+            {{end}}
+            <tr><td align="center" style="padding-top:10px;font:12px/18px {{template "mono"}};color:#b4b4bc;">
+              {{if .Site}}<a href="{{.Site}}" style="color:#ffffff;text-decoration:underline;text-underline-offset:2px;">Lekalo Studio</a>{{else}}Lekalo Studio{{end}} by {{.Company}}<br>
+              {{.Street}}<br>
+              {{.City}} &middot; {{.Registration}}
+            </td></tr>
           </table>
         </td></tr>
       </table>

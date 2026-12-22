@@ -92,6 +92,11 @@ func TestLetterPreviews(t *testing.T) {
 					t.Fatalf("missing footer address %s", address)
 				}
 			}
+			for _, detail := range []string{"Lekalo Studio", "GRBPWR LIMITED", "167–169 GREAT PORTLAND STREET", "LONDON W1W 5PF", "NO.17015705"} {
+				if !strings.Contains(m.HTML, detail) || !strings.Contains(m.Text, detail) {
+					t.Fatalf("missing footer detail %s", detail)
+				}
+			}
 			// A local preview has no MIME attachments. Embed the very same PNG for the browser.
 			m.HTML = strings.Replace(m.HTML, "cid:lekalo-mark", "data:image/png;base64,"+base64.StdEncoding.EncodeToString(markPNG), 1)
 			gallery[k] = m
