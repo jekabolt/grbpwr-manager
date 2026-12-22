@@ -99,7 +99,7 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 		d.Code = spaced(p.Code)
 		d.Subject = d.Code + " · confirm email"
 		d.Title = "Confirm your email"
-		d.Intro = "Enter this code on the sign-up page or use the button below to verify your email address."
+		d.Intro = "Verify this address to continue setting up your Lekalo account."
 		d.Action = "Confirm email"
 	case KindReset:
 		if p.Code == "" {
@@ -111,7 +111,7 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 		if p.TeamName != "" {
 			d.Detail = "requested by " + p.TeamName
 		}
-		d.Intro = "Enter this code on the password reset page or use the button below to choose a new password."
+		d.Intro = "We received a request to reset the password for your Lekalo account."
 		d.Action = "Set new password"
 	case KindInvite:
 		if p.TeamName == "" {
@@ -183,7 +183,7 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 		if deleted := day(p.Deleted); deleted != "" {
 			d.Detail = "deleted " + deleted
 		}
-		d.Intro = "You have until " + day(p.Until) + " to restore your account. Enter this code on the restore page or use the button below."
+		d.Intro = "You have until " + day(p.Until) + " to restore your account."
 		d.Action = "Restore account"
 	case KindPasswordSet:
 		if p.TeamName == "" || p.From == "" {

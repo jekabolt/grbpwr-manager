@@ -74,6 +74,16 @@ func TestLetterPreviews(t *testing.T) {
 			if m.Subject == "" || !strings.Contains(m.HTML, "<h1 ") || strings.Contains(m.HTML, "ZgotmplZ") {
 				t.Fatal("missing subject, heading or unsafe template output")
 			}
+			// A code is an alternative only when the letter also offers a button.
+			hasChoice := p.Code != "" && letterTable[k].needs == needLink
+			if strings.Contains(m.HTML, "or enter this code") != hasChoice ||
+				strings.Contains(m.Text, "Or enter this code") != hasChoice {
+				t.Fatal("incorrect instructions for code entry")
+			}
+			if hasChoice && (strings.Index(m.HTML, link) > strings.LastIndex(m.HTML, spaced(p.Code)) ||
+				strings.Index(m.Text, link) > strings.LastIndex(m.Text, spaced(p.Code))) {
+				t.Fatal("primary action must precede the code")
+			}
 			if !strings.Contains(m.HTML, `src="cid:lekalo-mark"`) {
 				t.Fatal("missing inline logo")
 			}

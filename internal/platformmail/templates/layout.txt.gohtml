@@ -5,13 +5,14 @@ Lekalo Studio · {{.Section}}
 {{end}}{{if .Intro}}
 {{.Intro}}
 {{end}}{{if .Address}}{{.Address}}
-{{end}}{{if .Code}}
-{{.Code}}
 {{end}}{{range .Groups}}
 {{.Name}} · {{.Count}}
 {{range .Rows}}  {{.Ticker}}  {{.Title}}{{if .Note}}  · {{.Note}}{{end}}
 {{end}}{{end}}{{if .Action}}
 {{.Action}}: {{.Link}}
+{{end}}{{if .Code}}
+{{if .Action}}Or enter this code
+{{end}}{{.Code}}
 {{end}}{{if .Validity}}{{.Validity}}
 {{end}}{{if .Ignore}}
 If you weren’t expecting this email, you can ignore it.
