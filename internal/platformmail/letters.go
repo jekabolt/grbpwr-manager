@@ -57,7 +57,6 @@ type letterData struct {
 	Company, Street, City, Registration    string
 	Groups                                 []TaskGroup
 	Ignore                                 bool
-	JoinCode                               bool
 	WorkspaceName                          string
 	Facts                                  []letterFact
 	GuidanceTitle, Guidance                string
@@ -150,7 +149,6 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 		d.Code = spaced(p.Code)
 		d.Subject = d.Code + " · join " + p.TeamName
 		d.Section = "Workspace"
-		d.JoinCode = true
 		d.Title = "Confirm your email"
 		d.Intro = "Enter this code on the join page for " + p.TeamName + "."
 		// The join page is already open. The workspace address isn't a way back to it.

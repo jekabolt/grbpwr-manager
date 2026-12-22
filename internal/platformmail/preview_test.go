@@ -74,6 +74,16 @@ func TestLetterPreviews(t *testing.T) {
 			if m.Subject == "" || !strings.Contains(m.HTML, "<h1 ") || strings.Contains(m.HTML, "ZgotmplZ") {
 				t.Fatal("missing subject, heading or unsafe template output")
 			}
+			// All code letters must use the same block, with or without a primary action.
+			if p.Code != "" {
+				var block bytes.Buffer
+				if err := tpl.html.ExecuteTemplate(&block, "verification-code", letterData{Code: spaced(p.Code)}); err != nil {
+					t.Fatal(err)
+				}
+				if strings.Count(m.HTML, strings.TrimSpace(block.String())) != 1 {
+					t.Fatal("expected one standard verification code")
+				}
+			}
 			// A code is an alternative only when the letter also offers a button.
 			hasChoice := p.Code != "" && letterTable[k].needs == needLink
 			if strings.Contains(m.HTML, "or enter this code") != hasChoice ||

@@ -17,7 +17,6 @@
       h1 { font-size:25px!important; line-height:31px!important }
       .brand { font-size:18px!important }
       .section { font-size:12px!important }
-      .digits { font-size:40px!important; line-height:50px!important }
       .facts,.facts tbody,.facts tr { display:block!important; width:100%!important }
       .fact-label,.fact-value { display:block!important; width:auto!important; text-align:left!important }
       .fact-label { padding:12px 0 2px!important }
@@ -56,9 +55,7 @@
           </table>
         </td></tr>
         <tr><td class="main inset ink" style="padding:42px 40px 36px;color:#141418;font-family:{{template "sans"}};">
-          {{if .JoinCode}}
-          {{template "join-code" .}}
-          {{else if .WorkspaceName}}
+          {{if .WorkspaceName}}
           {{template "workspace-ready" .}}
           {{else}}
           <h1 style="font-family:{{template "sans"}};margin:0;font-size:32px;line-height:39px;letter-spacing:-0.02em;text-wrap:balance;font-weight:700;">{{upper .Title}}</h1>
@@ -74,7 +71,7 @@
           {{end}}
           {{end}}
           {{with .Groups}}{{template "tasks" .}}{{end}}
-          {{if and (not .JoinCode) (or .Action .Code)}}
+          {{if or .Action .Code}}
           <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="table-layout:fixed;">
             <tr><td height="26" style="font-size:0;line-height:0;">&nbsp;</td></tr>
             {{if .Action}}
@@ -82,8 +79,7 @@
               <a class="button" href="{{.Link}}" style="display:block;padding:16px 18px;background-color:#311eee;color:#ffffff;font:bold 15px/22px {{template "sans"}};letter-spacing:0.035em;text-decoration:none;">{{upper .Action}}</a>
             </td></tr>
             {{end}}
-            {{if .Code}}
-            {{if .Action}}
+            {{if and .Code .Action}}
             <tr><td style="padding:24px 0 12px;">
               <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0"><tr>
                 <td width="50%">{{template "line"}}</td>
@@ -92,9 +88,11 @@
               </tr></table>
             </td></tr>
             {{end}}
-            <tr><td align="center" class="ink" style="color:#141418;font:bold 36px/44px {{template "sans"}};font-variant-numeric:tabular-nums;letter-spacing:0.04em;white-space:nowrap;-webkit-user-select:all;user-select:all;">{{.Code}}</td></tr>
+            {{if .Code}}
+            {{template "verification-code" .}}
+            {{else if .Validity}}
+            <tr><td align="center" class="quiet" style="padding-top:12px;color:#60606c;font:14px/20px {{template "sans"}};">{{.Validity}}</td></tr>
             {{end}}
-            {{with .Validity}}<tr><td align="center" class="quiet" style="padding-top:{{if $.Code}}6{{else}}12{{end}}px;color:#60606c;font:14px/20px {{template "sans"}};">{{.}}</td></tr>{{end}}
           </table>
           {{end}}
           {{if .Ignore}}
@@ -129,15 +127,9 @@
 {{define "sans"}}'Helvetica Neue',Helvetica,Arial,sans-serif{{end}}
 {{define "mono"}}FeatureMono,'Courier New',Courier,monospace{{end}}
 {{define "line"}}<div class="rule" style="border-top:1px solid #dcdce2;font-size:0;line-height:0;"></div>{{end}}
-{{define "join-code"}}
-  <h1 align="center" style="font-family:{{template "sans"}};margin:0;font-size:30px;line-height:38px;letter-spacing:-0.02em;font-weight:700;">{{upper .Title}}</h1>
-  <p align="center" class="bodycopy" style="margin:12px 0 24px;color:#38383f;font-size:16px;line-height:25px;text-wrap:balance;">{{.Intro}}</p>
-  <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="table-layout:fixed;">
-    <tr><td bgcolor="#311eee" align="center" style="padding:22px 0 20px;background-color:#311eee;color:#ffffff;">
-      <div class="digits" style="font:bold 48px/58px {{template "sans"}};font-variant-numeric:tabular-nums;letter-spacing:0.04em;white-space:nowrap;-webkit-user-select:all;user-select:all;">{{.Code}}</div>
-      <div style="padding-top:4px;font:14px/21px {{template "sans"}};">{{.Validity}}</div>
-    </td></tr>
-  </table>
+{{define "verification-code"}}
+  <tr><td align="center" class="ink digits" style="color:#141418;font:bold 40px/48px {{template "sans"}};font-variant-numeric:tabular-nums;letter-spacing:0.04em;white-space:nowrap;-webkit-user-select:all;user-select:all;">{{.Code}}</td></tr>
+  {{with .Validity}}<tr><td align="center" class="quiet" style="padding-top:6px;color:#60606c;font:14px/20px {{template "sans"}};">{{.}}</td></tr>{{end}}
 {{end}}
 {{define "workspace-ready"}}
   <div align="center" style="font-size:0;line-height:0;">
