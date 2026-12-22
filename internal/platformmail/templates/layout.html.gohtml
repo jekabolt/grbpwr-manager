@@ -9,7 +9,6 @@
   <title>{{.Subject}}</title>
   <style>
     table { border-collapse:collapse; mso-table-lspace:0pt; mso-table-rspace:0pt }
-    body,table,td,th,h1,h2,p,a,div,strong { font-family:{{template "mono"}}!important; font-variant-ligatures:none }
     a:focus-visible { outline:2px solid currentColor; outline-offset:3px }
     @media only screen and (max-width:560px) {
       .outside { padding:0!important }
@@ -36,7 +35,7 @@
     }
   </style>
 </head>
-<body class="ground" style="margin:0;padding:0;background-color:#f1f1f3;font-family:{{template "mono"}};-webkit-text-size-adjust:100%;">
+<body class="ground" style="margin:0;padding:0;background-color:#f1f1f3;font-family:{{template "sans"}};-webkit-text-size-adjust:100%;">
   <div style="display:none;max-height:0;overflow:hidden;mso-hide:all;">{{if .Intro}}{{.Intro}}{{else}}{{.Title}} · {{.Detail}}{{end}}{{if .Validity}} {{.Validity}}.{{end}}</div>
   <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" class="ground" style="table-layout:fixed;background-color:#f1f1f3;">
     <tr><td class="outside" align="center" style="padding:40px 12px;">
@@ -47,7 +46,7 @@
             <tr>
               <td width="38" valign="middle"><img src="cid:lekalo-mark" alt="" width="30" height="30" style="display:block;border:0;"></td>
               <td class="brand" style="font:22px/28px {{template "mono"}};letter-spacing:-0.04em;color:#ffffff;"><strong>lekalo.</strong>studio</td>
-              <td class="section" align="right" style="font:14px/20px {{template "mono"}};color:#dedee5;">{{.Section}}</td>
+              <td class="section" align="right" style="font:13px/20px {{template "sans"}};letter-spacing:0.045em;color:#dedee5;">{{upper .Section}}</td>
             </tr>
           </table>
         </td></tr>
@@ -56,20 +55,20 @@
             <tr>{{range 8}}{{range $i := 5}}<td valign="bottom" align="center" style="font-size:0;line-height:0;"><div style="background-color:#aaaab4;width:1px;height:{{if eq $i 2}}13{{else}}6{{end}}px;"></div></td>{{end}}{{end}}</tr>
           </table>
         </td></tr>
-        <tr><td class="main inset ink" style="padding:42px 40px 36px;color:#141418;font-family:{{template "mono"}};">
+        <tr><td class="main inset ink" style="padding:42px 40px 36px;color:#141418;font-family:{{template "sans"}};">
           {{if .JoinCode}}
           {{template "join-code" .}}
           {{else if .WorkspaceName}}
           {{template "workspace-ready" .}}
           {{else}}
-          <h1 style="font-family:{{template "mono"}};margin:0;font-size:32px;line-height:39px;letter-spacing:-0.02em;text-wrap:balance;font-weight:700;">{{upper .Title}}</h1>
-          {{with .Detail}}<p class="quiet" style="margin:9px 0 0;color:#60606c;font:14px/21px {{template "mono"}};">{{.}}</p>{{end}}
+          <h1 style="font-family:{{template "sans"}};margin:0;font-size:32px;line-height:39px;letter-spacing:-0.02em;text-wrap:balance;font-weight:700;">{{upper .Title}}</h1>
+          {{with .Detail}}<p class="quiet" style="margin:9px 0 0;color:#60606c;font:14px/21px {{template "sans"}};">{{.}}</p>{{end}}
           {{with .Intro}}<p class="bodycopy" style="margin:16px 0 0;font-size:16px;line-height:25px;color:#38383f;">{{.}}</p>{{end}}
-          {{with .Address}}<p class="quiet" style="margin:10px 0 0;color:#60606c;font:14px/21px {{template "mono"}};">{{.}}</p>{{end}}
+          {{with .Address}}<p class="quiet" style="margin:10px 0 0;color:#60606c;font:14px/21px {{template "sans"}};">{{.}}</p>{{end}}
           {{with .Facts}}{{template "facts" .}}{{end}}
           {{if .Guidance}}
           <div class="rule" style="border-top:1px solid #dcdce2;margin-top:22px;padding-top:20px;">
-            <h2 style="font-family:{{template "mono"}};margin:0;font-size:18px;line-height:24px;letter-spacing:-0.02em;">{{upper .GuidanceTitle}}</h2>
+            <h2 style="font-family:{{template "sans"}};margin:0;font-size:18px;line-height:24px;letter-spacing:-0.02em;">{{upper .GuidanceTitle}}</h2>
             <p class="bodycopy" style="margin:6px 0 0;color:#38383f;font-size:15px;line-height:23px;">{{.Guidance}}</p>
           </div>
           {{end}}
@@ -80,7 +79,7 @@
             <tr><td height="26" style="font-size:0;line-height:0;">&nbsp;</td></tr>
             {{if .Action}}
             <tr><td class="button" bgcolor="#311eee" align="center" style="background-color:#311eee;mso-padding-alt:16px 18px;">
-              <a class="button" href="{{.Link}}" style="display:block;padding:16px 18px;background-color:#311eee;color:#ffffff;font:bold 16px/22px {{template "mono"}};text-decoration:none;">{{.Action}}</a>
+              <a class="button" href="{{.Link}}" style="display:block;padding:16px 18px;background-color:#311eee;color:#ffffff;font:bold 15px/22px {{template "sans"}};letter-spacing:0.035em;text-decoration:none;">{{upper .Action}}</a>
             </td></tr>
             {{end}}
             {{if .Code}}
@@ -88,33 +87,33 @@
             <tr><td style="padding:24px 0 12px;">
               <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0"><tr>
                 <td width="50%">{{template "line"}}</td>
-                <td align="center" class="quiet" style="padding:0 14px;white-space:nowrap;color:#60606c;font:14px/20px {{template "mono"}};">or enter this code</td>
+                <td align="center" class="quiet" style="padding:0 14px;white-space:nowrap;color:#60606c;font:14px/20px {{template "sans"}};">or enter this code</td>
                 <td width="50%">{{template "line"}}</td>
               </tr></table>
             </td></tr>
             {{end}}
             <tr><td align="center" class="ink" style="color:#141418;font:bold 36px/44px {{template "mono"}};letter-spacing:0.06em;white-space:nowrap;-webkit-user-select:all;user-select:all;">{{.Code}}</td></tr>
             {{end}}
-            {{with .Validity}}<tr><td align="center" class="quiet" style="padding-top:{{if $.Code}}6{{else}}12{{end}}px;color:#60606c;font:14px/20px {{template "mono"}};">{{.}}</td></tr>{{end}}
+            {{with .Validity}}<tr><td align="center" class="quiet" style="padding-top:{{if $.Code}}6{{else}}12{{end}}px;color:#60606c;font:14px/20px {{template "sans"}};">{{.}}</td></tr>{{end}}
           </table>
           {{end}}
           {{if .Ignore}}
-          <p align="center" class="quiet" style="margin:22px 0 0;font:13px/20px {{template "mono"}};color:#60606c;text-wrap:balance;">If you weren’t expecting this email, you can ignore it.</p>
+          <p align="center" class="quiet" style="margin:22px 0 0;font:13px/20px {{template "sans"}};color:#60606c;text-wrap:balance;">If you weren’t expecting this email, you can ignore it.</p>
           {{end}}
         </td></tr>
         <tr><td align="center" bgcolor="#101012" style="padding:24px 22px;background-color:#101012;">
           <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="max-width:480px;">
-            <tr><td align="center" style="font:14px/22px {{template "mono"}};color:#c6c6cc;">
+            <tr><td align="center" style="font:14px/22px {{template "sans"}};color:#c6c6cc;">
               NEED HELP? <a href="mailto:{{.Contact}}" style="display:inline-block;color:#ffffff;font-weight:bold;text-decoration:none;">{{.Contact}}</a>
             </td></tr>
             {{if .Site}}
-            <tr><td align="center" style="font:13px/20px {{template "mono"}};color:#a7a7af;">
+            <tr><td align="center" style="font:13px/20px {{template "sans"}};color:#a7a7af;">
               <a href="{{.Site}}help" style="display:inline-block;padding:6px 4px;color:#dddddf;text-decoration:underline;text-underline-offset:3px;">HELP CENTER</a> &middot;
               <a href="{{.Site}}terms" style="display:inline-block;padding:6px 4px;color:#dddddf;text-decoration:underline;text-underline-offset:3px;">TERMS</a> &middot;
               <a href="{{.Site}}privacy" style="display:inline-block;padding:6px 4px;color:#dddddf;text-decoration:underline;text-underline-offset:3px;">PRIVACY</a>
             </td></tr>
             {{end}}
-            <tr><td align="center" style="padding-top:10px;font:12px/18px {{template "mono"}};color:#b4b4bc;">
+            <tr><td align="center" style="padding-top:10px;font:12px/18px {{template "sans"}};color:#b4b4bc;">
               {{if .Site}}<a href="{{.Site}}" style="color:#b4b4bc;text-decoration:underline;text-underline-offset:2px;">LEKALO STUDIO</a>{{else}}LEKALO STUDIO{{end}} BY {{.Company}}<br>
               {{.Street}}<br>
               {{.City}} &middot; {{.Registration}}
@@ -127,23 +126,24 @@
   </table>
 </body>
 </html>
+{{define "sans"}}'Helvetica Neue',Helvetica,Arial,sans-serif{{end}}
 {{define "mono"}}FeatureMono,'Courier New',Courier,monospace{{end}}
 {{define "line"}}<div class="rule" style="border-top:1px solid #dcdce2;font-size:0;line-height:0;"></div>{{end}}
 {{define "join-code"}}
-  <h1 align="center" style="font-family:{{template "mono"}};margin:0;font-size:30px;line-height:38px;letter-spacing:-0.02em;font-weight:700;">{{upper .Title}}</h1>
+  <h1 align="center" style="font-family:{{template "sans"}};margin:0;font-size:30px;line-height:38px;letter-spacing:-0.02em;font-weight:700;">{{upper .Title}}</h1>
   <p align="center" class="bodycopy" style="margin:12px 0 24px;color:#38383f;font-size:16px;line-height:25px;text-wrap:balance;">{{.Intro}}</p>
   <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="table-layout:fixed;">
     <tr><td bgcolor="#311eee" align="center" style="padding:22px 0 20px;background-color:#311eee;color:#ffffff;">
       <div class="digits" style="font:bold 48px/58px {{template "mono"}};letter-spacing:0.06em;white-space:nowrap;-webkit-user-select:all;user-select:all;">{{.Code}}</div>
-      <div style="padding-top:4px;font:14px/21px {{template "mono"}};">{{.Validity}}</div>
+      <div style="padding-top:4px;font:14px/21px {{template "sans"}};">{{.Validity}}</div>
     </td></tr>
   </table>
 {{end}}
 {{define "workspace-ready"}}
   <div align="center" style="font-size:0;line-height:0;">
-    <span aria-hidden="true" style="display:inline-block;background-color:#311eee;color:#ffffff;width:40px;font:bold 24px/40px {{template "mono"}};">&#10003;</span>
+    <span aria-hidden="true" style="display:inline-block;background-color:#311eee;color:#ffffff;width:40px;font:bold 24px/40px {{template "sans"}};">&#10003;</span>
   </div>
-  <h1 align="center" style="font-family:{{template "mono"}};margin:18px 0 0;font-size:30px;line-height:37px;letter-spacing:-0.02em;text-wrap:balance;">{{upper .Title}}</h1>
+  <h1 align="center" style="font-family:{{template "sans"}};margin:18px 0 0;font-size:30px;line-height:37px;letter-spacing:-0.02em;text-wrap:balance;">{{upper .Title}}</h1>
   <p class="bodycopy" align="center" style="margin:12px 0 24px;color:#38383f;font-size:16px;line-height:25px;text-wrap:balance;">{{.Intro}}</p>
   <div align="center" class="rule" style="padding-top:20px;border-top:1px solid #dcdce2;">
     <strong style="font-size:20px;line-height:26px;">{{.WorkspaceName}}</strong>
@@ -154,8 +154,8 @@
   <table class="facts" width="100%" border="0" cellpadding="0" cellspacing="0" style="table-layout:fixed;margin-top:22px;">
     {{range .}}
     <tr>
-      <th class="fact-label quiet rule" width="32%" scope="row" align="left" valign="top" style="border-top:1px solid #dcdce2;padding:14px 0;font:14px/22px {{template "mono"}};color:#60606c;">{{.Label}}</th>
-      <td class="fact-value ink rule" align="right" valign="top" style="border-top:1px solid #dcdce2;padding:14px 0;font:15px/22px {{template "mono"}};color:#141418;overflow-wrap:anywhere;word-break:break-word;">{{.Value}}</td>
+      <th class="fact-label quiet rule" width="32%" scope="row" align="left" valign="top" style="border-top:1px solid #dcdce2;padding:14px 0;font:14px/22px {{template "sans"}};color:#60606c;">{{.Label}}</th>
+      <td class="fact-value ink rule" align="right" valign="top" style="border-top:1px solid #dcdce2;padding:14px 0;font:15px/22px {{template "sans"}};color:#141418;overflow-wrap:anywhere;word-break:break-word;">{{.Value}}</td>
     </tr>
     {{end}}
   </table>
@@ -164,15 +164,15 @@
 {{range .}}
 <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="table-layout:fixed;">
   <tr>
-    <td class="ink{{if .Red}} urgent{{end}}" style="padding:24px 0 9px;border-bottom:1px solid currentColor;font:bold 16px/22px {{template "mono"}};color:{{if .Red}}#b42323{{else}}#141418{{end}};">{{upper .Name}}</td>
-    <td class="ink{{if .Red}} urgent{{end}}" align="right" style="padding:24px 0 9px;border-bottom:1px solid currentColor;font:14px/22px {{template "mono"}};color:{{if .Red}}#b42323{{else}}#141418{{end}};">{{.Count}}</td>
+    <td class="ink{{if .Red}} urgent{{end}}" style="padding:24px 0 9px;border-bottom:1px solid currentColor;font:bold 16px/22px {{template "sans"}};color:{{if .Red}}#b42323{{else}}#141418{{end}};">{{upper .Name}}</td>
+    <td class="ink{{if .Red}} urgent{{end}}" align="right" style="padding:24px 0 9px;border-bottom:1px solid currentColor;font:14px/22px {{template "sans"}};color:{{if .Red}}#b42323{{else}}#141418{{end}};">{{.Count}}</td>
   </tr>
   {{range .Rows}}
   <tr>
-    <td class="quiet" style="padding-top:12px;font:13px/19px {{template "mono"}};color:#60606c;">{{.Ticker}}</td>
-    <td class="quiet" align="right" style="padding-top:12px;font:13px/19px {{template "mono"}};color:#60606c;">{{.Note}}</td>
+    <td class="quiet" style="padding-top:12px;font:13px/19px {{template "sans"}};color:#60606c;">{{.Ticker}}</td>
+    <td class="quiet" align="right" style="padding-top:12px;font:13px/19px {{template "sans"}};color:#60606c;">{{.Note}}</td>
   </tr>
-  <tr><td class="ink rule" colspan="2" style="padding:3px 0 12px;border-bottom:1px solid #e6e6ec;font:16px/22px {{template "mono"}};color:#141418;">{{.Title}}</td></tr>
+  <tr><td class="ink rule" colspan="2" style="padding:3px 0 12px;border-bottom:1px solid #e6e6ec;font:16px/22px {{template "sans"}};color:#141418;">{{.Title}}</td></tr>
   {{end}}
 </table>
 {{end}}

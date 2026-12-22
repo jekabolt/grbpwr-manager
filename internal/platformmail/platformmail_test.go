@@ -56,19 +56,19 @@ func TestRenderLetters(t *testing.T) {
 		{KindJoinCode, Payload{Code: "182736", TeamName: "Atelier Anna", Slug: "atelier-anna"},
 			"182 736 · join Atelier Anna", []string{"182 736", "Atelier Anna", "Valid for 24 hours"}},
 		{KindJoinRequest, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Email: "joiner@example.com", Link: "https://atelier-anna.beta.lekalo.studio/workspace#people"},
-			"join request · Atelier Anna", []string{"Atelier Anna", "joiner@example.com", "Review requests"}},
+			"join request · Atelier Anna", []string{"Atelier Anna", "joiner@example.com", "REVIEW REQUESTS"}},
 		{KindJoinApproved, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Link: "https://atelier-anna.beta.lekalo.studio/"},
-			"Atelier Anna · joined", []string{"WELCOME TO ATELIER ANNA", "Open workspace"}},
+			"Atelier Anna · joined", []string{"WELCOME TO ATELIER ANNA", "OPEN WORKSPACE"}},
 		{KindTeamRequest, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Email: "anna@example.com", Link: "https://console.beta.lekalo.studio/"},
 			"new team · Atelier Anna", []string{"Atelier Anna", "beta.lekalo.studio/atelier-anna", "anna@example.com", "console.beta.lekalo.studio"}},
 		{KindTeamApproved, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Link: "https://atelier-anna.beta.lekalo.studio/"},
-			"Atelier Anna · approved", []string{"Open workspace", "https://atelier-anna.beta.lekalo.studio/"}},
+			"Atelier Anna · approved", []string{"OPEN WORKSPACE", "https://atelier-anna.beta.lekalo.studio/"}},
 		{KindRestore, Payload{Code: "120934", Link: "https://beta.lekalo.studio/restore#token=jkl", Until: &until, Deleted: &deleted},
 			"120 934 · restore account", []string{"120 934", "restore#token=jkl", "until Dec 20, 2026", "deleted Nov 20, 2026"}},
 		{KindAccountDeleted, Payload{Link: "https://beta.lekalo.studio/restore", Until: &until},
 			"account deleted", []string{"until Dec 20, 2026", "https://beta.lekalo.studio/restore"}},
 		{KindPasswordSet, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", From: "anna", Link: "https://atelier-anna.beta.lekalo.studio/"},
-			"Atelier Anna · password changed", []string{"PASSWORD CHANGED", "Team: Atelier Anna", "Changed by: anna", "Sign in"}},
+			"Atelier Anna · password changed", []string{"PASSWORD CHANGED", "Team: Atelier Anna", "Changed by: anna", "SIGN IN"}},
 	}
 	for _, c := range cases {
 		m, err := tpl.render(c.kind, c.p, "beta.lekalo.studio")
@@ -220,10 +220,10 @@ func TestWorkspaceAndSecurityDetails(t *testing.T) {
 		payload    Payload
 		want, omit string
 	}{
-		{KindTeamRequest, Payload{Link: link, TeamName: team, Slug: "atelier"}, "Review request", "Requested by"},
-		{KindTeamApproved, Payload{Link: link, TeamName: team, Slug: "atelier"}, "Open workspace", "Review request"},
-		{KindPasswordSet, Payload{Link: link, TeamName: team, From: team, Slug: "atelier"}, "Sign in", "Changed by"},
-		{KindPasswordChanged, Payload{Link: link}, "Reset password", "Sign in"},
+		{KindTeamRequest, Payload{Link: link, TeamName: team, Slug: "atelier"}, "REVIEW REQUEST", "Requested by"},
+		{KindTeamApproved, Payload{Link: link, TeamName: team, Slug: "atelier"}, "OPEN WORKSPACE", "REVIEW REQUEST"},
+		{KindPasswordSet, Payload{Link: link, TeamName: team, From: team, Slug: "atelier"}, "SIGN IN", "Changed by"},
+		{KindPasswordChanged, Payload{Link: link}, "RESET PASSWORD", "SIGN IN"},
 	} {
 		m, err := tpl.render(tc.kind, tc.payload, "beta.lekalo.studio")
 		if err != nil {

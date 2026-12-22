@@ -21,16 +21,16 @@ func TestRenderTaskLetters(t *testing.T) {
 	if m.Subject != "grbpwr · 1 overdue" {
 		t.Fatalf("subject %q", m.Subject)
 	}
-	for _, want := range []string{"OVERDUE", "PRD-28", "образец &lt;брюк&gt;", "dec 16", "2 unread", "ya assigned you", "Open tasks", "#b42323"} {
+	for _, want := range []string{"OVERDUE", "PRD-28", "образец &lt;брюк&gt;", "dec 16", "2 unread", "ya assigned you", "OPEN TASKS", "#b42323"} {
 		if !strings.Contains(m.HTML, want) {
 			t.Fatalf("html lacks %q", want)
 		}
 	}
-	if !strings.Contains(m.Text, "PRD-28  образец <брюк>  · dec 16") || !strings.Contains(m.Text, "Open tasks: https://grbpwr.beta.lekalo.studio/tasks") {
+	if !strings.Contains(m.Text, "PRD-28  образец <брюк>  · dec 16") || !strings.Contains(m.Text, "OPEN TASKS: https://grbpwr.beta.lekalo.studio/tasks") {
 		t.Fatalf("text:\n%s", m.Text)
 	}
 	d, err := tpl.render(KindTaskDue, Payload{Link: "https://x/tasks/DES-6", Event: "DES-6 дизайн папки", Groups: groups[:1]}, "b")
-	if err != nil || d.Subject != "due tomorrow · DES-6 дизайн папки" || !strings.Contains(d.HTML, "Open task<") {
+	if err != nil || d.Subject != "due tomorrow · DES-6 дизайн папки" || !strings.Contains(d.HTML, "OPEN TASK<") {
 		t.Fatalf("due: %q %v", d.Subject, err)
 	}
 	if _, err := tpl.render(KindTaskDigest, Payload{Link: "x", Event: "e"}, "b"); err == nil {
