@@ -48,7 +48,7 @@ func TestLetterPreviews(t *testing.T) {
 		KindJoinRequest:     {Link: link, TeamName: team, Slug: slug, Email: email},
 		KindTeamApproved:    {Link: link, TeamName: team, Slug: slug},
 		KindTeamRequest:     {Link: link, TeamName: team, Slug: slug, Email: email},
-		KindVerify:          {Code: code, Link: link, Slug: slug},
+		KindVerify:          {Code: code, TeamName: team, Slug: slug},
 		KindEmailAdd:        {Code: code},
 		KindReset:           {Code: code, Link: link},
 		KindPasswordSet:     {Link: link, TeamName: team, Slug: slug, From: "Anna K"},
@@ -97,7 +97,10 @@ func TestLetterPreviews(t *testing.T) {
 			if !strings.Contains(m.HTML, `src="cid:lekalo-mark"`) {
 				t.Fatal("missing inline logo")
 			}
-			for _, address := range []string{"hello@lekalo.studio", "https://beta.lekalo.studio/", "https://beta.lekalo.studio/help", "https://beta.lekalo.studio/terms", "https://beta.lekalo.studio/privacy"} {
+			if !strings.Contains(m.HTML, `href="mailto:hello@lekalo.studio"`) || !strings.Contains(m.HTML, ">HELLO@LEKALO.STUDIO</a>") || !strings.Contains(m.Text, "HELLO@LEKALO.STUDIO") {
+				t.Fatal("missing contact address or mailto link")
+			}
+			for _, address := range []string{"https://beta.lekalo.studio/", "https://beta.lekalo.studio/help", "https://beta.lekalo.studio/terms", "https://beta.lekalo.studio/privacy"} {
 				if !strings.Contains(m.HTML, address+`"`) || !strings.Contains(m.Text, address) {
 					t.Fatalf("missing footer address %s", address)
 				}

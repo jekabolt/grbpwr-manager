@@ -20,15 +20,15 @@ func TestWorkspaceAddressStyles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := Payload{Code: "482913", Link: "https://beta.lekalo.studio/confirm#token=abc", Slug: "atelier"}
+	p := Payload{TeamName: "Atelier", Link: "https://beta.lekalo.studio/", Slug: "atelier"}
 
 	platformurl.WorkspaceStyle = platformurl.SubdomainStyle
-	oldStyle, err := tpl.render(KindVerify, p, "beta.lekalo.studio")
+	oldStyle, err := tpl.render(KindTeamApproved, p, "beta.lekalo.studio")
 	if err != nil || !strings.Contains(oldStyle.Text, "atelier.beta.lekalo.studio") {
 		t.Fatalf("subdomain address: %q, %v", oldStyle.Text, err)
 	}
 	platformurl.WorkspaceStyle = platformurl.PathStyle
-	pathStyle, err := tpl.render(KindVerify, p, "beta.lekalo.studio")
+	pathStyle, err := tpl.render(KindTeamApproved, p, "beta.lekalo.studio")
 	if err != nil || !strings.Contains(pathStyle.Text, "beta.lekalo.studio/atelier") {
 		t.Fatalf("path address: %q, %v", pathStyle.Text, err)
 	}
@@ -47,14 +47,14 @@ func TestRenderLetters(t *testing.T) {
 		subject string
 		want    []string
 	}{
-		{KindVerify, Payload{Code: "482913", Link: "https://beta.lekalo.studio/confirm#token=abc", Slug: "atelier"},
-			"482 913 · confirm email", []string{"482 913", "confirm#token=abc", "beta.lekalo.studio/atelier"}},
+		{KindVerify, Payload{Code: "482913", Slug: "atelier"},
+			"482 913 · confirm email", []string{"482 913", "Enter this code to complete your registration.", "Valid for 24 hours"}},
 		{KindReset, Payload{Code: "731054", Link: "https://beta.lekalo.studio/reset#token=def"},
 			"731 054 · reset password", []string{"731 054", "reset#token=def"}},
 		{KindInvite, Payload{TeamName: "Atelier & Co", From: "anna", Link: "https://beta.lekalo.studio/join#token=ghi"},
 			"Invitation to join Atelier & Co on Lekalo Studio", []string{"join#token=ghi", "invited by anna", "JOIN ATELIER & CO"}},
 		{KindJoinCode, Payload{Code: "182736", TeamName: "Atelier Anna", Slug: "atelier-anna"},
-			"182 736 · join Atelier Anna", []string{"182 736", "Atelier Anna", "Valid for 24 hours"}},
+			"182 736 · confirm email", []string{"182 736", "Enter this code to join Atelier Anna.", "Valid for 24 hours"}},
 		{KindJoinRequest, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Email: "joiner@example.com", Link: "https://atelier-anna.beta.lekalo.studio/workspace#people"},
 			"join request · Atelier Anna", []string{"Atelier Anna", "joiner@example.com", "REVIEW REQUESTS"}},
 		{KindJoinApproved, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Link: "https://atelier-anna.beta.lekalo.studio/"},
@@ -90,35 +90,58 @@ func TestRenderLetters(t *testing.T) {
 			t.Fatalf("%s html misses the link or base:\n%s", c.kind, m.HTML)
 		}
 	}
-	// The join code letter is the code alone: the person types it on the join page they are on. A
-	// link in the payload (a row queued before this) is not printed either: it led to /join without
-	// the shared link's key, which reads «link expired».
-	for _, p := range []Payload{
-		{Code: "182736", TeamName: "Atelier Anna", Slug: "atelier-anna"},
-		{Code: "182736", TeamName: "Atelier Anna", Slug: "atelier-anna", Link: "https://beta.lekalo.studio/atelier-anna/join"},
-	} {
-		jc, err := tpl.render(KindJoinCode, p, "beta.lekalo.studio")
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, banned := range []string{"return to join", "/join", `class="button"`} {
-			if strings.Contains(jc.Text, banned) || strings.Contains(jc.HTML, banned) {
-				t.Fatalf("join code letter carries %q:\n%s\n%s", banned, jc.Text, jc.HTML)
-			}
-		}
-		if !strings.Contains(jc.HTML, "182 736") || !strings.Contains(jc.HTML, "Atelier Anna") {
-			t.Fatalf("join code letter html misses the code or the team:\n%s", jc.HTML)
-		}
-	}
-	// It goes out on its code, with or without a link; without a code it does not.
-	if !sendable(KindJoinCode, Payload{Code: "182736"}) || !sendable(KindJoinCode, Payload{Code: "182736", Link: "l"}) ||
-		sendable(KindJoinCode, Payload{Link: "l"}) {
-		t.Fatal("join code letter: sendable must follow the code, not the link")
-	}
 	// html escapes the team name.
 	m, _ := tpl.render(KindInvite, Payload{TeamName: "<b>x</b>", Link: "https://x/join#token=1"}, "x")
 	if strings.Contains(m.HTML, "<b>x</b>") {
 		t.Fatal("team name not escaped in html")
+	}
+}
+
+// The outbox kinds remain distinct, but the only visible difference is the instruction.
+func TestSignUpLettersUseOneCodeOnlyTemplate(t *testing.T) {
+	tpl, err := parseTemplates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const base = "beta.lekalo.studio"
+	var first Message
+	for _, kind := range []string{KindVerify, KindJoinCode} {
+		p := Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Code: "012345"}
+		m, err := tpl.render(kind, p, base)
+		if err != nil {
+			t.Fatalf("%s without link: %v", kind, err)
+		}
+		if m.Subject != "012 345 · confirm email" {
+			t.Fatalf("%s subject = %q", kind, m.Subject)
+		}
+		for _, body := range []string{m.Text, m.HTML} {
+			if !strings.Contains(body, "012 345") || !strings.Contains(body, "Valid for 24 hours") ||
+				strings.Contains(body, `class="button"`) || strings.Contains(body, p.Slug) {
+				t.Fatalf("%s: wrong code, expiry or unexpected action", kind)
+			}
+		}
+
+		// Legacy links in pending outbox rows must have no effect on either format.
+		p.Link = "https://beta.lekalo.studio/confirm#token=sample"
+		if kind == KindJoinCode {
+			p.Link = "https://beta.lekalo.studio/atelier-anna/join"
+		}
+		if queued, err := tpl.render(kind, p, base); err != nil || queued != m {
+			t.Fatalf("%s: queued link changed output: %v", kind, err)
+		}
+		p.Code = ""
+		if sendable(kind, p) {
+			t.Fatalf("%s accepted a link alone", kind)
+		}
+		if kind == KindVerify {
+			first = m
+			continue
+		}
+		const join = "Enter this code to join Atelier Anna."
+		const register = "Enter this code to complete your registration."
+		if strings.ReplaceAll(m.HTML, join, register) != first.HTML || strings.ReplaceAll(m.Text, join, register) != first.Text {
+			t.Fatal("registration and join letters differ beyond the instruction")
+		}
 	}
 }
 

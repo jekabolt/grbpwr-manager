@@ -109,15 +109,20 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 		d.Address = strings.TrimSuffix(strings.TrimPrefix(platformurl.Workspace(base, p.Slug, "/", nil, ""), "https://"), "/")
 	}
 	switch kind {
-	case KindVerify:
-		if p.Code == "" {
-			return Message{}, errors.New("platformmail: verify letter without a code")
-		}
+	case KindVerify, KindJoinCode:
+		// The recipient enters the code on the open form. Never render an
+		// action or workspace address, even for queued rows carrying a link.
+		d.Address = ""
 		d.Code = spaced(p.Code)
 		d.Subject = d.Code + " · confirm email"
 		d.Title = "Confirm your email"
-		d.Intro = "Verify this address to continue setting up your Lekalo account."
-		d.Action = "Confirm email"
+		d.Intro = "Enter this code to complete your registration."
+		if kind == KindJoinCode {
+			if p.TeamName == "" {
+				return Message{}, errors.New("platformmail: join code letter without a team")
+			}
+			d.Intro = "Enter this code to join " + p.TeamName + "."
+		}
 	case KindReset:
 		if p.Code == "" {
 			return Message{}, errors.New("platformmail: reset letter without a code")
@@ -142,17 +147,6 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 			d.Detail = "invited by " + p.From
 		}
 		d.Action = "Accept invitation"
-	case KindJoinCode:
-		if p.TeamName == "" {
-			return Message{}, errors.New("platformmail: join code letter without a team")
-		}
-		d.Code = spaced(p.Code)
-		d.Subject = d.Code + " · join " + p.TeamName
-		d.Section = "Workspace"
-		d.Title = "Confirm your email"
-		d.Intro = "Enter this code on the join page for " + p.TeamName + "."
-		// The join page is already open. The workspace address isn't a way back to it.
-		d.Address = ""
 	case KindJoinRequest:
 		if p.TeamName == "" || p.Slug == "" || p.Email == "" {
 			return Message{}, errors.New("platformmail: join request letter without a team or email")
