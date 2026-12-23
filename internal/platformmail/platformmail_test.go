@@ -48,27 +48,27 @@ func TestRenderLetters(t *testing.T) {
 		want    []string
 	}{
 		{KindVerify, Payload{Code: "482913", Slug: "atelier"},
-			"482 913 · confirm email", []string{"482 913", "Enter this code to complete your registration.", "Valid for 24 hours"}},
+			"482 913 · CONFIRM EMAIL", []string{"482 913", "ENTER THIS CODE TO COMPLETE YOUR REGISTRATION.", "VALID FOR 24 HOURS"}},
 		{KindReset, Payload{Code: "731054", Link: "https://beta.lekalo.studio/reset#token=def"},
-			"731 054 · reset password", []string{"731 054", "reset#token=def"}},
+			"731 054 · RESET PASSWORD", []string{"731 054", "reset#token=def"}},
 		{KindInvite, Payload{TeamName: "Atelier & Co", From: "anna", Link: "https://beta.lekalo.studio/join#token=ghi"},
-			"Invitation to join Atelier & Co on Lekalo Studio", []string{"join#token=ghi", "invited by anna", "JOIN ATELIER & CO"}},
+			"INVITATION TO JOIN ATELIER & CO ON LEKALO STUDIO", []string{"join#token=ghi", "INVITED BY ANNA", "JOIN ATELIER & CO"}},
 		{KindJoinCode, Payload{Code: "182736", TeamName: "Atelier Anna", Slug: "atelier-anna"},
-			"182 736 · confirm email", []string{"182 736", "Enter this code to join Atelier Anna.", "Valid for 24 hours"}},
+			"182 736 · CONFIRM EMAIL", []string{"182 736", "ENTER THIS CODE TO JOIN ATELIER ANNA.", "VALID FOR 24 HOURS"}},
 		{KindJoinRequest, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Email: "joiner@example.com", Link: "https://atelier-anna.beta.lekalo.studio/workspace#people"},
-			"join request · Atelier Anna", []string{"Atelier Anna", "joiner@example.com", "REVIEW REQUESTS"}},
+			"JOIN REQUEST · ATELIER ANNA", []string{"ATELIER ANNA", "joiner@example.com", "REVIEW REQUESTS"}},
 		{KindJoinApproved, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Link: "https://atelier-anna.beta.lekalo.studio/"},
-			"Atelier Anna · joined", []string{"WELCOME TO ATELIER ANNA", "OPEN WORKSPACE"}},
+			"ATELIER ANNA · JOINED", []string{"WELCOME TO ATELIER ANNA", "OPEN WORKSPACE"}},
 		{KindTeamRequest, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Email: "anna@example.com", Link: "https://console.beta.lekalo.studio/"},
-			"new team · Atelier Anna", []string{"Atelier Anna", "beta.lekalo.studio/atelier-anna", "anna@example.com", "console.beta.lekalo.studio"}},
+			"NEW TEAM · ATELIER ANNA", []string{"ATELIER ANNA", "beta.lekalo.studio/atelier-anna", "anna@example.com", "console.beta.lekalo.studio"}},
 		{KindTeamApproved, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", Link: "https://atelier-anna.beta.lekalo.studio/"},
-			"Atelier Anna · approved", []string{"OPEN WORKSPACE", "https://atelier-anna.beta.lekalo.studio/"}},
+			"ATELIER ANNA · APPROVED", []string{"OPEN WORKSPACE", "https://atelier-anna.beta.lekalo.studio/"}},
 		{KindRestore, Payload{Code: "120934", Link: "https://beta.lekalo.studio/restore#token=jkl", Until: &until, Deleted: &deleted},
-			"120 934 · restore account", []string{"120 934", "restore#token=jkl", "until Dec 20, 2026", "deleted Nov 20, 2026"}},
+			"120 934 · RESTORE ACCOUNT", []string{"120 934", "restore#token=jkl", "UNTIL DEC 20, 2026", "DELETED NOV 20, 2026"}},
 		{KindAccountDeleted, Payload{Link: "https://beta.lekalo.studio/restore", Until: &until},
-			"account deleted", []string{"until Dec 20, 2026", "https://beta.lekalo.studio/restore"}},
+			"ACCOUNT DELETED", []string{"UNTIL DEC 20, 2026", "https://beta.lekalo.studio/restore"}},
 		{KindPasswordSet, Payload{TeamName: "Atelier Anna", Slug: "atelier-anna", From: "anna", Link: "https://atelier-anna.beta.lekalo.studio/"},
-			"Atelier Anna · password changed", []string{"PASSWORD CHANGED", "Team: Atelier Anna", "Changed by: anna", "SIGN IN"}},
+			"ATELIER ANNA · PASSWORD CHANGED", []string{"PASSWORD CHANGED", "TEAM: ATELIER ANNA", "CHANGED BY: ANNA", "SIGN IN"}},
 	}
 	for _, c := range cases {
 		m, err := tpl.render(c.kind, c.p, "beta.lekalo.studio")
@@ -78,7 +78,7 @@ func TestRenderLetters(t *testing.T) {
 		if m.Subject != c.subject {
 			t.Fatalf("%s subject = %q, want %q", c.kind, m.Subject, c.subject)
 		}
-		if c.kind == KindJoinRequest && strings.Contains(m.Subject, c.p.Email) {
+		if c.kind == KindJoinRequest && strings.Contains(strings.ToLower(m.Subject), c.p.Email) {
 			t.Fatalf("join request subject contains the address: %q", m.Subject)
 		}
 		for _, w := range c.want {
@@ -92,7 +92,7 @@ func TestRenderLetters(t *testing.T) {
 	}
 	// html escapes the team name.
 	m, _ := tpl.render(KindInvite, Payload{TeamName: "<b>x</b>", Link: "https://x/join#token=1"}, "x")
-	if strings.Contains(m.HTML, "<b>x</b>") {
+	if strings.Contains(strings.ToLower(m.HTML), "<b>x</b>") {
 		t.Fatal("team name not escaped in html")
 	}
 }
@@ -111,11 +111,11 @@ func TestSignUpLettersUseOneCodeOnlyTemplate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s without link: %v", kind, err)
 		}
-		if m.Subject != "012 345 · confirm email" {
+		if m.Subject != "012 345 · CONFIRM EMAIL" {
 			t.Fatalf("%s subject = %q", kind, m.Subject)
 		}
 		for _, body := range []string{m.Text, m.HTML} {
-			if !strings.Contains(body, "012 345") || !strings.Contains(body, "Valid for 24 hours") ||
+			if !strings.Contains(body, "012 345") || !strings.Contains(body, "VALID FOR 24 HOURS") ||
 				strings.Contains(body, `class="button"`) || strings.Contains(body, p.Slug) {
 				t.Fatalf("%s: wrong code, expiry or unexpected action", kind)
 			}
@@ -137,8 +137,8 @@ func TestSignUpLettersUseOneCodeOnlyTemplate(t *testing.T) {
 			first = m
 			continue
 		}
-		const join = "Enter this code to join Atelier Anna."
-		const register = "Enter this code to complete your registration."
+		const join = "ENTER THIS CODE TO JOIN ATELIER ANNA."
+		const register = "ENTER THIS CODE TO COMPLETE YOUR REGISTRATION."
 		if strings.ReplaceAll(m.HTML, join, register) != first.HTML || strings.ReplaceAll(m.Text, join, register) != first.Text {
 			t.Fatal("registration and join letters differ beyond the instruction")
 		}
@@ -153,7 +153,7 @@ func TestLetterLines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const ignore = "If you weren’t expecting this email, you can ignore it."
+	const ignore = "IF YOU WEREN’T EXPECTING THIS EMAIL, YOU CAN IGNORE IT."
 	until := time.Date(2026, 12, 20, 23, 30, 0, 0, time.UTC)
 	render := func(kind string, p Payload) Message {
 		t.Helper()
@@ -198,35 +198,35 @@ func TestLetterLines(t *testing.T) {
 
 	// Invite: the team is named; «invited by» only with a name.
 	named := render(KindInvite, Payload{TeamName: "Atelier Anna", From: "Anna K", Link: "l"})
-	if !both(named, "invited by Anna K") || !both(named, "JOIN ATELIER ANNA") || named.Subject != "Invitation to join Atelier Anna on Lekalo Studio" {
+	if !both(named, "INVITED BY ANNA K") || !both(named, "JOIN ATELIER ANNA") || named.Subject != "INVITATION TO JOIN ATELIER ANNA ON LEKALO STUDIO" {
 		t.Fatalf("named invite:\n%s", named.Text)
 	}
 	bare := render(KindInvite, Payload{TeamName: "Atelier Anna", Link: "l"})
-	if !none(bare, "invited by") || !none(bare, "from ") {
+	if !none(bare, "INVITED BY") || !none(bare, "FROM ") {
 		t.Fatalf("invite without a name has a sender line:\n%s", bare.Text)
 	}
 
 	// Show the actor separately only if the team owner has a display name.
 	setNamed := render(KindPasswordSet, Payload{TeamName: "Atelier Anna", From: "Anna K", Link: "l"})
-	if !both(setNamed, "Anna K") || !both(setNamed, "Atelier Anna") || !both(setNamed, "Changed by") {
+	if !both(setNamed, "ANNA K") || !both(setNamed, "ATELIER ANNA") || !both(setNamed, "CHANGED BY") {
 		t.Fatalf("named password set:\n%s", setNamed.Text)
 	}
 	setBare := render(KindPasswordSet, Payload{TeamName: "Atelier Anna", From: "Atelier Anna", Link: "l"})
-	if !both(setBare, "Atelier Anna") || !none(setBare, "Changed by") {
+	if !both(setBare, "ATELIER ANNA") || !none(setBare, "CHANGED BY") {
 		t.Fatalf("password set without a name:\n%s", setBare.Text)
 	}
 
 	// Reset: the team under the heading only when a team asked for it.
 	self := render(KindReset, Payload{Code: "731054", Link: "l"})
-	if !none(self, "requested by") || !both(self, "RESET YOUR PASSWORD") {
+	if !none(self, "REQUESTED BY") || !both(self, "RESET YOUR PASSWORD") {
 		t.Fatalf("own reset:\n%s", self.Text)
 	}
 	team := render(KindReset, Payload{Code: "731054", Link: "l", TeamName: "Atelier & Co"})
-	if !strings.Contains(team.Text, "RESET YOUR PASSWORD\nrequested by Atelier & Co\n") ||
-		!strings.Contains(team.HTML, "requested by Atelier &amp; Co") || team.Subject != "731 054 · reset password" {
+	if !strings.Contains(team.Text, "RESET YOUR PASSWORD\nREQUESTED BY ATELIER & CO\n") ||
+		!strings.Contains(team.HTML, "REQUESTED BY ATELIER &amp; CO") || team.Subject != "731 054 · RESET PASSWORD" {
 		t.Fatalf("team reset:\n%s\n%s", team.Text, team.HTML)
 	}
-	if strings.Index(team.HTML, "requested by") > strings.LastIndex(team.HTML, "731 054") { // the subject in <title> also has it
+	if strings.Index(team.HTML, "REQUESTED BY") > strings.LastIndex(team.HTML, "731 054") { // the subject in <title> also has it
 		t.Fatal("team reset: the team is below the code, not under the heading")
 	}
 }
@@ -243,9 +243,9 @@ func TestWorkspaceAndSecurityDetails(t *testing.T) {
 		payload    Payload
 		want, omit string
 	}{
-		{KindTeamRequest, Payload{Link: link, TeamName: team, Slug: "atelier"}, "REVIEW REQUEST", "Requested by"},
+		{KindTeamRequest, Payload{Link: link, TeamName: team, Slug: "atelier"}, "REVIEW REQUEST", "REQUESTED BY"},
 		{KindTeamApproved, Payload{Link: link, TeamName: team, Slug: "atelier"}, "OPEN WORKSPACE", "REVIEW REQUEST"},
-		{KindPasswordSet, Payload{Link: link, TeamName: team, From: team, Slug: "atelier"}, "SIGN IN", "Changed by"},
+		{KindPasswordSet, Payload{Link: link, TeamName: team, From: team, Slug: "atelier"}, "SIGN IN", "CHANGED BY"},
 		{KindPasswordChanged, Payload{Link: link}, "RESET PASSWORD", "SIGN IN"},
 	} {
 		m, err := tpl.render(tc.kind, tc.payload, "beta.lekalo.studio")
@@ -260,7 +260,7 @@ func TestWorkspaceAndSecurityDetails(t *testing.T) {
 				t.Errorf("%s: missing or duplicate workspace address", tc.kind)
 			}
 		}
-		if tc.payload.TeamName != "" && (!strings.Contains(m.HTML, "Atelier &amp; Co") || !strings.Contains(m.Text, team)) {
+		if tc.payload.TeamName != "" && (!strings.Contains(m.HTML, "ATELIER &amp; CO") || !strings.Contains(m.Text, strings.ToUpper(team))) {
 			t.Errorf("%s: missing or unescaped team", tc.kind)
 		}
 	}

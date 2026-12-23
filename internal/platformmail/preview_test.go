@@ -74,6 +74,18 @@ func TestLetterPreviews(t *testing.T) {
 			if m.Subject == "" || !strings.Contains(m.HTML, "<h1 ") || strings.Contains(m.HTML, "ZgotmplZ") {
 				t.Fatal("missing subject, heading or unsafe template output")
 			}
+			// Check the actual copy, not a CSS transformation. Addresses keep their case.
+			for _, word := range strings.Fields(m.Subject + " " + m.Text) {
+				if strings.HasPrefix(word, "https://") || word == "beta.lekalo.studio/"+slug || strings.TrimSuffix(word, ".") == email {
+					continue
+				}
+				if word != strings.ToUpper(word) {
+					t.Fatalf("expected uppercase copy, found %q", word)
+				}
+			}
+			if p.Email != "" && (!strings.Contains(m.HTML, p.Email) || !strings.Contains(m.Text, p.Email)) {
+				t.Fatal("email address changed during rendering")
+			}
 			// All code letters must use the same block, with or without a primary action.
 			if p.Code != "" {
 				var block bytes.Buffer
@@ -86,8 +98,8 @@ func TestLetterPreviews(t *testing.T) {
 			}
 			// A code is an alternative only when the letter also offers a button.
 			hasChoice := p.Code != "" && letterTable[k].needs == needLink
-			if strings.Contains(m.HTML, "or enter this code") != hasChoice ||
-				strings.Contains(m.Text, "Or enter this code") != hasChoice {
+			if strings.Contains(m.HTML, "OR ENTER THIS CODE") != hasChoice ||
+				strings.Contains(m.Text, "OR ENTER THIS CODE") != hasChoice {
 				t.Fatal("incorrect instructions for code entry")
 			}
 			if hasChoice && (strings.Index(m.HTML, link) > strings.LastIndex(m.HTML, spaced(p.Code)) ||
@@ -117,7 +129,7 @@ func TestLetterPreviews(t *testing.T) {
 				if !strings.Contains(body, "beta.lekalo.studio") || strings.Contains(body, link) != (letterTable[k].needs == needLink) || strings.Contains(body, "482 913") != (p.Code != "") {
 					t.Fatalf("%s: wrong footer, action or code", ext)
 				}
-				if strings.Contains(body, "Valid for ") != (letterTable[k].expiry > 0) {
+				if strings.Contains(body, "VALID FOR ") != (letterTable[k].expiry > 0) {
 					t.Fatalf("%s: wrong expiry", ext)
 				}
 				if dir != "" {
@@ -167,7 +179,7 @@ func TestInviteDeliveryFormats(t *testing.T) {
 		if req.Subject != m.Subject || req.From != m.From || len(req.To) != 1 || req.To[0] != m.To {
 			t.Error("unexpected envelope")
 		}
-		if req.Html == nil || *req.Html != m.HTML || !strings.Contains(*req.Html, `href="https://beta.lekalo.studio/grbpwr/join#token=sample&amp;team=grbpwr"`) || !strings.Contains(*req.Html, "Valid for 7 days") {
+		if req.Html == nil || *req.Html != m.HTML || !strings.Contains(*req.Html, `href="https://beta.lekalo.studio/grbpwr/join#token=sample&amp;team=grbpwr"`) || !strings.Contains(*req.Html, "VALID FOR 7 DAYS") {
 			t.Error("missing HTML invitation, expiry or token link")
 		}
 		if req.Attachments == nil || len(*req.Attachments) != 1 {

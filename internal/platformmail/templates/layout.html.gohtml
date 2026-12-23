@@ -35,7 +35,7 @@
   </style>
 </head>
 <body class="ground" style="margin:0;padding:0;background-color:#f1f1f3;font-family:{{template "sans"}};-webkit-text-size-adjust:100%;">
-  <div style="display:none;max-height:0;overflow:hidden;mso-hide:all;">{{if .Intro}}{{.Intro}}{{else}}{{.Title}} · {{.Detail}}{{end}}{{if .Validity}} {{.Validity}}.{{end}}</div>
+  <div style="display:none;max-height:0;overflow:hidden;mso-hide:all;">{{if .Intro}}{{.Intro}}{{else}}{{upper .Title}} · {{.Detail}}{{end}}{{if .Validity}} {{.Validity}}.{{end}}</div>
   <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" class="ground" style="table-layout:fixed;background-color:#f1f1f3;">
     <tr><td class="outside" align="center" style="padding:40px 12px;">
       {{outlookStart}}
@@ -60,7 +60,7 @@
           {{else}}
           <h1 style="font-family:{{template "sans"}};margin:0;font-size:32px;line-height:39px;letter-spacing:-0.02em;text-wrap:balance;font-weight:700;">{{upper .Title}}</h1>
           {{with .Detail}}<p class="quiet" style="margin:9px 0 0;color:#60606c;font:14px/21px {{template "sans"}};">{{.}}</p>{{end}}
-          {{with .Intro}}<p class="bodycopy" style="margin:16px 0 0;font-size:16px;line-height:25px;color:#38383f;">{{.}}</p>{{end}}
+          {{with .Intro}}<p class="bodycopy" style="margin:16px 0 0;text-wrap:pretty;font-size:15px;line-height:23px;color:#38383f;">{{.}}</p>{{end}}
           {{with .Address}}<p class="quiet" style="margin:10px 0 0;color:#60606c;font:14px/21px {{template "sans"}};">{{.}}</p>{{end}}
           {{with .Facts}}{{template "facts" .}}{{end}}
           {{if .Guidance}}
@@ -83,7 +83,7 @@
             <tr><td style="padding:24px 0 12px;">
               <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0"><tr>
                 <td width="50%">{{template "line"}}</td>
-                <td align="center" class="quiet" style="padding:0 14px;white-space:nowrap;color:#60606c;font:14px/20px {{template "sans"}};">or enter this code</td>
+                <td align="center" class="quiet" style="padding:0 14px;white-space:nowrap;color:#60606c;font:14px/20px {{template "sans"}};">OR ENTER THIS CODE</td>
                 <td width="50%">{{template "line"}}</td>
               </tr></table>
             </td></tr>
@@ -96,7 +96,7 @@
           </table>
           {{end}}
           {{if .Ignore}}
-          <p align="center" class="quiet" style="margin:22px 0 0;font:13px/20px {{template "sans"}};color:#60606c;text-wrap:balance;">If you weren’t expecting this email, you can ignore it.</p>
+          <p align="center" class="quiet" style="margin:22px 0 0;font:12px/18px {{template "sans"}};color:#60606c;text-wrap:balance;">IF YOU WEREN’T EXPECTING THIS EMAIL, YOU CAN IGNORE IT.</p>
           {{end}}
         </td></tr>
         <tr><td align="center" bgcolor="#101012" style="padding:24px 22px;background-color:#101012;">
@@ -136,7 +136,7 @@
     <span aria-hidden="true" style="display:inline-block;background-color:#311eee;color:#ffffff;width:40px;font:bold 24px/40px {{template "sans"}};">&#10003;</span>
   </div>
   <h1 align="center" style="font-family:{{template "sans"}};margin:18px 0 0;font-size:30px;line-height:37px;letter-spacing:-0.02em;text-wrap:balance;">{{upper .Title}}</h1>
-  <p class="bodycopy" align="center" style="margin:12px 0 24px;color:#38383f;font-size:16px;line-height:25px;text-wrap:balance;">{{.Intro}}</p>
+  <p class="bodycopy" align="center" style="margin:12px 0 24px;color:#38383f;font-size:15px;line-height:23px;text-wrap:balance;">{{.Intro}}</p>
   <div align="center" class="rule" style="padding-top:20px;border-top:1px solid #dcdce2;">
     <strong style="font-size:20px;line-height:26px;">{{.WorkspaceName}}</strong>
     {{with .Address}}<div class="quiet" style="margin-top:4px;color:#60606c;font-size:14px;line-height:21px;">{{.}}</div>{{end}}
@@ -146,7 +146,7 @@
   <table class="facts" width="100%" border="0" cellpadding="0" cellspacing="0" style="table-layout:fixed;margin-top:22px;">
     {{range .}}
     <tr>
-      <th class="fact-label quiet rule" width="32%" scope="row" align="left" valign="top" style="border-top:1px solid #dcdce2;padding:14px 0;font:14px/22px {{template "sans"}};color:#60606c;">{{.Label}}</th>
+      <th class="fact-label quiet rule" width="32%" scope="row" align="left" valign="top" style="border-top:1px solid #dcdce2;padding:14px 0;font:14px/22px {{template "sans"}};color:#60606c;">{{upper .Label}}</th>
       <td class="fact-value ink rule" align="right" valign="top" style="border-top:1px solid #dcdce2;padding:14px 0;font:15px/22px {{template "sans"}};color:#141418;overflow-wrap:anywhere;word-break:break-word;">{{.Value}}</td>
     </tr>
     {{end}}
@@ -157,14 +157,14 @@
 <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="table-layout:fixed;">
   <tr>
     <td class="ink{{if .Red}} urgent{{end}}" style="padding:24px 0 9px;border-bottom:1px solid currentColor;font:bold 16px/22px {{template "sans"}};color:{{if .Red}}#b42323{{else}}#141418{{end}};">{{upper .Name}}</td>
-    <td class="ink{{if .Red}} urgent{{end}}" align="right" style="padding:24px 0 9px;border-bottom:1px solid currentColor;font:14px/22px {{template "sans"}};color:{{if .Red}}#b42323{{else}}#141418{{end}};">{{.Count}}</td>
+    <td class="ink{{if .Red}} urgent{{end}}" align="right" style="padding:24px 0 9px;border-bottom:1px solid currentColor;font:14px/22px {{template "sans"}};color:{{if .Red}}#b42323{{else}}#141418{{end}};">{{upper .Count}}</td>
   </tr>
   {{range .Rows}}
   <tr>
     <td class="quiet" style="padding-top:12px;font:13px/19px {{template "sans"}};color:#60606c;">{{.Ticker}}</td>
-    <td class="quiet" align="right" style="padding-top:12px;font:13px/19px {{template "sans"}};color:#60606c;">{{.Note}}</td>
+    <td class="quiet" align="right" style="padding-top:12px;font:13px/19px {{template "sans"}};color:#60606c;">{{upper .Note}}</td>
   </tr>
-  <tr><td class="ink rule" colspan="2" style="padding:3px 0 12px;border-bottom:1px solid #e6e6ec;font:16px/22px {{template "sans"}};color:#141418;">{{.Title}}</td></tr>
+  <tr><td class="ink rule" colspan="2" style="padding:3px 0 12px;border-bottom:1px solid #e6e6ec;font:15px/22px {{template "sans"}};color:#141418;">{{upper .Title}}</td></tr>
   {{end}}
 </table>
 {{end}}

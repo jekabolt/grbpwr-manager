@@ -64,7 +64,7 @@ type letterData struct {
 
 // Show the workspace address once, alongside the team it identifies.
 func (d *letterData) addTeamFacts(team string) {
-	d.Facts = append(d.Facts, letterFact{"Team", team})
+	d.Facts = append(d.Facts, letterFact{"Team", strings.ToUpper(team)})
 	if d.Address != "" {
 		d.Facts = append(d.Facts, letterFact{"Workspace", d.Address})
 		d.Address = ""
@@ -78,7 +78,7 @@ func day(t *time.Time) string {
 	if t == nil || t.IsZero() {
 		return ""
 	}
-	return t.UTC().Format("Jan 2, 2006")
+	return strings.ToUpper(t.UTC().Format("Jan 2, 2006"))
 }
 
 // operatorEvents are the operator_alert lines by event.
@@ -116,12 +116,12 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 		d.Code = spaced(p.Code)
 		d.Subject = d.Code + " · confirm email"
 		d.Title = "Confirm your email"
-		d.Intro = "Enter this code to complete your registration."
+		d.Intro = "ENTER THIS CODE TO COMPLETE YOUR REGISTRATION."
 		if kind == KindJoinCode {
 			if p.TeamName == "" {
 				return Message{}, errors.New("platformmail: join code letter without a team")
 			}
-			d.Intro = "Enter this code to join " + p.TeamName + "."
+			d.Intro = "ENTER THIS CODE TO JOIN " + strings.ToUpper(p.TeamName) + "."
 		}
 	case KindReset:
 		if p.Code == "" {
@@ -133,7 +133,7 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 		if p.TeamName != "" {
 			d.Detail = "requested by " + p.TeamName
 		}
-		d.Intro = "We received a request to reset the password for your Lekalo account."
+		d.Intro = "WE RECEIVED A REQUEST TO RESET THE PASSWORD FOR YOUR LEKALO ACCOUNT."
 		d.Action = "Set new password"
 	case KindInvite:
 		if p.TeamName == "" {
@@ -142,7 +142,7 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 		d.Subject = "Invitation to join " + p.TeamName + " on Lekalo Studio"
 		d.Section = "Invitation"
 		d.Title = "Join " + p.TeamName
-		d.Intro = "Accept this invitation to access the team’s workspace on Lekalo Studio."
+		d.Intro = "ACCEPT THIS INVITATION TO ACCESS THE TEAM’S WORKSPACE ON LEKALO STUDIO."
 		if p.From != "" {
 			d.Detail = "invited by " + p.From
 		}
@@ -154,7 +154,7 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 		d.Subject = "join request · " + p.TeamName
 		d.Section = "Workspace"
 		d.Title = "Access request"
-		d.Intro = p.Email + " asked to join " + p.TeamName + ". Review the request to approve or decline it."
+		d.Intro = p.Email + " ASKED TO JOIN " + strings.ToUpper(p.TeamName) + ". REVIEW THE REQUEST TO APPROVE OR DECLINE IT."
 		d.Action = "Review requests"
 	case KindJoinApproved:
 		if p.TeamName == "" {
@@ -163,7 +163,7 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 		d.Subject = p.TeamName + " · joined"
 		d.Section = "Workspace"
 		d.Title = "Welcome to " + p.TeamName
-		d.Intro = "Your request to join the team was approved. You can now open the workspace."
+		d.Intro = "YOUR REQUEST TO JOIN THE TEAM WAS APPROVED. YOU CAN NOW OPEN THE WORKSPACE."
 		d.Action = "Open workspace"
 	case KindTeamRequest:
 		if p.TeamName == "" || p.Slug == "" {
@@ -172,7 +172,7 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 		d.Subject = "new team · " + p.TeamName
 		d.Section = "Console"
 		d.Title = "New team request"
-		d.Intro = "Approve or decline the request in the console."
+		d.Intro = "APPROVE OR DECLINE THE REQUEST IN THE CONSOLE."
 		d.addTeamFacts(p.TeamName)
 		if p.Email != "" {
 			d.Facts = append(d.Facts, letterFact{"Requested by", p.Email})
@@ -186,7 +186,7 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 		d.Section = "Workspace"
 		d.Title = "Your workspace is ready"
 		d.WorkspaceName = p.TeamName
-		d.Intro = "As the owner, you can now invite teammates and manage their access."
+		d.Intro = "AS THE OWNER, YOU CAN NOW INVITE TEAMMATES AND MANAGE THEIR ACCESS."
 		d.Action = "Open workspace"
 	case KindRestore:
 		if p.Code == "" || day(p.Until) == "" {
@@ -198,7 +198,7 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 		if deleted := day(p.Deleted); deleted != "" {
 			d.Detail = "deleted " + deleted
 		}
-		d.Intro = "You have until " + day(p.Until) + " to restore your account."
+		d.Intro = "YOU HAVE UNTIL " + day(p.Until) + " TO RESTORE YOUR ACCOUNT."
 		d.Action = "Restore account"
 	case KindPasswordSet:
 		if p.TeamName == "" || p.From == "" {
@@ -207,10 +207,10 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 		d.Subject = p.TeamName + " · password changed"
 		d.Section = "Security"
 		d.Title = "Password changed"
-		d.Intro = "A team owner set a new password for your Lekalo account."
+		d.Intro = "A TEAM OWNER SET A NEW PASSWORD FOR YOUR LEKALO ACCOUNT."
 		d.addTeamFacts(p.TeamName)
 		if p.From != p.TeamName {
-			d.Facts = append(d.Facts, letterFact{"Changed by", p.From})
+			d.Facts = append(d.Facts, letterFact{"Changed by", strings.ToUpper(p.From)})
 		}
 		d.GuidanceTitle = "Unexpected change?"
 		d.Guidance = "Check with the owner before you sign in."
@@ -219,7 +219,7 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 		d.Subject = "password changed"
 		d.Section = "Security"
 		d.Title = "Password changed"
-		d.Intro = "If you made this change, no action is needed."
+		d.Intro = "IF YOU MADE THIS CHANGE, NO ACTION IS NEEDED."
 		d.GuidanceTitle = "Didn’t make this change?"
 		d.Guidance = "Reset your password now to secure your account."
 		d.Action = "Reset password"
@@ -227,21 +227,21 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 		d.Code = spaced(p.Code)
 		d.Subject = d.Code + " · confirm email"
 		d.Title = "Confirm your email"
-		d.Intro = "Enter this code in your profile to add this email address to your account."
+		d.Intro = "ENTER THIS CODE IN YOUR PROFILE TO ADD THIS EMAIL ADDRESS TO YOUR ACCOUNT."
 	case KindAccountDeleted:
 		if day(p.Until) == "" {
 			return Message{}, errors.New("platformmail: account deleted letter without a date")
 		}
 		d.Subject = "account deleted"
 		d.Title = "Account deleted"
-		d.Intro = "You can restore your Lekalo account until " + day(p.Until) + ". After that, deletion is permanent."
+		d.Intro = "YOU CAN RESTORE YOUR LEKALO ACCOUNT UNTIL " + day(p.Until) + ". AFTER THAT, DELETION IS PERMANENT."
 		d.Action = "Restore account"
 	case KindOperatorSetup:
 		d.Code = spaced(p.Code)
 		d.Subject = d.Code + " · console setup"
 		d.Section = "Console"
 		d.Title = "Set up your authenticator"
-		d.Intro = "Enter this code in the console to start setting up your authenticator app. Keep the code private."
+		d.Intro = "ENTER THIS CODE IN THE CONSOLE TO START SETTING UP YOUR AUTHENTICATOR APP. KEEP THE CODE PRIVATE."
 	case KindOperatorAlert:
 		event, ok := operatorEvents[p.Event]
 		if !ok || p.Email == "" {
@@ -250,7 +250,7 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 		d.Subject = "console · " + event.subject
 		d.Section = "Console"
 		d.Title = event.title
-		d.Intro = "This activity was recorded for " + p.Email + ". If you don’t recognize it, contact the other console operators immediately."
+		d.Intro = "THIS ACTIVITY WAS RECORDED FOR " + p.Email + ". IF YOU DON’T RECOGNIZE IT, CONTACT THE OTHER CONSOLE OPERATORS IMMEDIATELY."
 		if p.From != "" {
 			d.Detail = "by " + p.From
 		}
@@ -287,6 +287,13 @@ func (t *templates) render(kind string, p Payload, base string) (Message, error)
 		}
 		d.Validity = fmt.Sprintf("Valid for %d %s", amount, label)
 	}
+	// Both formats use capitals, including the inbox preview. Intro copy
+	// is capitalized at construction so embedded email addresses stay intact.
+	d.Subject = strings.ToUpper(d.Subject)
+	d.Detail = strings.ToUpper(d.Detail)
+	d.Validity = strings.ToUpper(d.Validity)
+	d.Guidance = strings.ToUpper(d.Guidance)
+	d.WorkspaceName = strings.ToUpper(d.WorkspaceName)
 	var hb, tb bytes.Buffer
 	if err := t.html.Execute(&hb, d); err != nil {
 		return Message{}, fmt.Errorf("platformmail: render %s html: %w", kind, err)

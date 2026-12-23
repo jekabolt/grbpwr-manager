@@ -145,7 +145,7 @@ func TestWorkerSendsRetriesAndSweeps(t *testing.T) {
 	if r := rowOf(t, st, "delivered+b3ok@resend.dev"); r.Status != "sent" || r.Attempts != 1 {
 		t.Fatalf("ok row = %+v", r)
 	}
-	if len(fs.sent) != 1 || fs.sent[0].Subject != "482 913 · confirm email" || fs.sent[0].From != "lekalo <no-reply@lekalo.studio>" ||
+	if len(fs.sent) != 1 || fs.sent[0].Subject != "482 913 · CONFIRM EMAIL" || fs.sent[0].From != "lekalo <no-reply@lekalo.studio>" ||
 		!strings.HasPrefix(fs.keys[0], "platform-email-") {
 		t.Fatalf("sent = %+v keys %v", fs.sent, fs.keys)
 	}
@@ -352,7 +352,7 @@ VALUES (?, ?, ?, 'pending', UTC_TIMESTAMP(3))`, to, kind, string(b)); err != nil
 	for _, m := range fs.sent {
 		subjects[m.To] = m.Subject
 	}
-	if subjects["delivered+addcode@resend.dev"] != "604 217 · confirm email" || subjects["delivered+pwchanged@resend.dev"] != "password changed" {
+	if subjects["delivered+addcode@resend.dev"] != "604 217 · CONFIRM EMAIL" || subjects["delivered+pwchanged@resend.dev"] != "PASSWORD CHANGED" {
 		t.Fatalf("subjects = %v", subjects)
 	}
 
