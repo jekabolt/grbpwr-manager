@@ -146,12 +146,11 @@ func TestLetterPreviews(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := os.Create(filepath.Join(dir, "index.html"))
-		if err != nil {
+		var out bytes.Buffer
+		if err := page.Execute(&out, gallery); err != nil {
 			t.Fatal(err)
 		}
-		defer out.Close()
-		if err := page.Execute(out, gallery); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "index.html"), out.Bytes(), 0644); err != nil {
 			t.Fatal(err)
 		}
 	}
