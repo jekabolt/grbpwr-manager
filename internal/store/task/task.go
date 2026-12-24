@@ -224,9 +224,10 @@ func (s *Store) MoveTask(ctx context.Context, id int, board entity.TaskBoardRef,
 		if err := moveTaskTx(ctx, rep, id, board, status, position, changedBy); err != nil {
 			return err
 		}
-		return storeutil.ExecNamed(ctx, rep.DB(), `UPDATE task_review SET result='superseded'
-  WHERE task_id=:id AND result IN ('passed','pending') AND :next <> 'review'`,
-			map[string]any{"id": id, "next": string(status)})
+		if status != entity.TaskStatusReview {
+			return supersedeReview(ctx, rep.DB(), id)
+		}
+		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("can't move task: %w", err)
@@ -268,6 +269,9 @@ func moveTaskTx(ctx context.Context, rep dependency.Repository, id int, board en
 	}
 	// A task that changes board takes the next number of its new board (LEK-12 → DES-40).
 	if target.Id != cur.BoardId {
+		if err := supersedeReview(ctx, rep.DB(), id); err != nil {
+			return err
+		}
 		if err := renumberTask(ctx, rep.DB(), id, target.Id); err != nil {
 			return err
 		}
@@ -408,6 +412,9 @@ func (s *Store) ArchiveTask(ctx context.Context, id int) error {
 		if err := storeutil.ExecNamed(ctx, rep.DB(),
 			`UPDATE task SET archived_at = UTC_TIMESTAMP() WHERE id = :id`, map[string]any{"id": id}); err != nil {
 			return fmt.Errorf("failed to archive task: %w", err)
+		}
+		if err := supersedeReview(ctx, rep.DB(), id); err != nil {
+			return err
 		}
 		if err := storeutil.ExecNamed(ctx, rep.DB(), `
 			UPDATE task SET position = position - 1

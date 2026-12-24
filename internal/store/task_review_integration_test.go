@@ -20,7 +20,11 @@ func TestTaskReviewHandoff(t *testing.T) {
 	id := addRelationsTask(ctx, t, s, "handoff", []string{dev})
 	task, err := tasks.GetTaskById(ctx, id)
 	require.NoError(t, err)
-	input := entity.TaskReview{TaskID: id, Ticker: task.Ticker, Developer: dev, Reviewer: qa, Report: "test filter", Revision: "first"}
+	input := entity.TaskReview{TaskID: id, Ticker: task.Ticker, Developer: dev, Reviewer: qa, Report: "test filter", Revision: "api@first,web@first"}
+	_, err = tasks.SubmitTaskReview(ctx, input)
+	require.ErrorIs(t, err, entity.ErrReviewDenied)
+	_, err = testDB.ExecContext(ctx, `INSERT INTO admin_permission (admin_id,section,access) SELECT id,'tasks','write' FROM admins WHERE username=?`, qa)
+	require.NoError(t, err)
 	wrong := input
 	wrong.Developer = other
 	_, err = tasks.SubmitTaskReview(ctx, wrong)
@@ -48,7 +52,12 @@ func TestTaskReviewHandoff(t *testing.T) {
 	input.Attempt = 1
 	_, err = tasks.SubmitTaskReview(ctx, input)
 	require.ErrorIs(t, err, entity.ErrReviewConflict)
-	input.Revision = "second"
+	for _, invalid := range []string{"manual", "web@first", "api@second"} {
+		input.Revision = invalid
+		_, err = tasks.SubmitTaskReview(ctx, input)
+		require.ErrorIs(t, err, entity.ErrReviewConflict)
+	}
+	input.Revision = "api@second,web@first"
 	_, err = tasks.SubmitTaskReview(ctx, input)
 	require.NoError(t, err)
 	_, err = tasks.DecideTaskReview(ctx, id, 1, qa, "passed", "")
@@ -65,4 +74,11 @@ func TestTaskReviewHandoff(t *testing.T) {
 	task, err = tasks.GetTaskById(ctx, id)
 	require.NoError(t, err)
 	require.Equal(t, entity.TaskStatusReview, task.Status)
+	board, err := tasks.AddTaskBoard(ctx, "qa-"+dev, "", dev)
+	require.NoError(t, err)
+	require.NoError(t, tasks.MoveTask(ctx, id, entity.TaskBoardRef{Id: board}, entity.TaskStatusReview, 0, dev))
+	rows, err = tasks.ListTaskReviews(ctx, id, 1, 0)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "superseded", rows[0].Result)
 }
