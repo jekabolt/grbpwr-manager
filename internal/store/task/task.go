@@ -220,104 +220,115 @@ func (s *Store) UpdateTask(ctx context.Context, id int, t *entity.TaskInsert, ed
 // given id exists, entity.ErrTaskBoardNotFound when the ref names no board.
 func (s *Store) MoveTask(ctx context.Context, id int, board entity.TaskBoardRef, status entity.TaskStatus, position int, changedBy string) error {
 	err := s.txFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
-		// Only active tasks have a meaningful position in the gap-free sequence.
-		// An archived task carries a frozen, out-of-band position, so moving it
-		// would corrupt the active column — require it be active (NotFound
-		// otherwise; unarchive first).
-		cur, err := storeutil.QueryNamedOne[taskPlacement](ctx, rep.DB(),
-			`SELECT board_id, status, position FROM task WHERE id = :id AND archived_at IS NULL`, map[string]any{"id": id})
-		if err != nil {
-			return err // wraps sql.ErrNoRows when missing or archived
-		}
-		if board.IsZero() {
-			board = entity.TaskBoardRef{Id: cur.BoardId}
-		}
-		// The target row is read even when the board is kept: its slug gives the legacy task.board
-		// value, and rewriting it also realigns a row an old binary left drifted.
-		target, err := resolveTaskBoard(ctx, rep.DB(), board)
-		if err != nil {
+		// A manual move invalidates outstanding QA. Dragging back cannot resurrect a stale approval.
+		if err := moveTaskTx(ctx, rep, id, board, status, position, changedBy); err != nil {
 			return err
 		}
-
-		// Columns are re-sequenced from their ORDER, never shifted by arithmetic: a shift
-		// (`position >= :pos`) assumes the column is already a gap-free 0..n-1, and a column
-		// with a hole (a hard-deleted card, rows written by an older binary) then received
-		// the card one or more slots above where it was dropped.
-		//
-		// 1) Place the task in its new column; its position is settled by step 3.
-		if err := storeutil.ExecNamed(ctx, rep.DB(), `
-			UPDATE task SET board_id = :boardId, board = :board, status = :status WHERE id = :id`,
-			map[string]any{"boardId": target.Id, "board": string(target.legacy()), "status": string(status), "id": id}); err != nil {
-			return fmt.Errorf("failed to place task: %w", err)
-		}
-		// A task that changes board takes the next number of its new board (LEK-12 → DES-40).
-		if target.Id != cur.BoardId {
-			if err := renumberTask(ctx, rep.DB(), id, target.Id); err != nil {
-				return err
-			}
-		}
-
-		// 2) Close the gap left in the source column.
-		if cur.BoardId != target.Id || cur.Status != status {
-			if err := resequenceColumn(ctx, rep.DB(), cur.BoardId, cur.Status, 0, 0); err != nil {
-				return fmt.Errorf("failed to compact source column: %w", err)
-			}
-		}
-
-		// 3) Insert the task at `position` of the target column (clamped to its size) and
-		// renumber the column 0..n-1.
-		if err := resequenceColumn(ctx, rep.DB(), target.Id, status, id, position); err != nil {
-			return fmt.Errorf("failed to place task in target column: %w", err)
-		}
-
-		// 4) Stamp the actual start the FIRST time the card enters in_progress. The
-		// `started_at IS NULL` guard makes it idempotent — a later re-entry keeps the
-		// original start.
-		if status == entity.TaskStatusInProgress {
-			if err := storeutil.ExecNamed(ctx, rep.DB(), `
-				UPDATE task SET started_at = UTC_TIMESTAMP() WHERE id = :id AND started_at IS NULL`,
-				map[string]any{"id": id}); err != nil {
-				return fmt.Errorf("failed to stamp task start: %w", err)
-			}
-		}
-		// A board-only or position-only drag is not a status transition. Keep this inside the same
-		// transaction as the task update so the card and its audit trail can never disagree.
-		if cur.Status != status {
-			if err := storeutil.ExecNamed(ctx, rep.DB(), `
-				INSERT INTO task_status_history (task_id, from_status, to_status, changed_by)
-				VALUES (:taskId, :fromStatus, :toStatus, :changedBy)`, map[string]any{
-				"taskId": id, "fromStatus": string(cur.Status), "toStatus": string(status), "changedBy": changedBy,
-			}); err != nil {
-				return fmt.Errorf("failed to insert task status history: %w", err)
-			}
-			if err := recordFieldChange(ctx, rep.DB(), eventIn{TaskId: id, Kind: entity.TaskEventStatus, Actor: changedBy,
-				From: string(cur.Status), To: string(status)}); err != nil {
-				return err
-			}
-			if status == entity.TaskStatusDone {
-				if err := recordBlockerDone(ctx, rep.DB(), id, changedBy); err != nil {
-					return err
-				}
-			}
-		}
-		if target.Id != cur.BoardId {
-			fromBoard, err := boardName(ctx, rep.DB(), cur.BoardId)
-			if err != nil {
-				return err
-			}
-			toBoard, err := boardName(ctx, rep.DB(), target.Id)
-			if err != nil {
-				return err
-			}
-			if err := recordFieldChange(ctx, rep.DB(), eventIn{TaskId: id, Kind: entity.TaskEventBoard, Actor: changedBy,
-				From: fromBoard, To: toBoard}); err != nil {
-				return err
-			}
-		}
-		return nil
+		return storeutil.ExecNamed(ctx, rep.DB(), `UPDATE task_review SET result='superseded'
+  WHERE task_id=:id AND result IN ('passed','pending') AND :next <> 'review'`,
+			map[string]any{"id": id, "next": string(status)})
 	})
 	if err != nil {
 		return fmt.Errorf("can't move task: %w", err)
+	}
+	return nil
+}
+
+// moveTaskTx keeps column positions and history consistent inside a review transition.
+func moveTaskTx(ctx context.Context, rep dependency.Repository, id int, board entity.TaskBoardRef, status entity.TaskStatus, position int, changedBy string) error {
+	// Only active tasks have a meaningful position in the gap-free sequence.
+	// An archived task carries a frozen, out-of-band position, so moving it
+	// would corrupt the active column — require it be active (NotFound
+	// otherwise; unarchive first).
+	cur, err := storeutil.QueryNamedOne[taskPlacement](ctx, rep.DB(),
+		`SELECT board_id, status, position FROM task WHERE id = :id AND archived_at IS NULL`, map[string]any{"id": id})
+	if err != nil {
+		return err // wraps sql.ErrNoRows when missing or archived
+	}
+	if board.IsZero() {
+		board = entity.TaskBoardRef{Id: cur.BoardId}
+	}
+	// The target row is read even when the board is kept: its slug gives the legacy task.board
+	// value, and rewriting it also realigns a row an old binary left drifted.
+	target, err := resolveTaskBoard(ctx, rep.DB(), board)
+	if err != nil {
+		return err
+	}
+
+	// Columns are re-sequenced from their ORDER, never shifted by arithmetic: a shift
+	// (`position >= :pos`) assumes the column is already a gap-free 0..n-1, and a column
+	// with a hole (a hard-deleted card, rows written by an older binary) then received
+	// the card one or more slots above where it was dropped.
+	//
+	// 1) Place the task in its new column; its position is settled by step 3.
+	if err := storeutil.ExecNamed(ctx, rep.DB(), `
+			UPDATE task SET board_id = :boardId, board = :board, status = :status WHERE id = :id`,
+		map[string]any{"boardId": target.Id, "board": string(target.legacy()), "status": string(status), "id": id}); err != nil {
+		return fmt.Errorf("failed to place task: %w", err)
+	}
+	// A task that changes board takes the next number of its new board (LEK-12 → DES-40).
+	if target.Id != cur.BoardId {
+		if err := renumberTask(ctx, rep.DB(), id, target.Id); err != nil {
+			return err
+		}
+	}
+
+	// 2) Close the gap left in the source column.
+	if cur.BoardId != target.Id || cur.Status != status {
+		if err := resequenceColumn(ctx, rep.DB(), cur.BoardId, cur.Status, 0, 0); err != nil {
+			return fmt.Errorf("failed to compact source column: %w", err)
+		}
+	}
+
+	// 3) Insert the task at `position` of the target column (clamped to its size) and
+	// renumber the column 0..n-1.
+	if err := resequenceColumn(ctx, rep.DB(), target.Id, status, id, position); err != nil {
+		return fmt.Errorf("failed to place task in target column: %w", err)
+	}
+
+	// 4) Stamp the actual start the FIRST time the card enters in_progress. The
+	// `started_at IS NULL` guard makes it idempotent — a later re-entry keeps the
+	// original start.
+	if status == entity.TaskStatusInProgress {
+		if err := storeutil.ExecNamed(ctx, rep.DB(), `
+				UPDATE task SET started_at = UTC_TIMESTAMP() WHERE id = :id AND started_at IS NULL`,
+			map[string]any{"id": id}); err != nil {
+			return fmt.Errorf("failed to stamp task start: %w", err)
+		}
+	}
+	// A board-only or position-only drag is not a status transition. Keep this inside the same
+	// transaction as the task update so the card and its audit trail can never disagree.
+	if cur.Status != status {
+		if err := storeutil.ExecNamed(ctx, rep.DB(), `
+				INSERT INTO task_status_history (task_id, from_status, to_status, changed_by)
+				VALUES (:taskId, :fromStatus, :toStatus, :changedBy)`, map[string]any{
+			"taskId": id, "fromStatus": string(cur.Status), "toStatus": string(status), "changedBy": changedBy,
+		}); err != nil {
+			return fmt.Errorf("failed to insert task status history: %w", err)
+		}
+		if err := recordFieldChange(ctx, rep.DB(), eventIn{TaskId: id, Kind: entity.TaskEventStatus, Actor: changedBy,
+			From: string(cur.Status), To: string(status)}); err != nil {
+			return err
+		}
+		if status == entity.TaskStatusDone {
+			if err := recordBlockerDone(ctx, rep.DB(), id, changedBy); err != nil {
+				return err
+			}
+		}
+	}
+	if target.Id != cur.BoardId {
+		fromBoard, err := boardName(ctx, rep.DB(), cur.BoardId)
+		if err != nil {
+			return err
+		}
+		toBoard, err := boardName(ctx, rep.DB(), target.Id)
+		if err != nil {
+			return err
+		}
+		if err := recordFieldChange(ctx, rep.DB(), eventIn{TaskId: id, Kind: entity.TaskEventBoard, Actor: changedBy,
+			From: fromBoard, To: toBoard}); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -489,6 +489,9 @@ func (s *Server) AddTaskComment(ctx context.Context, req *pb_admin.AddTaskCommen
 		// неудаляемую строку. Тот же отказ и та же фраза, что у AddLibraryFileComment.
 		return nil, status.Error(codes.PermissionDenied, "comment author is unknown")
 	}
+	if s.reviewEnabled(ctx) && strings.HasPrefix(strings.TrimSpace(ci.Body), "/qa ") {
+		return s.reviewReply(ctx, ci, author)
+	}
 	id, err := s.repo.Tasks().AddTaskComment(ctx, ci, author)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
