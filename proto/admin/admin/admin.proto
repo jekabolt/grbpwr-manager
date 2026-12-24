@@ -1261,6 +1261,17 @@ service AdminService {
     option (google.api.http) = {get: "/api/admin/task/{id}"};
   }
 
+  // One attempt per tested revision. Reviewers reply in the task.
+  rpc SubmitTaskReview(SubmitTaskReviewRequest) returns (SubmitTaskReviewResponse) {
+    option (google.api.http) = {
+      post: "/api/admin/task/review/submit"
+      body: "*"
+    };
+  }
+  rpc ListTaskReviews(ListTaskReviewsRequest) returns (ListTaskReviewsResponse) {
+    option (google.api.http) = {get: "/api/admin/task/reviews"};
+  }
+
   // GetTaskIdByTicker resolves a task link (/tasks/LEK-67) to the task's id. Unknown = NOT_FOUND.
   rpc GetTaskIdByTicker(GetTaskIdByTickerRequest) returns (GetTaskIdByTickerResponse) {
     option (google.api.http) = {get: "/api/admin/task-by-ticker/{ticker}"};
@@ -17692,4 +17703,37 @@ message FileTechCardsCollectionLine {
   int32 media_filed = 4;
   int32 files_filed = 5;
   int32 patterns_mirrored = 6;
+}
+
+message SubmitTaskReviewRequest {
+  string ticker = 1;
+  string reviewer = 2;
+  string steps = 3;
+  string expected = 4;
+  string summary = 5;
+  repeated string pull_requests = 6;
+  bool no_code = 7;
+  // Optimistic concurrency. Zero for the first handoff.
+  int32 previous_attempt = 8;
+}
+message SubmitTaskReviewResponse {
+  TaskReview review = 1;
+}
+message TaskReview {
+  int32 attempt = 1;
+  string ticker = 2;
+  string reviewer = 3;
+  string developer = 4;
+  string result = 5;
+  string report = 6;
+  string feedback = 7;
+  google.protobuf.Timestamp updated_at = 8;
+}
+message ListTaskReviewsRequest {
+  string ticker = 1;
+  int32 limit = 2;
+  int32 offset = 3;
+}
+message ListTaskReviewsResponse {
+  repeated TaskReview reviews = 1;
 }

@@ -44,6 +44,7 @@ const maxConcurrentEnhance = 4
 
 // Server implements handlers for admin.
 type Server struct {
+	reviewBuild dependency.ReviewBuild
 	pb_admin.UnimplementedAdminServiceServer
 	// platform is the control plane in teams mode (platform.go); zero = teams mode off.
 	platform platformHandle

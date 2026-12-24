@@ -781,6 +781,8 @@ var methodRequirements = map[string]Requirement{
 	"AddTask":             wr(SectionTasks),
 	"GetTask":             rd(SectionTasks),
 	"GetTaskIdByTicker":   rd(SectionTasks),
+	"SubmitTaskReview":    wr(SectionTasks),
+	"ListTaskReviews":     rd(SectionTasks),
 	"GetTaskFileContent":  rd(SectionTasks),
 	"SaveTaskFileContent": wr(SectionTasks),
 	"UpdateTask":          wr(SectionTasks),
