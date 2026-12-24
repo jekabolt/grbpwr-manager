@@ -58,10 +58,16 @@ func main() {
 		}
 		_ = keychainDelete(c.api)
 		fmt.Println("signed out")
+	case "check-ticket":
+		if len(os.Args) != 3 || !tickerRe.MatchString(os.Args[2]) || c.checkTicket(ctx, os.Args[2]) != nil {
+			fmt.Fprintln(os.Stderr, "ticket not verified")
+			os.Exit(1)
+		}
+		fmt.Println("verified")
 	case "status":
 		status(ctx, c)
 	default:
-		fmt.Fprintln(os.Stderr, "usage: lekalo-mcp [login|logout|status]")
+		fmt.Fprintln(os.Stderr, "usage: lekalo-mcp [login|logout|status|check-ticket TICKER]")
 		os.Exit(2)
 	}
 }
