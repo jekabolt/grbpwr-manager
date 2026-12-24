@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jekabolt/grbpwr-manager/internal/dependency"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
@@ -66,6 +67,32 @@ func reviewComment(ctx context.Context, db dependency.DB, id int, author, recipi
 	return cid, notify(ctx, db, eid, []string{recipient}, author)
 }
 
+func canResubmit(previous entity.TaskReview, next string) bool {
+	if previous.Attempt == 0 {
+		return true
+	}
+	if previous.Revision == "manual" || next == "manual" {
+		return previous.Revision == next
+	}
+	// A cancelled handoff may need a different reviewer on the same build.
+	// A failed test needs a fresh build. Never lose a known component.
+	if previous.Revision == next {
+		return previous.Result == "superseded"
+	}
+	for part := range strings.SplitSeq(previous.Revision, ",") {
+		repo, _, ok := strings.Cut(part, "@")
+		if !ok || !strings.Contains(","+next, ","+repo+"@") {
+			return false
+		}
+	}
+	return true
+}
+
+func supersedeReview(ctx context.Context, db dependency.DB, id int) error {
+	return storeutil.ExecNamed(ctx, db, `UPDATE task_review SET result='superseded'
+  WHERE task_id=:id AND result IN ('passed','pending')`, map[string]any{"id": id})
+}
+
 func (s *Store) SubmitTaskReview(ctx context.Context, r entity.TaskReview) (*entity.TaskReview, error) {
 	var out entity.TaskReview
 	err := s.txFunc(ctx, func(ctx context.Context, rep dependency.Repository) error {
@@ -82,13 +109,16 @@ func (s *Store) SubmitTaskReview(ctx context.Context, r entity.TaskReview) (*ent
 			return nil
 		}
 		if latest.Attempt != r.Attempt || latest.Result == "pending" || (column != "todo" && column != "in_progress") ||
-			(latest.Attempt > 0 && (latest.Revision == r.Revision && r.Revision != "manual" || (latest.Revision == "manual") != (r.Revision == "manual"))) {
+			!canResubmit(latest, r.Revision) {
 			return entity.ErrReviewConflict
 		}
 		p := map[string]any{"task": r.TaskID, "n": r.Attempt + 1, "reviewer": r.Reviewer, "developer": r.Developer, "report": r.Report, "revision": r.Revision}
 		n, err := storeutil.QueryCountNamed(ctx, db, `SELECT COUNT(*) FROM admins a JOIN admins d ON a.id<>d.id
  JOIN task_assignee t ON t.task_id=:task AND t.username=d.username
- WHERE a.username=:reviewer AND d.username=:developer AND a.disabled=FALSE AND d.disabled=FALSE`, p)
+ WHERE a.username=:reviewer AND d.username=:developer AND a.disabled=FALSE AND d.disabled=FALSE
+ AND a.join_pending=FALSE AND d.join_pending=FALSE
+ AND (a.is_super=TRUE OR EXISTS (SELECT 1 FROM admin_permission ap
+ WHERE ap.admin_id=a.id AND ap.section='tasks' AND ap.access='write'))`, p)
 		if err != nil {
 			return err
 		}

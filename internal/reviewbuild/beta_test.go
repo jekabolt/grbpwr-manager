@@ -10,6 +10,19 @@ import (
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
+func TestDeploymentCommit(t *testing.T) {
+	full := strings.Repeat("a", 40)
+	for _, tc := range []struct{ built, deployed, want string }{
+		{"unknown", full, full}, {"", full, full}, {full[:8], full, full}, {full, "", full},
+		{"unknown", "", "unknown"}, {"unknown", full[:12], "unknown"},
+		{full, "${_self.COMMIT_HASH}", "unknown"}, {full, strings.Repeat("b", 40), "unknown"},
+	} {
+		if got := DeploymentCommit(tc.built, tc.deployed); got != tc.want {
+			t.Errorf("DeploymentCommit(%q, %q) = %q, want %q", tc.built, tc.deployed, got, tc.want)
+		}
+	}
+}
+
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestVerifyBeta(t *testing.T) {

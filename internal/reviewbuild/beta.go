@@ -29,6 +29,21 @@ type Beta struct {
 	client    *http.Client
 }
 
+// DeploymentCommit uses the App Platform runtime binding ${_self.COMMIT_HASH}.
+// Docker builds may lack git metadata. Never certify a conflict or a malformed binding.
+func DeploymentCommit(built, deployed string) string {
+	if deployed == "" {
+		return built
+	}
+	if !sha.MatchString(deployed) {
+		return "unknown"
+	}
+	if built != "" && built != "unknown" && (!shortSHA.MatchString(built) || !strings.HasPrefix(deployed, built)) {
+		return "unknown"
+	}
+	return deployed
+}
+
 func New(apiCommit string) *Beta {
 	return &Beta{apiCommit: apiCommit, client: &http.Client{Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }

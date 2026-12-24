@@ -13,6 +13,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/app"
 	"github.com/jekabolt/grbpwr-manager/config"
 	"github.com/jekabolt/grbpwr-manager/internal/observability"
+	"github.com/jekabolt/grbpwr-manager/internal/reviewbuild"
 	"github.com/spf13/cobra"
 )
 
@@ -41,7 +42,11 @@ func run(cmd *cobra.Command, args []string) error {
 		logger.Info("sentry enabled", slog.String("environment", observability.EnvironmentOf(cfg.Sentry)))
 	}
 
-	app.SetCommitHash(commitHash)
+	revision := commitHash
+	if cfg.Platform.BaseDomain == "beta.lekalo.studio" {
+		revision = reviewbuild.DeploymentCommit(commitHash, os.Getenv("LEKALO_BETA_REVISION"))
+	}
+	app.SetCommitHash(revision)
 	a := app.New(cfg)
 	if err := a.Start(ctx); err != nil {
 		// Start wires resources incrementally (DB, mailer, workers, HTTP). On a

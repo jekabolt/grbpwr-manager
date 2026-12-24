@@ -40,3 +40,11 @@ assigned developer, the distinct reviewer, and active membership. Never use a sh
 - The reviewer replies in the task with `/qa return 1 reproduction details` or `/qa pass 1`.
   Use the actual attempt number. A return goes to the assigned developer. A pass stays in review.
   A decision does not merge or deploy anything.
+
+Local read-only check before merging a PR
+
+Run `lekalo-mcp check-ticket TCY-7` with the same beta API and team selected as the PR.
+A successful lookup prints only `verified`. An inaccessible board, a changed identity,
+archived or finished work, and missing data all exit with an error. This command checks
+the ticket only. Also check the PR source, base, title, head and required CI before merge.
+Keep personal sessions local. Do not copy them into CI.
