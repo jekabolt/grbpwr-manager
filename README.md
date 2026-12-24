@@ -46,6 +46,7 @@ Prerequisites: **Go 1.26**, [`buf`](https://buf.build/docs/installation), Docker
 file with secrets (DB DSN, Stripe, S3, Resend, JWT secrets — see [Configuration](#configuration)).
 
 ```shell
+# Verify the database is local before startup. Migrations may run automatically.
 # one-time: install codegen tooling (protoc plugins, mockery, oapi-codegen)
 make install
 
@@ -75,7 +76,7 @@ file overlaid by **environment variables, which take precedence**.
 - Env vars: each setting is bound explicitly (e.g. `MYSQL_DSN`, `AUTH_JWT_SECRET`, `BUCKET_S3_ACCESS_KEY`,
   `STRIPE_PAYMENT_SECRET_KEY`, `MAILER_SENDGRID_API_KEY`). For local dev these live in `.env` (gitignored)
   and are sourced by `make run`.
-- The full set of variables is documented by the production app spec, `.do/app.yaml`.
+- Check `config/cfg.go` for current bindings and `.do/app-env.template.yaml` for a deployment template.
 - Error reporting (Sentry, `internal/observability`): `SENTRY_DSN` (secret; empty or unset = Sentry off,
   no init and no outgoing requests) and `SENTRY_ENVIRONMENT` (`beta` when unset; set `prod` on the prod
   app). Set both in the DigitalOcean app settings, never in code. Release is the build commit hash.
@@ -93,9 +94,8 @@ file overlaid by **environment variables, which take precedence**.
 - **Protobuf:** edit files under `proto/**`, then `make proto` to regenerate. Never edit `*.pb.go` /
   `*.gw.go` by hand.
 - **Mocks:** interfaces in `internal/dependency`; run `make generate` (mockery) to refresh mocks.
-- **Migrations:** add the next-numbered file in `internal/store/sql/` (e.g. `0059_xxx.sql`); never edit an
-  already-applied migration. They auto-apply on boot when `MYSQL_AUTOMIGRATE=true`.
-- **Lint / test:** `make lint`, `make cov`.
+- **Migrations:** read [the migration guide](internal/store/sql/MIGRATIONS.md) before writing SQL.
+- **Lint / test:** `make lint`. Before `make cov`, see [test prerequisites](AGENTS.md#common-commands). Store tests can drop all tables.
 
 <details>
 <summary>Project layout</summary>
@@ -121,15 +121,8 @@ Dockerfile , Makefile
 
 ## Deployment
 
-Deployed on DigitalOcean App Platform from `/Dockerfile`. Two environments share one codebase, differing
-only by environment variables:
-
-| Env  | App                   | Branch   | API domain                | Database      |
-|------|-----------------------|----------|---------------------------|---------------|
-| prod | `grbpwr-backend`      | `master` | `backend.grbpwr.com`      | `grbpwr`      |
-| beta | `grbpwr-backend-beta` | `beta`   | `backend-beta.grbpwr.com` | `grbpwr_beta` |
-
-Specs live in `.do/` (`app.yaml` for prod). Workflow: feature → `beta` → verify → merge to `master`.
+The service runs on DigitalOcean App Platform using the repository Dockerfile.
+See [deployment verification](AGENTS.md#deployment-verification) before releasing.
 
 ## License
 
