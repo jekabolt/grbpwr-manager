@@ -183,7 +183,7 @@ func ConvertPbTaskInsertToEntity(pb *pb_common.TaskInsert) (*entity.TaskInsert, 
 	if title == "" {
 		return nil, fmt.Errorf("task title is required")
 	}
-	if len(title) > maxVarchar255 {
+	if utf8.RuneCountInString(title) > maxVarchar255 {
 		return nil, fmt.Errorf("task title must be at most %d characters", maxVarchar255)
 	}
 	if len(pb.Description) > maxTaskText {
@@ -231,7 +231,7 @@ func ConvertPbTaskInsertToEntity(pb *pb_common.TaskInsert) (*entity.TaskInsert, 
 		if l == "" {
 			continue
 		}
-		if len(l) > maxTaskLabel {
+		if utf8.RuneCountInString(l) > maxTaskLabel {
 			return nil, fmt.Errorf("task label must be at most %d characters", maxTaskLabel)
 		}
 		if seenLabel[l] {

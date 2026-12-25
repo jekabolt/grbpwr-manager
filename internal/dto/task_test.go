@@ -2,6 +2,7 @@ package dto
 
 import (
 	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -9,6 +10,24 @@ import (
 	pb_common "github.com/jekabolt/grbpwr-manager/proto/gen/common"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+func TestTaskCharacterLimits(t *testing.T) {
+	for _, char := range []string{"a", "Ш", "🧵"} {
+		row := &pb_common.TaskInsert{Title: " " + strings.Repeat(char, 255) + " ", Labels: []string{strings.Repeat(char, 64)}, Priority: pb_common.TaskPriority_TASK_PRIORITY_HIGH}
+		if _, err := ConvertPbTaskInsertToEntity(row); err != nil {
+			t.Fatalf("valid %q: %v", char, err)
+		}
+		row.Title = strings.Repeat(char, 256)
+		if _, err := ConvertPbTaskInsertToEntity(row); err == nil {
+			t.Errorf("accepted 256 %q", char)
+		}
+		row.Title = "test"
+		row.Labels[0] += char
+		if _, err := ConvertPbTaskInsertToEntity(row); err == nil {
+			t.Errorf("accepted 65 %q label", char)
+		}
+	}
+}
 
 func TestConvertPbTaskInsertToEntity(t *testing.T) {
 	due := timestamppb.New(time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC))
