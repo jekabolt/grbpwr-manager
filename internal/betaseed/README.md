@@ -1,10 +1,9 @@
 # betaseed — beta environment seeder
 
-Populates the **beta** environment (`backend-beta.grbpwr.com` — the only host it will
-talk to) with representative data across **every admin function**, so you can log into
-beta and see the whole product working without creating entities by hand. Re-runnable
-and idempotent: every run mints fresh, uniquely-suffixed entities; dictionaries, hero and
-archive are reused.
+This seeder writes data and creates fresh entities on each run. Its legacy host
+allowlist in [client.go](client.go) excludes the current workspace beta API.
+The commands below describe the legacy tool. Do not bypass the guard or run a
+bulk seed without confirming the target and obtaining owner approval.
 
 ## Run
 
@@ -52,7 +51,7 @@ Every run ends with a `PrintCoverage` read-back table.
   giving one typed wrapper per RPC (`c.CreateTechCard(ctx, req)`).
 - Prices are built from `internal/currency.RequiredCurrencies()` (7 incl **PLN**) — no
   hardcoded currency list, so a required-currency change can't silently break publish.
-- Host-guarded: `NewClient` refuses any host but `backend-beta.grbpwr.com`.
+- Host validation lives in `NewClient`. See [the allowlist tests](client_test.go) for accepted hosts.
 
 ## Honest limitations (documented, not faked)
 

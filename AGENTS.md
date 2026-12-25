@@ -2,9 +2,15 @@
 
 Guidance for AI agents working in this repository. Keep changes consistent with the patterns below.
 
+## Workspace workflow
+
+In the shared grbpwr workspace, read the workspace `AGENTS.md` before starting work.
+It governs approvals, Git, checks, worker use and releases. In a standalone checkout,
+confirm the deployment target and authorization with a maintainer before any release.
+
 ## What this is
 
-`grbpwr-manager` (binary: `products-manager`) is the Go backend for the grbpwr.com store. It serves a
+`grbpwr-manager` (binary: `products-manager`) serves the lekalo workspace and grbpwr storefront. It serves a
 single process exposing **gRPC + a JSON/REST gateway (grpc-gateway) + Swagger UI** on one port (`:8081`),
 backed by MySQL, with a set of background workers. It powers the public storefront, the admin panel, and
 customer auth.
@@ -18,7 +24,7 @@ customer auth.
 
 ```bash
 make run          # full build (proto + codegen + mocks) then `source .env && ./bin/products-manager`
-make run-quick    # same but skips mockery (use on Go/mockery version mismatch)
+make run-quick    # skips the generate target, including mockery
 make build        # format-proto → proto → generate → swagger → compile to bin/products-manager
 make build-quick  # build without mockery
 make proto        # buf format + buf generate (regenerate *.pb.go / *.gw.go)
@@ -32,6 +38,13 @@ make image        # docker build grbpwr/grbpwr-pm:master
 
 Local prerequisites: Go 1.26, `buf`, and the codegen tools from `make install` (protoc plugins, mockery,
 oapi-codegen). Config/secrets for `make run` come from `.env` (gitignored).
+
+Before starting the server, verify that database settings point to a local instance.
+Store tests can drop every table. Use a disposable local database ending in `_test` for
+those tests, including broad runs such as `make cov`. See `scripts/ci-test.sh` for the
+test environment. The [test workflow](.github/workflows/tests.yml) filters by path.
+Its default compile step does not execute the full suite. On matching PRs, the `full-ci`
+label enables the database test job. For API changes run `make check-proto-contracts`.
 
 Run a single test: `go test ./internal/<pkg>/... -run TestName`.
 
@@ -75,49 +88,28 @@ overlaid by **environment variables, which take precedence**. Each setting is bo
 - TLS to managed MySQL uses `tls=custom`, registered from a CA cert file (`MYSQL_TLS_CA_PATH`) or
   `db.CA_CERT`. The runtime image ships the cert at `/etc/grbpwr-products-manager/certs/ca-certificate.crt`.
 - When adding a new config field: add it to the struct in `config/cfg.go` (+ the relevant package `Config`),
-  add a `viper.BindEnv` line, and set it in `.do/app.yaml` / `.do/app-beta.yaml`.
+  add a `viper.BindEnv` line and document the required setting for the deployment owner.
 - AI provider keys (OpenRouter, fal, runblob, …) are NOT config: the only key source is the key an admin
   saved in admin → AI providers (sealed under `AI_KEYS_MASTER_KEY`, which is therefore required); the old env
   variables are read once at boot for a one-time import into the panel and never at call time (B-33).
 
 ## Database / migrations
 
-MySQL via `sqlx`. Numbered SQL migrations in `internal/store/sql/` (`0001_…` … latest). Applied on boot when
-`MYSQL_AUTOMIGRATE=true` (true on **both** beta and prod — every prod deployment auto-applies pending
-migrations). Because of this, a migration that fails on prod-specific data halts prod startup: every migration
-must be safe against existing data (e.g. dedupe before adding a UNIQUE index — see `0059`), and it reaches beta
-first via the feature→beta→master flow. Add a new migration as the next-numbered `NNNN_description.sql` file; do
-not edit already-applied migrations.
-
-New migrations must be **idempotent** so a mid-file failure (MySQL DDL auto-commits, so a rollback can't undo it —
-the schema is left half-applied with no `gorp_migrations` row, and the next boot re-runs the file from the top).
-Use `CREATE TABLE IF NOT EXISTS` (and symmetric `IF EXISTS` on drops), and never `DROP CHECK` an auto-generated
-`<table>_chk_<n>` name — those are positional and drift across schema history; name constraints explicitly and drop
-them by that stable name. Prefer several small migrations over one large destructive overhaul (see `0079`). The
-lint in `internal/store/migrationlint` enforces this for migrations numbered above its grandfathered baseline.
-
-A team migration is additive by default; a DROP / RENAME / CHANGE ships in its own later release and is declared
-`_breaking_` — the rules and the `-- compat:` header are in `internal/store/sql/MIGRATIONS.md` (lint-enforced).
+Read [the team migration guide](internal/store/sql/MIGRATIONS.md) before writing SQL.
+It defines the compatibility headers, rollout order and rules for destructive changes.
+Migrations can run automatically. Keep applied files immutable and make each step safe
+to retry after a partial failure. MySQL DDL can commit before the migration is recorded.
+Run `go test ./internal/store/migrationlint/` to check the rules.
 
 Numbers must be **unique**. Historical exception: two files share prefix `0003`
 (`0003_add_announce_translations.sql` and `0003_add_product_version.sql`) — both are already applied on prod, so
 do **not** rename them (sql-migrate tracks by full filename; renaming reapplies). Always take the next free unique
 number for new migrations; the `migrationlint` numbering test fails on any other collision.
 
-## Deployment & environments
+## Deployment verification
 
-Two DigitalOcean App Platform apps, configured **purely via env vars** (no code branching):
-
-- **prod**: app `grbpwr-backend`, branch `master`, `backend.grbpwr.com`, DB `grbpwr`, spec `.do/app.yaml`.
-- **beta**: app `grbpwr-backend-beta`, branch `beta`, `backend-beta.grbpwr.com`, DB `grbpwr_beta` (same
-  cluster), `MYSQL_AUTOMIGRATE=true`, Stripe TEST keys, analytics off, spec `.do/app-beta.yaml` (gitignored —
-  holds plaintext secrets until DO encrypts them).
-
-Branch flow: feature → `beta` (auto-deploys beta) → verify → merge to `master` → prod ships only on
-`doctl apps create-deployment <prod-app-id>` — `.do/app.yaml` has no `deploy_on_push`, so a merge alone deploys
-nothing (changing the prod spec with `doctl apps update --spec` also ships current `master`). Frontends
-(`grbpwr.com` / `admin.grbpwr.com` and their `beta.` / `admin.beta.` counterparts) are separate Vercel
-projects, not in this repo. See `git log` and project memory for the full beta bring-up details.
+Follow the workspace release procedure. Verify the running revision after deployment
+and check readiness. A merged PR or passing build alone cannot confirm a deployment.
 
 ## Two EUR figures on an order (do not confuse them)
 
