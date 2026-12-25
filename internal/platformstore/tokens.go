@@ -19,7 +19,7 @@ type tokenRow struct {
 	CodeAttempts int            `db:"code_attempts"`
 	ExpiresAt    time.Time      `db:"expires_at"`
 	UsedAt       sql.NullTime   `db:"used_at"`
-	// ParentSID is the root session a hand-off code was issued from (NULL = none).
+	// ParentSID is the issuing session for a bound action (NULL = none).
 	ParentSID sql.NullString `db:"parent_sid"`
 }
 
@@ -238,7 +238,7 @@ type VerifyResult struct {
 	Handle   string
 	TeamID   int64
 	TeamSlug string
-	// AwaitingApproval: the team went to review; no hand-off was inserted.
+	// AwaitingApproval: the team went to review.
 	AwaitingApproval bool
 	// RootSession: this confirmation opened the root session the caller named (a first-time
 	// confirmation of a non-operator account); the caller mints its token. Never set on the repeat
@@ -253,18 +253,10 @@ type Review struct {
 	ConsoleLink string
 }
 
-// verifyTx activates the user and adds the owner membership. Without review it moves the letter's
-// team to provisioning (B4 claims it from there) and inserts the hand-off; with review the team
-// goes to review instead, the operators get a team_request letter each, and no hand-off is made.
-//
-// Either way, when rootSID is set and the account is not an operator, it opens the root session
-// rootSID (the row the password sign-in opens, on the credential generation read under the
-// account's lock): the person is signed in by the code, and the hand-off names rootSID as its
-// parent_sid, so it is one device with it. An operator signs in with the password only, as on the
-// provider path. Reached only through a letter consumed in this transaction, so a
-// used, expired or wrong code or link never gets here, nor a letter from before a password change
-// (changeCredentialsTx expires it).
-func verifyTx(ctx context.Context, tx *sqlx.Tx, t tokenRow, u User, handoff NewToken, rootSID string, review Review,
+// verifyTx activates the account and owner membership, then opens the first
+// account session in the same transaction. A team under review is listed but
+// cannot yet be entered. A repeated confirmation never creates a session.
+func verifyTx(ctx context.Context, tx *sqlx.Tx, t tokenRow, u User, rootSID string, review Review,
 	now time.Time) (VerifyResult, error) {
 	// A deleted account comes back only through RestoreAccount (its memberships with it), never here.
 	if u.Status == UserDisabled || u.Status == UserDeleted || !t.TeamID.Valid {
@@ -328,24 +320,14 @@ WHERE is_operator = 1 AND status = 'active' AND email IS NOT NULL ORDER BY id`);
 		return VerifyResult{UserID: u.ID, Handle: u.Handle, TeamID: team.ID, TeamSlug: team.Slug, AwaitingApproval: true,
 			RootSession: root}, nil
 	}
-	handoff.TeamID = team.ID
-	// The code belongs to the device the root session was opened on: logging that device out
-	// expires it (and ends the team session it opens), as an IssueHandoff code.
-	handoff.ParentSID = ""
-	if root {
-		handoff.ParentSID = rootSID
-	}
-	if err := insertTokenTx(ctx, tx, u.ID, handoff, now); err != nil {
-		return VerifyResult{}, err
-	}
 	return VerifyResult{UserID: u.ID, Handle: u.Handle, TeamID: team.ID, TeamSlug: team.Slug, RootSession: root}, nil
 }
 
-// VerifyByLink confirms a sign-up by its link token hash and inserts the hand-off row (or, under
+// VerifyByLink confirms a sign-up by its link token hash (under
 // review, queues the operators' letters), and opens the root session rootSID (see verifyTx). With
 // review on, a second click on a used, unexpired link whose team still waits in review answers the
 // same result again and writes nothing: no session.
-func (s *Store) VerifyByLink(ctx context.Context, tokenHash string, now time.Time, handoff NewToken, rootSID string,
+func (s *Store) VerifyByLink(ctx context.Context, tokenHash string, now time.Time, rootSID string,
 	review Review) (VerifyResult, error) {
 	var res VerifyResult
 	var pinned sql.NullInt64
@@ -359,7 +341,7 @@ func (s *Store) VerifyByLink(ctx context.Context, tokenHash string, now time.Tim
 		if err := clearCodeFailuresTx(ctx, tx, u.ID); err != nil {
 			return err
 		}
-		r, err := verifyTx(ctx, tx, t, u, handoff, rootSID, review, now)
+		r, err := verifyTx(ctx, tx, t, u, rootSID, review, now)
 		res = r
 		return err
 	})
@@ -398,9 +380,9 @@ WHERE e.token_hash = ? AND e.purpose = 'verify' AND e.used_at IS NOT NULL AND e.
 	return VerifyResult{UserID: row.UserID, Handle: row.Handle, TeamID: row.TeamID, TeamSlug: row.Slug, AwaitingApproval: true}, true, nil
 }
 
-// VerifyByCode confirms a sign-up by (email, code) and inserts the hand-off row (or, under review,
+// VerifyByCode confirms a sign-up by (email, code) (under review,
 // queues the operators' letters), and opens the root session rootSID (see verifyTx).
-func (s *Store) VerifyByCode(ctx context.Context, a CodeAttempt, handoff NewToken, rootSID string, review Review) (VerifyResult, error) {
+func (s *Store) VerifyByCode(ctx context.Context, a CodeAttempt, rootSID string, review Review) (VerifyResult, error) {
 	var res VerifyResult
 	a.Purpose = "verify"
 	var err error
@@ -422,7 +404,7 @@ ORDER BY e.id DESC LIMIT 1`, a.Email, a.Purpose, a.Now); perr != nil && !isNoRow
 			if t.TeamID != pinned {
 				return errVerifyTeamMoved
 			}
-			r, err := verifyTx(ctx, tx, t, u, handoff, rootSID, review, a.Now)
+			r, err := verifyTx(ctx, tx, t, u, rootSID, review, a.Now)
 			res = r
 			return err
 		})

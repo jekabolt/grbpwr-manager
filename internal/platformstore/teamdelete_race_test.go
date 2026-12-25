@@ -26,11 +26,11 @@ func deletePaths(st *platformstore.Store, now time.Time) map[string]func(ctx con
 			return err
 		},
 		"issue hand-off": func(ctx context.Context, tag string) error {
-			return st.IssueHandoff(ctx, 102, "sbob1000000000000000000000000000",
+			return st.IssueOperatorEntry(ctx, 103, "sopconsole0000000000000000000000",
 				platformstore.NewToken{CodeHash: hsChallenge, TeamID: 2, TokenHash: h(tag, "e"), ExpiresAt: now.Add(time.Hour)}, now)
 		},
-		"exchange hand-off": func(ctx context.Context, tag string) error {
-			_, err := st.ExchangeHandoff(ctx, h(tag, "f"), hsVerifier, 2, sid(tag, "sbobx"), platformstore.SessionLiveness{}, now)
+		"member entry": func(ctx context.Context, tag string) error {
+			_, err := openMember(ctx, st, 102, 2, "sdelroot000000000000000000000000", sid(tag, "sbobx"), now)
 			return err
 		},
 		"operator enter": func(ctx context.Context, tag string) error {
@@ -40,7 +40,7 @@ func deletePaths(st *platformstore.Store, now time.Time) map[string]func(ctx con
 		"accept invite": func(ctx context.Context, tag string) error {
 			_, err := st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: h(tag, "i"), Now: now,
 				NewPasswordHash: "h", HandleBase: "joiner", TermsVersion: "2026-11",
-				Handoff: platformstore.NewToken{CodeHash: hsChallenge, TokenHash: h(tag, "j"), ExpiresAt: now.Add(time.Minute)}})
+				ProviderCode: platformstore.NewToken{CodeHash: hsChallenge, TokenHash: h(tag, "j"), ExpiresAt: now.Add(time.Minute)}})
 			return err
 		},
 	}
@@ -55,8 +55,9 @@ func plantLive(t *testing.T, st *platformstore.Store, tag string) {
 		sql  string
 		args []any
 	}{
+		{`INSERT IGNORE INTO user_session (sid, user_id, aud, cred_gen) VALUES ('sdelroot000000000000000000000000',102,'root',0)`, nil},
 		// the operator's code hangs on the console session it was issued from (the exchange needs it live)
-		{`INSERT IGNORE INTO user_session (sid, user_id, team_id, aud) VALUES ('sopconsole0000000000000000000000', 103, NULL, 'console')`, nil},
+		{`INSERT IGNORE INTO user_session (sid, user_id, team_id, aud, cred_gen) VALUES ('sopconsole0000000000000000000000', 103, NULL, 'console', 0)`, nil},
 		{`INSERT INTO email_token (user_id, team_id, purpose, token_hash, code_hash, expires_at, parent_sid) VALUES (102, 2, 'handoff', ?, ?, '2099-01-01', NULL), (103, 2, 'handoff', ?, ?, '2099-01-01', 'sopconsole0000000000000000000000')`,
 			[]any{h("f"), hsChallenge, h("g"), hsChallenge}},
 		{`INSERT INTO team_invite (team_id, email, role, permissions, token_hash, invited_by, expires_at) VALUES (2, ?, 'member', '[]', ?, 101, '2099-01-01')`,
@@ -87,10 +88,10 @@ func noTrace(t *testing.T, st *platformstore.Store, name, tag string) {
 // refusedOnDeleted is the refusal of each creating path on a deleted team ("session" answers
 // ok=false, checked as "refused").
 var refusedOnDeleted = map[string]error{
-	"issue hand-off":    platformstore.ErrWrongTeamStatus,
-	"exchange hand-off": platformstore.ErrTokenInvalid,
-	"operator enter":    platformstore.ErrTokenInvalid,
-	"accept invite":     platformstore.ErrTokenInvalid,
+	"issue hand-off": platformstore.ErrWrongTeamStatus,
+	"member entry":   platformstore.ErrNotMember,
+	"operator enter": platformstore.ErrTokenInvalid,
+	"accept invite":  platformstore.ErrTokenInvalid,
 }
 
 // TestDeletedTeamRefusesAtStore: on a deleted team every creating path refuses inside the store,

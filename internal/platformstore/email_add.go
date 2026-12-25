@@ -239,9 +239,14 @@ ORDER BY id DESC LIMIT 1 FOR UPDATE`, u.ID, c.Chain, now)
 				return err
 			}
 			// Legacy team #1 tokens have no session row to revoke: they die by the generation (Codex
-			// #182 pass 2, no. 4). Platform sessions read it only when opened, so this device stays.
+			// #182 pass 2, no. 4). Keep the confirming chain current so it can enter workspaces again.
 			if _, err := tx.ExecContext(ctx, `UPDATE platform_user SET credential_gen = credential_gen + 1 WHERE id = ?`, u.ID); err != nil {
 				return fmt.Errorf("platformstore: email add: bump credentials: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE user_session s JOIN platform_user u ON u.id = s.user_id
+ SET s.cred_gen = u.credential_gen WHERE s.user_id = ? AND COALESCE(s.parent_sid, s.sid) = ?
+ AND s.cred_gen + 1 = u.credential_gen AND (s.revoked_at IS NULL OR s.rights_revoked_at IS NOT NULL)`, u.ID, c.Chain); err != nil {
+				return fmt.Errorf("platformstore: email add: retain confirming device: %w", err)
 			}
 			out.Email, out.Handle = t.Email.String, u.Handle
 			return nil

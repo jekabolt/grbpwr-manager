@@ -336,15 +336,14 @@ func TestTeamSessionNeedsActiveMembership(t *testing.T) {
 	if err := st.DB().Get(&n, `SELECT COUNT(*) FROM user_session WHERE sid = 'sbob2000000000000000000000000000'`); err != nil || n != 0 {
 		t.Fatalf("session row written: %d %v", n, err)
 	}
-	// A hand-off issued before the removal is refused too.
 	h := func(c string) string { return strings.Repeat(c, 64) }
-	if err := st.IssueHandoff(ctx, bob, "sbob1000000000000000000000000000", platformstore.NewToken{CodeHash: hsChallenge, TeamID: 2, TokenHash: h("h"), ExpiresAt: now.Add(time.Minute)}, now); err != nil {
+	const root = "member00000000000000000000000000"
+	if err := st.CreateSession(ctx, root, bob, 0, platformstore.SessionRoot, 0, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.ExchangeHandoff(ctx, h("h"), hsVerifier, 2, "sbob3000000000000000000000000000", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
-		t.Fatalf("hand-off after removal: %v", err)
+	if _, err := openMember(ctx, st, bob, 2, root, "sbob3000000000000000000000000000", now); !errors.Is(err, platformstore.ErrNotMember) {
+		t.Fatalf("entry after removal: %v", err)
 	}
-
 	// A session left behind from before the removal (written by an older build) …
 	if _, err := st.DB().Exec(`INSERT INTO user_session (sid, user_id, team_id, aud) VALUES ('sbobleak000000000000000000000000', 102, 2, 'team')`); err != nil {
 		t.Fatal(err)
@@ -357,7 +356,7 @@ func TestTeamSessionNeedsActiveMembership(t *testing.T) {
 	}
 	res, err := st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: h("i"), Now: now,
 		PasswordMatches: func(string) bool { return true },
-		Handoff:         platformstore.NewToken{CodeHash: hsChallenge, TokenHash: h("j"), ExpiresAt: now.Add(time.Minute)}})
+		ProviderCode:    platformstore.NewToken{CodeHash: hsChallenge, TokenHash: h("j"), ExpiresAt: now.Add(time.Minute)}})
 	if err != nil || res.UserID != bob {
 		t.Fatalf("re-join %+v %v", res, err)
 	}
@@ -468,10 +467,10 @@ func TestOperatorHandoff(t *testing.T) {
 	issue := func(uid, team int64, hash string) {
 		t.Helper()
 		root := fmt.Sprintf("sroot%027d", uid)
-		if _, err := st.DB().Exec(`INSERT IGNORE INTO user_session (sid, user_id, team_id, aud) VALUES (?, ?, NULL, 'console')`, root, uid); err != nil {
+		if _, err := st.DB().Exec(`INSERT IGNORE INTO user_session (sid, user_id, team_id, aud, cred_gen) VALUES (?, ?, NULL, 'console', 0)`, root, uid); err != nil {
 			t.Fatal(err)
 		}
-		if err := st.IssueHandoff(ctx, uid, root, platformstore.NewToken{CodeHash: hsChallenge, TeamID: team, TokenHash: hash, ExpiresAt: now.Add(10 * time.Minute)}, now); err != nil {
+		if err := st.IssueOperatorEntry(ctx, uid, root, platformstore.NewToken{CodeHash: hsChallenge, TeamID: team, TokenHash: hash, ExpiresAt: now.Add(10 * time.Minute)}, now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -529,5 +528,69 @@ func TestLeaveTeam(t *testing.T) {
 	members, err := st.TeamMembers(ctx, 2)
 	if err != nil || len(members) != 1 || members[0].Handle != "ann" {
 		t.Fatalf("members %+v %v", members, err)
+	}
+}
+
+// The prefix is checked at the RPC. Independently require the stored purpose
+// and an unrevoked console parent of the same active operator. A live hand-off
+// that reaches these checks is spent on refusal; another purpose is untouched.
+func TestOperatorEntryConsoleBinding(t *testing.T) {
+	st := openFresh(t)
+	_, _, op := seedConsole(t, st)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	const console = "op-console"
+	for _, aud := range []string{platformstore.SessionRoot, platformstore.SessionConsole} {
+		if err := st.CreateSession(ctx, "op-"+aud, op, 0, aud, 0, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, aud, cred_gen, created_at, last_seen_at) VALUES
+('stale-console', ?, 'console', 1, ?, ?), ('expired-console', ?, 'console', 0, ?, ?)`,
+		op, now, now, op, now.Add(-time.Hour), now)
+	for i, tc := range []struct {
+		name    string
+		parent  any
+		purpose string
+		spent   bool
+	}{
+		{"operator's own root", "op-root", "handoff", true},
+		{"another user's console", "sbob1000000000000000000000000000", "handoff", true},
+		{"wrong credential generation", "stale-console", "handoff", true},
+		{"expired console", "expired-console", "handoff", true},
+		{"provider purpose", console, "signin", false},
+		{"missing parent", nil, "handoff", true},
+	} {
+		hash := fmt.Sprintf("%064d", i+1)
+		s23Exec(t, st, `INSERT INTO email_token (user_id, team_id, purpose, token_hash, code_hash, expires_at, parent_sid)
+VALUES (?, 2, ?, ?, ?, ?, ?)`, op, tc.purpose, hash, hsChallenge, now.Add(time.Minute), tc.parent)
+		_, err := st.ExchangeOperatorEntry(ctx, platformstore.OperatorEntry{
+			TokenHash: hash, Verifier: hsVerifier, TeamSlug: "acme", SID: "op-child", Now: now,
+			Live: platformstore.SessionLiveness{ConsoleNotBefore: now.Add(-time.Hour)},
+		})
+		if !errors.Is(err, platformstore.ErrTokenInvalid) {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		wantUnused := 1
+		if tc.spent {
+			wantUnused = 0
+		}
+		if got := countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND used_at IS NULL`, hash); got != wantUnused {
+			t.Fatalf("%s: unused code count %d, want %d", tc.name, got, wantUnused)
+		}
+	}
+}
+
+func TestOperatorEntryVerifier(t *testing.T) {
+	if !platformstore.VerifierMatches(hsChallenge, hsVerifier) {
+		t.Fatal("browser verifier rejected")
+	}
+	for _, v := range []string{"", hsVerifier[:42], hsVerifier + "!", strings.Repeat("x", 43)} {
+		if platformstore.VerifierMatches(hsChallenge, v) {
+			t.Fatal("wrong verifier accepted")
+		}
+	}
+	if platformstore.VerifierMatches("", hsVerifier) {
+		t.Fatal("missing challenge accepted")
 	}
 }

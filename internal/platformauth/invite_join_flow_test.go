@@ -3,6 +3,7 @@ package platformauth
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jekabolt/grbpwr-manager/proto/gen/auth"
 	"google.golang.org/grpc/codes"
@@ -24,7 +25,7 @@ func newJoinTeam(t *testing.T, slug string) *joinTeam {
 		t.Fatal(err)
 	}
 	_, _, link := f.lastLetter(owner)
-	if _, err := f.svc.VerifyEmail(ctx, &auth.VerifyEmailRequest{Token: link, Challenge: hsChallenge}); err != nil {
+	if _, err := f.svc.VerifyEmail(ctx, &auth.VerifyEmailRequest{Token: link}); err != nil {
 		t.Fatal(err)
 	}
 	j := &joinTeam{flow: f}
@@ -76,7 +77,15 @@ WHERE m.team_id = ? AND u.email = ?`, j.teamID, email); err != nil {
 }
 
 func (j *joinTeam) teamSignIn(ip, email, pw string) (*auth.SignInResponse, error) {
-	return j.svc.SignIn(ctxFrom(ip, j.slug()), &auth.SignInRequest{Login: email, Password: pw, Target: auth.SignInTarget_SIGN_IN_TARGET_TEAM})
+	account, err := j.svc.SignIn(ctxFrom(ip, ""), &auth.SignInRequest{Login: email, Password: pw, Target: auth.SignInTarget_SIGN_IN_TARGET_ROOT})
+	if err != nil {
+		return nil, err
+	}
+	entry, err := j.svc.EnterWorkspace(ctxFrom(ip, ""), account.GetToken(), &auth.EnterWorkspaceRequest{TeamSlug: j.slug()})
+	if err != nil {
+		return nil, err
+	}
+	return &auth.SignInResponse{Token: entry.GetToken()}, nil
 }
 
 func (j *joinTeam) slug() string {
@@ -99,8 +108,8 @@ func TestInviteCrashAfterActivationHealsOnSignIn(t *testing.T) {
 	const eve = "delivered+b3heal-eve@resend.dev"
 	tok, _ := j.invite(eve, writeProducts)
 	j.teams.onEnable = func(string) error { return errors.New("team database down") }
-	ai, err := j.svc.AcceptInvite(ctxFrom("10.6.0.2", ""), &auth.AcceptInviteRequest{Token: tok, Password: "eve-password-1", Handle: "eve", TermsAccepted: true, Challenge: hsChallenge})
-	if err != nil || ai.GetHandoffCode() == "" {
+	ai, err := j.svc.AcceptInvite(ctxFrom("10.6.0.2", ""), &auth.AcceptInviteRequest{Token: tok, Password: "eve-password-1", Handle: "eve", TermsAccepted: true})
+	if err != nil {
 		t.Fatalf("accept with a failing enable = %v, %v", ai, err)
 	}
 	j.teams.onEnable = nil
@@ -122,7 +131,7 @@ func TestInviteCrashAfterActivationHealsOnSignIn(t *testing.T) {
 	const fay = "delivered+b3heal-fay@resend.dev"
 	ftok, fid := j.invite(fay, writeProducts)
 	j.teams.onEnsure = func(string) error { return errors.New("team database down") }
-	_, err = j.svc.AcceptInvite(ctxFrom("10.6.0.5", ""), &auth.AcceptInviteRequest{Token: ftok, Password: "fay-password-1", Handle: "fay", TermsAccepted: true, Challenge: hsChallenge})
+	_, err = j.svc.AcceptInvite(ctxFrom("10.6.0.5", ""), &auth.AcceptInviteRequest{Token: ftok, Password: "fay-password-1", Handle: "fay", TermsAccepted: true})
 	wantCode(t, err, codes.Internal, "join stopped before activation")
 	j.teams.onEnsure = nil
 	rowOn := func() bool { _, staged := j.teams.ensured["fay"]; return staged && !j.teams.disabled["fay"] }
@@ -141,7 +150,7 @@ func TestInviteCrashAfterActivationHealsOnSignIn(t *testing.T) {
 		t.Fatalf("reservations of fay after the sweep: %d, %v", left, err)
 	}
 	_, err = j.teamSignIn("10.6.0.6", fay, "fay-password-1")
-	wantKey(t, err, codes.PermissionDenied, "not_member", "team sign-in after the sweep") // the right password, no membership (D3)
+	wantKey(t, err, codes.PermissionDenied, "no_access", "team sign-in after the sweep") // the right password, no membership (D3)
 	if rowOn() {
 		t.Fatal("a swept reservation's row was enabled")
 	}
@@ -154,16 +163,16 @@ func TestInviteForActiveMemberRefused(t *testing.T) {
 	j := newJoinTeam(t, "active-team")
 	const gus = "delivered+b3active-gus@resend.dev"
 	tok, _ := j.invite(gus, `[{"section":"products","access":"read"}]`)
-	if _, err := j.svc.AcceptInvite(ctxFrom("10.7.0.1", ""), &auth.AcceptInviteRequest{Token: tok, Password: "gus-password-1", Handle: "gus", TermsAccepted: true, Challenge: hsChallenge}); err != nil {
+	if _, err := j.svc.AcceptInvite(ctxFrom("10.7.0.1", ""), &auth.AcceptInviteRequest{Token: tok, Password: "gus-password-1", Handle: "gus", TermsAccepted: true}); err != nil {
 		t.Fatal(err)
 	}
 	before := j.teams.ensured["gus"]
 	stages := 0
 	j.teams.onEnsure = func(string) error { stages++; return nil }
 	wtok, wid := j.invite(gus, `[{"section":"accounts","access":"write"}]`)
-	_, err := j.svc.AcceptInvite(ctxFrom("10.7.0.2", ""), &auth.AcceptInviteRequest{Token: wtok, Password: "not-gus-password", Challenge: hsChallenge})
+	_, err := j.svc.AcceptInvite(ctxFrom("10.7.0.2", ""), &auth.AcceptInviteRequest{Token: wtok, Password: "not-gus-password"})
 	wantCode(t, err, codes.Unauthenticated, "wrong password on an active member's invite")
-	_, err = j.svc.AcceptInvite(ctxFrom("10.7.0.3", ""), &auth.AcceptInviteRequest{Token: wtok, Password: "gus-password-1", Challenge: hsChallenge})
+	_, err = j.svc.AcceptInvite(ctxFrom("10.7.0.3", ""), &auth.AcceptInviteRequest{Token: wtok, Password: "gus-password-1"})
 	if status.Code(err) != codes.FailedPrecondition || status.Convert(err).Message() != "already_member" {
 		t.Fatalf("invite for an active member = %v", err)
 	}
@@ -196,7 +205,7 @@ func TestInviteRemovalBeforeEnableKeepsRowOff(t *testing.T) {
 	const hal = "delivered+b3remove-hal@resend.dev"
 	tok, _ := j.invite(hal, writeProducts)
 	j.teams.onEnable = removeDuringEnable(hal, "hal")
-	if _, err := j.svc.AcceptInvite(ctxFrom("10.8.0.1", ""), &auth.AcceptInviteRequest{Token: tok, Password: "hal-password-1", Handle: "hal", TermsAccepted: true, Challenge: hsChallenge}); err != nil {
+	if _, err := j.svc.AcceptInvite(ctxFrom("10.8.0.1", ""), &auth.AcceptInviteRequest{Token: tok, Password: "hal-password-1", Handle: "hal", TermsAccepted: true}); err != nil {
 		t.Fatalf("accept: %v", err)
 	}
 	j.teams.onEnable = nil
@@ -204,26 +213,57 @@ func TestInviteRemovalBeforeEnableKeepsRowOff(t *testing.T) {
 		t.Fatal("step 4 re-enabled the row of a member removed during it")
 	}
 	_, err := j.teamSignIn("10.8.0.2", hal, "hal-password-1")
-	wantKey(t, err, codes.PermissionDenied, "not_member", "team sign-in of a member removed during step 4") // D3
+	wantKey(t, err, codes.PermissionDenied, "no_access", "team sign-in of a member removed during step 4") // D3
 
 	// The sign-in heal: step 4 failed, then the removal lands between the membership re-read and
 	// the enable.
 	const ivy = "delivered+b3remove-ivy@resend.dev"
 	itok, _ := j.invite(ivy, writeProducts)
 	j.teams.onEnable = func(string) error { return errors.New("team database down") }
-	if _, err := j.svc.AcceptInvite(ctxFrom("10.8.0.3", ""), &auth.AcceptInviteRequest{Token: itok, Password: "ivy-password-1", Handle: "ivy", TermsAccepted: true, Challenge: hsChallenge}); err != nil {
+	if _, err := j.svc.AcceptInvite(ctxFrom("10.8.0.3", ""), &auth.AcceptInviteRequest{Token: itok, Password: "ivy-password-1", Handle: "ivy", TermsAccepted: true}); err != nil {
 		t.Fatalf("accept: %v", err)
 	}
-	j.teams.onEnable = removeDuringEnable(ivy, "ivy")
+	// Entry now holds the membership lock during the heal. A concurrent removal
+	// must wait for commit, then invalidate even the freshly issued child.
+	var uid int64
+	if err := j.st.DB().Get(&uid, "SELECT id FROM platform_user WHERE email = ?", ivy); err != nil {
+		t.Fatal(err)
+	}
+	removed := make(chan error, 1)
+	j.teams.onEnable = func(string) error {
+		go func() {
+			_, err := j.st.DB().Exec("UPDATE team_member SET status = 'removed' WHERE team_id = ? AND user_id = ?", j.teamID, uid)
+			removed <- err
+		}()
+		select {
+		case err := <-removed:
+			t.Fatalf("removal finished inside entry: %v", err)
+		case <-time.After(300 * time.Millisecond):
+		}
+		return nil
+	}
 	si, err := j.teamSignIn("10.8.0.4", ivy, "ivy-password-1")
 	j.teams.onEnable = nil
-	// Removed by the time the sign-in answers: the right password, no membership (D3).
-	if status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "not_member" || si.GetToken() != "" {
-		t.Fatalf("heal across a removal = %v, %v", si, err)
+	if err != nil || si.GetToken() == "" {
+		t.Fatalf("entry before removal: %v", err)
 	}
-	if !j.teams.disabled["ivy"] {
-		t.Fatal("the heal re-enabled the row of a removed member")
+	select {
+	case err := <-removed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("membership removal did not finish")
 	}
+	var sid string
+	if err := j.st.DB().Get(&sid, "SELECT sid FROM user_session WHERE user_id = ? AND team_id = ? AND aud = 'team'", uid, j.teamID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := j.st.TeamSession(t.Context(), sid, uid, j.teamID); err != nil || ok {
+		t.Fatalf("session after removal: live=%v err=%v", ok, err)
+	}
+	_, err = j.teamSignIn("10.8.0.5", ivy, "ivy-password-1")
+	wantKey(t, err, codes.PermissionDenied, "no_access", "workspace entry after removal")
 }
 
 // TestInviteAdminDisableAfterJoinSticks (finding 3): the join's enable commits in the team database
@@ -235,7 +275,7 @@ func TestInviteAdminDisableAfterJoinSticks(t *testing.T) {
 	const jon = "delivered+b3disable-jon@resend.dev"
 	tok, _ := j.invite(jon, writeProducts)
 	j.teams.loseEnableResult = true
-	if _, err := j.svc.AcceptInvite(ctxFrom("10.9.0.1", ""), &auth.AcceptInviteRequest{Token: tok, Password: "jon-password-1", Handle: "jon", TermsAccepted: true, Challenge: hsChallenge}); err != nil {
+	if _, err := j.svc.AcceptInvite(ctxFrom("10.9.0.1", ""), &auth.AcceptInviteRequest{Token: tok, Password: "jon-password-1", Handle: "jon", TermsAccepted: true}); err != nil {
 		t.Fatal(err)
 	}
 	j.teams.loseEnableResult = false
@@ -246,7 +286,7 @@ func TestInviteAdminDisableAfterJoinSticks(t *testing.T) {
 	j.teams.adminDisable("jon")
 	j.teams.mu.Unlock()
 	_, err := j.teamSignIn("10.9.0.2", jon, "jon-password-1")
-	wantCode(t, err, codes.Unauthenticated, "team sign-in of a member an admin disabled")
+	wantKey(t, err, codes.PermissionDenied, "no_access", "workspace entry after disable")
 	if !j.teams.disabled["jon"] {
 		t.Fatal("a sign-in reversed the admin's disable")
 	}

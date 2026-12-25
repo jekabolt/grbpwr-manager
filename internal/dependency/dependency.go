@@ -660,6 +660,10 @@ type (
 	// Tasks manages the internal team kanban (task manager): cards with content,
 	// board/status/position placement, labels, media and comments.
 	Tasks interface {
+		SubmitTaskReview(context.Context, entity.TaskReview) (*entity.TaskReview, error)
+		DecideTaskReview(context.Context, int, int, string, string, string) (int, error)
+		ListTaskReviews(context.Context, int, int, int) ([]entity.TaskReview, error)
+
 		AddTask(ctx context.Context, t *entity.Task) (int, error)
 		GetTaskById(ctx context.Context, id int) (*entity.Task, error)
 		// GetTaskIdByTicker: the task a ticker ("LEK-67") names, by the board's current key or a key it had

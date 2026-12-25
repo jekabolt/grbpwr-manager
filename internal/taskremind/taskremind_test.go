@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
+	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 )
 
 func TestDigestGroups(t *testing.T) {
@@ -42,5 +44,21 @@ func TestInboxGroup(t *testing.T) {
 	}
 	if _, ok := InboxGroup(nil, 0); ok {
 		t.Fatal("empty inbox made a block")
+	}
+}
+
+func TestTaskLinkStyles(t *testing.T) {
+	original := platformurl.WorkspaceStyle
+	t.Cleanup(func() { platformurl.WorkspaceStyle = original })
+	w := &Worker{base: "beta.lekalo.studio"}
+	team := tenant.Team{Slug: "grbpwr"}
+
+	platformurl.WorkspaceStyle = platformurl.SubdomainStyle
+	if got := w.taskLink(team, ""); got != "https://grbpwr.beta.lekalo.studio/tasks" {
+		t.Fatalf("subdomain digest link = %q", got)
+	}
+	platformurl.WorkspaceStyle = platformurl.PathStyle
+	if got := w.taskLink(team, "DES/1"); got != "https://beta.lekalo.studio/grbpwr/tasks/DES%2F1" {
+		t.Fatalf("path task link = %q", got)
 	}
 }

@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/feature"
 	"github.com/jekabolt/grbpwr-manager/internal/platformauth"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 	"github.com/jekabolt/grbpwr-manager/internal/testdbguard"
 	pb_admin "github.com/jekabolt/grbpwr-manager/proto/gen/admin"
 	"google.golang.org/grpc/codes"
@@ -104,6 +106,32 @@ func newSrv(st *platformstore.Store) *Server {
 	s.SetConfig(platformstore.Config{BaseDomain: "beta.lekalo.studio"})
 	s.now = func() time.Time { return time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC) }
 	return s
+}
+
+func TestApproveTeamPathStyleLetter(t *testing.T) {
+	st := freshStore(t)
+	exec(t, st, `INSERT INTO team (id, slug, name, status, created_by) VALUES (9, 'acme', 'Acme', 'review', 101)`)
+	s := newSrv(st)
+	oldStyle := platformurl.WorkspaceStyle
+	platformurl.WorkspaceStyle = platformurl.PathStyle
+	t.Cleanup(func() { platformurl.WorkspaceStyle = oldStyle })
+
+	if _, err := s.ApproveTeam(opCtx(), &pb_admin.ApproveTeamRequest{TeamSlug: "acme"}); err != nil {
+		t.Fatal(err)
+	}
+	var raw string
+	if err := st.DB().Get(&raw, `SELECT payload FROM platform_email WHERE template = 'team_approved' AND to_email = 'ann@x.io'`); err != nil {
+		t.Fatal(err)
+	}
+	var payload struct {
+		Link string `json:"link"`
+	}
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Link != "https://beta.lekalo.studio/acme/" {
+		t.Fatalf("approval link = %q", payload.Link)
+	}
 }
 
 // questions is the server's statement counter of the store's only connection.

@@ -17,6 +17,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/middleware"
 	"github.com/jekabolt/grbpwr-manager/internal/platformauth/oauth"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 	"github.com/jekabolt/grbpwr-manager/internal/ratelimit"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 )
@@ -33,7 +34,7 @@ import (
 // on a team's address (team=<slug>) and a join link (target=join_link) end there too: the code
 // carries the team (handler_team.go), and a join link adds &join=<already_member|joined|pending>. A Google connect
 // from the profile (target=link, Google only, P0 §3.7) ends on the profile of the host its ticket was
-// issued on — https://<slug>.<base>/profile, or https://<base>/profile for a root token — with
+// issued on — the workspace profile, or https://<base>/me for a root token — with
 // ?google=<key>: linked, taken, already_linked, unverified, cancelled, expired, reset_password_first
 // or try_again.
 const (
@@ -43,7 +44,7 @@ const (
 	// ResultPath is the one root page every sign-in and invite callback lands on.
 	ResultPath = "/auth/oauth"
 	// ProfilePath is the page a Google connect returns to, on the host its ticket names.
-	ProfilePath = "/profile"
+	ProfilePath = "/me"
 
 	maxBodyBytes = 16 << 10
 	// perMinute is the strict limit of the two steps that cost something: a start writing a state
@@ -262,7 +263,7 @@ func New(d Deps) *Handler {
 	}
 	if base := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(d.BaseDomain)), "."); base != "" {
 		h.base = base
-		h.resultURL = "https://" + base + ResultPath
+		h.resultURL = platformurl.Root(base, ResultPath, nil, "")
 	}
 	m := chi.NewRouter()
 	m.NotFound(func(w http.ResponseWriter, _ *http.Request) { plain(w, http.StatusNotFound, "not available") })
@@ -549,7 +550,7 @@ func (h *Handler) callback(name string) http.HandlerFunc {
 			// The flow began OAuthStateTTL before its row expires: a password change since ends it, and
 			// so does a log out of the session that started it.
 			key = h.d.Flow.CompleteGoogleLink(ctx, row.LinkUserID, row.LinkSID, row.ExpiresAt.Add(-platformstore.OAuthStateTTL), in)
-			seeOther(w, h.profileURL(row.ReturnSlug)+"?google="+linkKey(key))
+			seeOther(w, h.profileURL(row.ReturnSlug, linkKey(key)))
 			return
 		default:
 			key = KeyTryAgain
@@ -582,7 +583,7 @@ func (h *Handler) end(w http.ResponseWriter, r *http.Request, provider string, s
 		return
 	}
 	note(r, provider, o)
-	seeOther(w, h.profileURL(st.ReturnSlug)+"?google="+o.key())
+	seeOther(w, h.profileURL(st.ReturnSlug, o.key()))
 }
 
 // note logs the one outcome an operator hears about.
@@ -593,13 +594,20 @@ func note(r *http.Request, provider string, o outcome) {
 	}
 }
 
-// profileURL is the profile a Google connect returns to: the team host of slug, or the root host for
-// "" (or a slug that is not one host label; it comes from the ticket row, never from the request).
-func (h *Handler) profileURL(slug string) string {
-	if hostLabel(slug) {
-		return "https://" + slug + "." + h.base + ProfilePath
+// profileURL is the profile a Google connect returns to: the workspace address of slug, or the root
+// profile for "" (or a slug that is not one host label). The slug comes from the spent state row,
+// never from the callback request.
+func (h *Handler) profileURL(slug, key string) string {
+	q := url.Values{"google": {key}}
+	if key == "" {
+		q = nil
 	}
-	return "https://" + h.base + ProfilePath
+	if hostLabel(slug) {
+		if out := platformurl.Workspace(h.base, slug, ProfilePath, q, ""); out != "" {
+			return out
+		}
+	}
+	return platformurl.Root(h.base, ProfilePath, q, "")
 }
 
 // hostLabel reports whether s is one lowercase DNS label: a-z, 0-9 and inner hyphens, 1–63 long.

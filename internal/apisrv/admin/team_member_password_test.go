@@ -170,7 +170,7 @@ func TestTeamMemberPasswordFlow(t *testing.T) {
 	require.Contains(t, payload, `"from": "Acme"`, "no name on the profile: the letter says the team, never a login")
 	require.NotContains(t, payload, `"from": "ann"`)
 	require.Contains(t, payload, `"team_name": "Acme"`)
-	require.Contains(t, payload, `"link": "https://acme.beta.lekalo.studio/"`)
+	require.Contains(t, payload, `"link": "https://beta.lekalo.studio/acme/"`)
 	require.NotContains(t, payload, "carl-new-password")
 	require.Equal(t, 1, count(`SELECT COUNT(*) FROM platform_email WHERE to_email = 'carl@x.io' AND template = 'password_set' AND team_id IS NULL`),
 		"a letter about the account's own security goes whatever becomes of the team")

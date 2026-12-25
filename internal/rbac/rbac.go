@@ -781,6 +781,8 @@ var methodRequirements = map[string]Requirement{
 	"AddTask":             wr(SectionTasks),
 	"GetTask":             rd(SectionTasks),
 	"GetTaskIdByTicker":   rd(SectionTasks),
+	"SubmitTaskReview":    wr(SectionTasks),
+	"ListTaskReviews":     rd(SectionTasks),
 	"GetTaskFileContent":  rd(SectionTasks),
 	"SaveTaskFileContent": wr(SectionTasks),
 	"UpdateTask":          wr(SectionTasks),
@@ -1294,6 +1296,36 @@ func ConsoleOnly(fullMethod string) bool {
 // Deprecated: use Allow.
 func Authorize(fullMethod string, _ bool, super bool, perms map[string]entity.AccessLevel) bool {
 	return Allow(fullMethod, super, perms)
+}
+
+// readsOnWriteGrant lists the methods that only read, yet are opened by a WRITE grant. Who may look
+// is a permission decision (a pattern project's editable payload is for people who may edit tech
+// cards); whether the call changes anything is a different question, and it is the one a suspended
+// team asks. These pass on a read-only team; the grant a person needs stays exactly as it was.
+// A method belongs here only when its handler and its store calls write nothing at all.
+var readsOnWriteGrant = map[string]struct{}{
+	"GetPatternProject":           {},
+	"ListPatternProjects":         {},
+	"ListPatternProjectRevisions": {},
+}
+
+// ReadsOnly reports whether an admin method changes nothing: its access class is read, or it is one
+// of readsOnWriteGrant. The auth edge asks it for a suspended (read-only) team. An unmapped method
+// and a SuperOnly one answer false: callers fail closed.
+func ReadsOnly(fullMethod string) bool {
+	lvl, ok := Access(fullMethod)
+	if !ok {
+		return false
+	}
+	if lvl == entity.AccessRead {
+		return true
+	}
+	name := fullMethod[len(MethodPrefix):]
+	if _, listed := readsOnWriteGrant[name]; !listed {
+		return false
+	}
+	req, known := methodRequirements[name]
+	return known && !req.SuperOnly
 }
 
 // Access returns the access class of an admin method: the level of its

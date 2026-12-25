@@ -3,11 +3,14 @@ package patternaccess
 import (
 	"context"
 	"database/sql"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jekabolt/grbpwr-manager/internal/bucket"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
@@ -407,5 +410,28 @@ func TestFillFittingPatternURLsBatchEnsuresOnce(t *testing.T) {
 		if r.ObjectKey == testKey && r.Filename.String != "a.pdf" {
 			t.Fatalf("filename must be carried into the access row, got %q", r.Filename.String)
 		}
+	}
+}
+
+type previewStore struct{ fakePresigner }
+
+func (*previewStore) OpenProxyObject(_ context.Context, signed string) (bucket.ProxyObject, error) {
+	if signed != "https://origin.example/"+testKey+"?sig=x" {
+		return bucket.ProxyObject{}, sql.ErrNoRows
+	}
+	return bucket.ProxyObject{Body: io.NopCloser(strings.NewReader("%PDF-1.7")), Size: 8}, nil
+}
+
+func TestPublicPatternPDF(t *testing.T) {
+	objects := &fakeObjects{rows: map[int64]*entity.PatternObjectAccess{1: {Id: 1, ObjectKey: testKey}}}
+	svc := newTestService(t, objects)
+	svc.presign = &previewStore{}
+	url := "/api/p/" + svc.minter.Mint(patterntoken.ScopeInternal, 1, 0) + "?mode=pdf"
+	if w := serve(svc, url); w.Code != 200 || w.Body.String() != "%PDF-1.7" {
+		t.Fatalf("preview status %d", w.Code)
+	}
+	objects.rows[1].Epoch++
+	if w := serve(svc, url); w.Code != 404 {
+		t.Errorf("stale link: %d", w.Code)
 	}
 }

@@ -254,6 +254,9 @@ components:
           type: string
           format: binary
           description: Content of an attached file.
+        content_id:
+          type: string
+          description: Content ID referenced by an inline image in the HTML body.
         filename:
           type: string
           description: Name of attached file.

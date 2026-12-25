@@ -7,7 +7,34 @@ import (
 	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 )
+
+func TestTeamOnePasswordLetterPathStyle(t *testing.T) {
+	st := openFresh(t)
+	ctx := context.Background()
+	if err := st.EnsureTeamOne(ctx, "grbpwr_test", []platformstore.TeamOneAdmin{
+		{Username: "boss", PasswordHash: "h-boss", Super: true},
+		{Username: "helper", PasswordHash: "h-helper"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`UPDATE platform_user SET email = 'helper@x.io', email_verified_at = UTC_TIMESTAMP(3) WHERE handle = 'helper'`); err != nil {
+		t.Fatal(err)
+	}
+	original := platformurl.WorkspaceStyle
+	platformurl.WorkspaceStyle = platformurl.PathStyle
+	t.Cleanup(func() { platformurl.WorkspaceStyle = original })
+	if _, err := st.ResetTeamOneByHandle(ctx, "helper", "h-helper-2", platformstore.TeamOneSet{
+		ActorHandle: "boss", IP: "203.0.113.9", Via: "accounts_reset", Base: "beta.example",
+	}, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_email WHERE to_email = 'helper@x.io' AND template = 'password_set'
+ AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.link')) = 'https://beta.example/grbpwr/'`); n != 1 {
+		t.Fatalf("path-style password letters = %d", n)
+	}
+}
 
 // The live tuple behind a team token, its revocation, and the authoritative password write
 // (review items 3 and 8). Runs against the test MySQL (CI); skipped without one.
@@ -56,14 +83,10 @@ func TestTeamSessionRevokeAndPassword(t *testing.T) {
 
 	// A hand-off issued from boss's live root session before the change.
 	const root = "r1000000000000000000000000000000"
-	if _, err := st.DB().Exec(`INSERT INTO user_session (sid, user_id, team_id, aud) VALUES (?, ?, NULL, 'root')`, root, boss); err != nil {
+	if _, err := st.DB().Exec(`INSERT INTO user_session (sid, user_id, team_id, aud,cred_gen) VALUES (?, ?, NULL, 'root',0)`, root, boss); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Truncate(time.Second)
-	if err := st.IssueHandoff(ctx, boss, root, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 1, TokenHash: "handoff-before", ExpiresAt: now.Add(time.Hour)}, now); err != nil {
-		t.Fatalf("hand-off from a live root session: %v", err)
-	}
-
 	c, err := st.SetPasswordAndRevokeSessions(ctx, teamOneChange("boss", "h-boss-2", sameHash("h-boss"), now))
 	if err != nil || len(c.SIDs) != 3 || c.Gen != 1 {
 		t.Fatalf("SetPasswordAndRevokeSessions: %+v %v", c, err)
@@ -76,12 +99,8 @@ func TestTeamSessionRevokeAndPassword(t *testing.T) {
 	if err := st.DB().Get(&live, `SELECT COUNT(*) FROM user_session WHERE user_id = ? AND revoked_at IS NULL`, boss); err != nil || live != 0 {
 		t.Fatalf("%d live sessions after a password change (%v)", live, err)
 	}
-	// The issued hand-off died with the password; a new one from the revoked root session is refused.
-	if _, err := st.ExchangeHandoff(ctx, "handoff-before", hsVerifier, 1, "s4000000000000000000000000000000", platformstore.SessionLiveness{}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
-		t.Fatalf("hand-off issued before the change: %v", err)
-	}
-	if err := st.IssueHandoff(ctx, boss, root, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 1, TokenHash: "handoff-after", ExpiresAt: now.Add(time.Hour)}, now); !errors.Is(err, platformstore.ErrTokenInvalid) {
-		t.Fatalf("hand-off from a revoked root session: %v", err)
+	if _, err := openMember(ctx, st, boss, 1, root, "s4000000000000000000000000000000", now); !errors.Is(err, platformstore.ErrTokenInvalid) {
+		t.Fatalf("workspace entry after password change: %v", err)
 	}
 	// A sign-in that checked the old password (generation 0) opens no session; the new one does.
 	if err := st.CreateSession(ctx, "s5000000000000000000000000000000", boss, 1, platformstore.SessionTeam, 0, now); !errors.Is(err, platformstore.ErrCredentialsChanged) {

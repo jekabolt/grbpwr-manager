@@ -91,7 +91,7 @@ func TestAcceptMyInvite(t *testing.T) {
 	ctx := ctxFrom("10.12.0.1", "")
 	// eve joins the home team by letter: an account with a password, a member of one team.
 	tok, _ := j.invite(c2bEve, writeProducts)
-	if _, err := j.svc.AcceptInvite(ctx, &auth.AcceptInviteRequest{Token: tok, Password: "eve-password-1", Handle: "eve", TermsAccepted: true, Challenge: hsChallenge}); err != nil {
+	if _, err := j.svc.AcceptInvite(ctx, &auth.AcceptInviteRequest{Token: tok, Password: "eve-password-1", Handle: "eve", TermsAccepted: true}); err != nil {
 		t.Fatal(err)
 	}
 	si, err := j.svc.SignIn(ctxFrom("10.12.0.2", ""), &auth.SignInRequest{Login: c2bEve, Password: "eve-password-1", Target: auth.SignInTarget_SIGN_IN_TARGET_ROOT})
@@ -122,7 +122,7 @@ func TestAcceptMyInvite(t *testing.T) {
 	j.inviteTo(j.teamID, c2bEve, "member", viewRights, far)
 
 	accept := func(tok, slug string) (*auth.AcceptMyInviteResponse, error) {
-		return j.svc.AcceptMyInvite(ctxFrom("10.12.0.3", ""), tok, &auth.AcceptMyInviteRequest{TeamSlug: slug, Challenge: hsChallenge})
+		return j.svc.AcceptMyInvite(ctxFrom("10.12.0.3", ""), tok, &auth.AcceptMyInviteRequest{TeamSlug: slug})
 	}
 
 	// An unverified email lists nothing and joins nothing: the root session does not prove the inbox.
@@ -182,29 +182,18 @@ func TestAcceptMyInvite(t *testing.T) {
 		t.Fatalf("memberships after the refusals: %d", n)
 	}
 
-	// A bridged root (the header's) asks for the site's own log in first.
-	teamSI, err := j.teamSignIn("10.12.0.4", c2bEve, "eve-password-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bridged, _ := j.bridge(ctxFrom("10.12.0.4", "c2b-home"), teamSI.GetToken())
-	lb, err := j.svc.ListMyTeams(ctx, bridged, &auth.ListMyTeamsRequest{})
-	wantInvites(t, lb, err, "c2b-other")
-	_, err = accept(bridged, "c2b-other")
-	wantKey(t, err, codes.FailedPrecondition, "full_sign_in", "join with a bridged root")
-
 	// A root session signed out between the check and the join: the store refuses (the re-check
 	// under the account's lock), nothing is reserved.
 	_, err = j.st.AcceptMyInvite(context.Background(), platformstore.MyAcceptParams{
 		Root: platformstore.RootAccept{UserID: j.userID(c2bEve), SID: "c2bsignedout00000000000000000000", NotBefore: j.clock.Add(-time.Hour)},
-		Slug: "c2b-other", Now: j.clock, Handoff: platformstore.NewToken{TokenHash: "c2bhash", ExpiresAt: j.clock.Add(time.Minute)},
+		Slug: "c2b-other", Now: j.clock,
 		Stage: j.svc.stageInvite, Enable: j.svc.enableInvite,
 	})
 	if !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("join with a dead root session = %v", err)
 	}
 
-	// Two joins at once: one wins, one active membership, one hand-off.
+	// Two joins at once: one wins, one active membership, one entry.
 	var wg sync.WaitGroup
 	res := make([]*auth.AcceptMyInviteResponse, 2)
 	errs := make([]error, 2)
@@ -245,14 +234,13 @@ func TestAcceptMyInvite(t *testing.T) {
 	if p := j.teams.ensured["eve"]; len(p) != 1 || p[0].Section != "products" || p[0].Access != "read" {
 		t.Fatalf("rights staged = %v", p)
 	}
-	if won.GetTeam().GetSlug() != "c2b-other" || won.GetCode() == "" || won.GetUrl() == "" {
+	if won.GetTeam().GetSlug() != "c2b-other" {
 		t.Fatalf("answer = %v", won)
 	}
 
-	// The hand-off opens the team in the browser that asked, and hangs off the root session.
-	ex, err := j.svc.ExchangeHandoff(ctxFrom("10.12.0.3", "c2b-other"), &auth.ExchangeHandoffRequest{Code: won.GetCode(), Verifier: hsVerifier})
+	ex, err := j.svc.EnterWorkspace(ctx, root, &auth.EnterWorkspaceRequest{TeamSlug: "c2b-other"})
 	if err != nil || ex.GetToken() == "" {
-		t.Fatalf("exchange the join's hand-off = %v, %v", ex, err)
+		t.Fatalf("open joined workspace = %v, %v", ex, err)
 	}
 
 	// Listed now as a team, no longer as an invite; a second join is refused.

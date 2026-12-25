@@ -1,0 +1,36 @@
+LEKALO STUDIO · {{upper .Section}}
+
+{{upper .Title}}
+{{if .Detail}}{{.Detail}}
+{{end}}{{if .Intro}}
+{{.Intro}}
+{{end}}{{if .WorkspaceName}}
+{{.WorkspaceName}}
+{{end}}{{if .Address}}{{.Address}}
+{{end}}{{with .Facts}}
+{{range .}}{{upper .Label}}: {{.Value}}
+{{end}}{{end}}{{if .Guidance}}
+{{upper .GuidanceTitle}}
+{{.Guidance}}
+{{end}}{{range .Groups}}
+{{upper .Name}} · {{upper .Count}}
+{{range .Rows}}  {{.Ticker}}  {{upper .Title}}{{if .Note}}  · {{upper .Note}}{{end}}
+{{end}}{{end}}{{if .Action}}
+{{upper .Action}}: {{.Link}}
+{{end}}{{if .Code}}
+{{if .Action}}OR ENTER THIS CODE
+{{end}}{{.Code}}
+{{end}}{{if .Validity}}{{.Validity}}
+{{end}}{{if .Ignore}}
+IF YOU WEREN’T EXPECTING THIS EMAIL, YOU CAN IGNORE IT.
+{{end}}
+NEED HELP? {{upper .Contact}}
+{{if .Site}}HELP CENTER: {{.Site}}help
+TERMS: {{.Site}}terms
+PRIVACY: {{.Site}}privacy
+{{end}}
+LEKALO STUDIO BY {{.Company}}
+{{.Street}}, {{.City}}
+{{.Registration}}
+{{with .Site}}{{.}}
+{{end -}}

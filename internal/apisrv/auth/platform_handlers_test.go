@@ -8,6 +8,7 @@ import (
 
 	pb_admin "github.com/jekabolt/grbpwr-manager/proto/gen/admin"
 	"github.com/jekabolt/grbpwr-manager/proto/gen/auth"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -24,17 +25,13 @@ func TestPlatformRPCsOffWithoutControlPlane(t *testing.T) {
 		"ConfirmJoinCode": func() error { _, err := s.ConfirmJoinCode(ctx, &auth.ConfirmJoinCodeRequest{}); return err },
 		"CheckTeamSlug":   func() error { _, err := s.CheckTeamSlug(ctx, &auth.CheckTeamSlugRequest{}); return err },
 		"VerifyEmail": func() error {
-			_, err := s.VerifyEmail(ctx, &auth.VerifyEmailRequest{Challenge: hsChallenge})
+			_, err := s.VerifyEmail(ctx, &auth.VerifyEmailRequest{})
 			return err
 		},
 		"ResendVerification": func() error { _, err := s.ResendVerification(ctx, &auth.ResendVerificationRequest{}); return err },
 		"SignIn":             func() error { _, err := s.SignIn(ctx, &auth.SignInRequest{}); return err },
-		"IssueHandoff": func() error {
-			_, err := s.IssueHandoff(ctx, &auth.IssueHandoffRequest{Challenge: hsChallenge})
-			return err
-		},
-		"ExchangeHandoff": func() error {
-			_, err := s.ExchangeHandoff(ctx, &auth.ExchangeHandoffRequest{Verifier: hsVerifier})
+		"ExchangeOperatorEntry": func() error {
+			_, err := s.ExchangeOperatorEntry(ctx, &auth.ExchangeOperatorEntryRequest{Verifier: hsVerifier})
 			return err
 		},
 		"SignOut": func() error { _, err := s.SignOut(ctx, &auth.SignOutRequest{}); return err },
@@ -46,21 +43,66 @@ func TestPlatformRPCsOffWithoutControlPlane(t *testing.T) {
 		"ResetPassword":        func() error { _, err := s.ResetPassword(ctx, &auth.ResetPasswordRequest{}); return err },
 		"GetInvite":            func() error { _, err := s.GetInvite(ctx, &auth.GetInviteRequest{}); return err },
 		"AcceptInvite": func() error {
-			_, err := s.AcceptInvite(ctx, &auth.AcceptInviteRequest{Challenge: hsChallenge})
+			_, err := s.AcceptInvite(ctx, &auth.AcceptInviteRequest{})
 			return err
 		},
-		"ListMyTeams":         func() error { _, err := s.ListMyTeams(ctx, &auth.ListMyTeamsRequest{}); return err },
-		"CreateTeam":          func() error { _, err := s.CreateTeam(ctx, &auth.CreateTeamRequest{}); return err },
-		"GetSignInOptions":    func() error { _, err := s.GetSignInOptions(ctx, &auth.GetSignInOptionsRequest{}); return err },
-		"ExchangeSignInCode":  func() error { _, err := s.ExchangeSignInCode(ctx, &auth.ExchangeSignInCodeRequest{}); return err },
-		"IssueRootSignInCode": func() error { _, err := s.IssueRootSignInCode(ctx, &auth.IssueRootSignInCodeRequest{}); return err },
-		"SetTeamLogo":         func() error { _, err := s.SetTeamLogo(ctx, &auth.SetTeamLogoRequest{}); return err },
-		"GetTeamCard":         func() error { _, err := s.GetTeamCard(ctx, &auth.GetTeamCardRequest{}); return err },
+		"ListMyTeams":        func() error { _, err := s.ListMyTeams(ctx, &auth.ListMyTeamsRequest{}); return err },
+		"EnterWorkspace":     func() error { _, err := s.EnterWorkspace(ctx, &auth.EnterWorkspaceRequest{}); return err },
+		"CreateTeam":         func() error { _, err := s.CreateTeam(ctx, &auth.CreateTeamRequest{}); return err },
+		"GetSignInOptions":   func() error { _, err := s.GetSignInOptions(ctx, &auth.GetSignInOptionsRequest{}); return err },
+		"ExchangeSignInCode": func() error { _, err := s.ExchangeSignInCode(ctx, &auth.ExchangeSignInCodeRequest{}); return err },
+
+		"SetTeamLogo": func() error { _, err := s.SetTeamLogo(ctx, &auth.SetTeamLogoRequest{}); return err },
+		"GetTeamCard": func() error { _, err := s.GetTeamCard(ctx, &auth.GetTeamCardRequest{}); return err },
 	}
 	for name, call := range calls {
 		if c := status.Code(call()); c != codes.Unimplemented {
 			t.Errorf("%s with teams mode off = %v, want Unimplemented", name, c)
 		}
+	}
+}
+
+// The additive entry RPCs are explicit server methods, and their generated handlers take the same
+// unary interceptor path as the established RPC beside each one in AuthService.
+func TestAdditiveEntryRPCsUseNeighbourInterceptorPath(t *testing.T) {
+	s := &Server{}
+	methods := map[string]grpc.MethodDesc{}
+	for _, method := range auth.AuthService_ServiceDesc.Methods {
+		methods[method.MethodName] = method
+	}
+
+	cases := []struct {
+		name   string
+		reason string
+	}{
+
+		{name: "ExchangeOperatorEntry", reason: "teams mode is off"},
+		{name: "ListMyTeams", reason: "teams mode is off"},
+		{name: "EnterWorkspace", reason: "workspace entry is not implemented"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			method, ok := methods[tc.name]
+			if !ok {
+				t.Fatalf("%s is not registered", tc.name)
+			}
+			intercepted := false
+			_, err := method.Handler(s, context.Background(), func(any) error { return nil },
+				func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+					intercepted = true
+					if want := "/auth.AuthService/" + tc.name; info.FullMethod != want {
+						t.Errorf("full method = %q, want %q", info.FullMethod, want)
+					}
+					return handler(ctx, req)
+				})
+			if !intercepted {
+				t.Fatal("unary interceptor was bypassed")
+			}
+			st := status.Convert(err)
+			if st.Code() != codes.Unimplemented || st.Message() != tc.reason {
+				t.Fatalf("answer = %s %q, want Unimplemented %q", st.Code(), st.Message(), tc.reason)
+			}
+		})
 	}
 }
 
@@ -92,15 +134,15 @@ func TestTeamsOffEntryAnswersByteForByte(t *testing.T) {
 			return answer{r, err}
 		},
 		"VerifyEmail": func() answer {
-			r, err := s.VerifyEmail(ctx, &auth.VerifyEmailRequest{Challenge: hsChallenge})
+			r, err := s.VerifyEmail(ctx, &auth.VerifyEmailRequest{})
 			return answer{r, err}
 		},
 		"VerifyEmail by code": func() answer {
-			r, err := s.VerifyEmail(ctx, &auth.VerifyEmailRequest{Email: "a@acme.io", Code: "123456", Challenge: hsChallenge})
+			r, err := s.VerifyEmail(ctx, &auth.VerifyEmailRequest{Email: "a@acme.io", Code: "123456"})
 			return answer{r, err}
 		},
 		"VerifyEmail by link": func() answer {
-			r, err := s.VerifyEmail(ctx, &auth.VerifyEmailRequest{Token: "abc", Challenge: hsChallenge})
+			r, err := s.VerifyEmail(ctx, &auth.VerifyEmailRequest{Token: "abc"})
 			return answer{r, err}
 		},
 		"CreateTeam with a brand": func() answer {
@@ -130,6 +172,15 @@ func TestTeamsOffEntryAnswersByteForByte(t *testing.T) {
 		}
 		if a.err.Error() != "rpc error: code = Unimplemented desc = teams mode is off" {
 			t.Errorf("%s: error text %q", name, a.err.Error())
+		}
+	}
+}
+
+func TestMemberTransfersRemoved(t *testing.T) {
+	for _, method := range auth.AuthService_ServiceDesc.Methods {
+		switch method.MethodName {
+		case "IssueHandoff", "ExchangeHandoff", "IssueRootSignInCode":
+			t.Errorf("retired RPC %s is still registered", method.MethodName)
 		}
 	}
 }

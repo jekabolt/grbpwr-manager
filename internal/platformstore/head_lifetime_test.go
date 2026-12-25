@@ -28,7 +28,7 @@ func TestHandoffRefusedPastItsHead(t *testing.T) {
 	code := func(c string) string { return strings.Repeat(c, 64) }
 	issue := func(uid int64, parent, c string) {
 		t.Helper()
-		if err := st.IssueHandoff(ctx, uid, parent, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 2, TokenHash: code(c),
+		if err := st.IssueOperatorEntry(ctx, uid, parent, platformstore.NewToken{CodeHash: hsChallenge, TeamID: 2, TokenHash: code(c),
 			ExpiresAt: now.Add(10 * time.Minute)}, now); err != nil {
 			t.Fatal(err)
 		}
@@ -37,17 +37,18 @@ func TestHandoffRefusedPastItsHead(t *testing.T) {
 	// The console opened 55 minutes ago: five minutes left.
 	console := "sheadconsole00000000000000000000"
 	consoleAt := now.Add(-55 * time.Minute)
-	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud, created_at, last_seen_at) VALUES (?, ?, NULL, 'console', ?, ?)`,
+	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud, cred_gen, created_at, last_seen_at) VALUES (?, ?, NULL, 'console', 0, ?, ?)`,
 		console, op, consoleAt, consoleAt)
 	issue(op, console, "a")
 	if _, err := st.ExchangeOperatorHandoff(ctx, code("a"), hsVerifier, 2, "sheadop0000000000000000000000000", at(6*time.Minute),
 		now.Add(6*time.Minute)); !errors.Is(err, platformstore.ErrTokenInvalid) {
 		t.Fatalf("operator code after its console's hour = %v, want ErrTokenInvalid", err)
 	}
-	if n := countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND used_at IS NULL`, code("a")); n != 1 {
-		t.Fatalf("the refused code was spent")
+	if n := countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND used_at IS NULL`, code("a")); n != 0 {
+		t.Fatalf("the refused operator code survived")
 	}
-	res, err := st.ExchangeOperatorHandoff(ctx, code("a"), hsVerifier, 2, "sheadop1000000000000000000000000", at(time.Minute), now.Add(time.Minute))
+	issue(op, console, "c")
+	res, err := st.ExchangeOperatorHandoff(ctx, code("c"), hsVerifier, 2, "sheadop1000000000000000000000000", at(time.Minute), now.Add(time.Minute))
 	if err != nil {
 		t.Fatalf("operator code within its console's hour: %v", err)
 	}
@@ -58,18 +59,13 @@ func TestHandoffRefusedPastItsHead(t *testing.T) {
 	// Ann's root session ends in five minutes (a 30-day term).
 	root := "sheadroot00000000000000000000000"
 	rootAt := now.Add(-30*24*time.Hour + 5*time.Minute)
-	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud, created_at, last_seen_at) VALUES (?, ?, NULL, 'root', ?, ?)`,
+	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud, cred_gen, created_at, last_seen_at) VALUES (?, ?, NULL, 'root', 0, ?, ?)`,
 		root, ann, rootAt, rootAt)
-	issue(ann, root, "b")
-	if _, err := st.ExchangeHandoff(ctx, code("b"), hsVerifier, 2, "sheadteam0000000000000000000000x", at(6*time.Minute),
-		now.Add(6*time.Minute)); !errors.Is(err, platformstore.ErrTokenInvalid) {
-		t.Fatalf("hand-off after its root's term = %v, want ErrTokenInvalid", err)
+	if _, err := openMember(ctx, st, ann, 2, root, "sheadteam0000000000000000000000x", now.Add(6*time.Minute)); !errors.Is(err, platformstore.ErrTokenInvalid) {
+		t.Fatalf("expired root: %v", err)
 	}
-	hr, err := st.ExchangeHandoff(ctx, code("b"), hsVerifier, 2, "sheadteam1000000000000000000000x", at(time.Minute), now.Add(time.Minute))
-	if err != nil {
-		t.Fatalf("hand-off within its root's term: %v", err)
-	}
-	if hr.Bridge != nil || hr.Head == nil || hr.Head.Aud != platformstore.SessionRoot || !hr.Head.CreatedAt.Equal(rootAt) {
-		t.Fatalf("root head = %+v bridge %+v, want the root at %v", hr.Head, hr.Bridge, rootAt)
+	head, err := openMember(ctx, st, ann, 2, root, "sheadteam1000000000000000000000x", now.Add(time.Minute))
+	if err != nil || head.Aud != platformstore.SessionRoot || !head.CreatedAt.Equal(rootAt) {
+		t.Fatalf("root head = %+v, %v", head, err)
 	}
 }

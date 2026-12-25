@@ -139,7 +139,8 @@ func TestEdgeOperatorEntryOnHTTP(t *testing.T) {
 			reached = false
 			req := httptest.NewRequest(http.MethodPost, "/api/files/upload", nil)
 			req.Header.Set(AuthMetadataKey, "Bearer "+tok)
-			req.Header.Set("Origin", acmeOrigin)
+			req.Header.Set("Origin", baseOrigin)
+			req.Header.Set("Grpc-Metadata-X-Team", "acme")
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
 			if !reached {

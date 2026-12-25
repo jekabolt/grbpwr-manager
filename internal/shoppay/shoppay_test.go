@@ -15,11 +15,97 @@ import (
 
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	"github.com/stripe/stripe-go/v79"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+func TestAdminURLStyles(t *testing.T) {
+	original := platformurl.WorkspaceStyle
+	t.Cleanup(func() { platformurl.WorkspaceStyle = original })
+	s := &Service{d: Deps{BaseDomain: "example.com"}}
+	team := tenant.Team{Slug: "alpha"}
+	q := url.Values{"stripe": {"finish"}}
+
+	platformurl.WorkspaceStyle = platformurl.SubdomainStyle
+	if got := s.adminURL(team, "/shop?tab=pay", q, "token=x"); got != "https://alpha.example.com/shop?tab=pay&stripe=finish#token=x" {
+		t.Fatalf("subdomain admin URL = %q", got)
+	}
+	platformurl.WorkspaceStyle = platformurl.PathStyle
+	if got := s.adminURL(team, "/shop?tab=pay", q, "token=x"); got != "https://example.com/alpha/shop?tab=pay&stripe=finish#token=x" {
+		t.Fatalf("path admin URL = %q", got)
+	}
+}
+
+func TestSubdomainStyleStripeReturnPreservesLegacyReference(t *testing.T) {
+	original := platformurl.WorkspaceStyle
+	t.Cleanup(func() { platformurl.WorkspaceStyle = original })
+	platformurl.WorkspaceStyle = platformurl.SubdomainStyle
+
+	for _, tt := range []struct {
+		name, path, want string
+	}{
+		{"ordinary path", "/shop", "https://alpha.example.com/shop?stripe=cancelled"},
+		{"dot segment", "/shop/../settings", "https://alpha.example.com/shop/../settings?stripe=cancelled"},
+		{"double slash", "/shop//settings", "https://alpha.example.com/shop//settings?stripe=cancelled"},
+		{"trailing question mark", "/shop?", "https://alpha.example.com/shop?&stripe=cancelled"},
+		{"existing query", "/shop?tab=pay", "https://alpha.example.com/shop?tab=pay&stripe=cancelled"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newRig(t)
+			raw, err := r.svc.StartConnect(context.Background(), r.team(teamA), ownerA, false, tt.path)
+			if err != nil {
+				t.Fatalf("StartConnect(%q): %v", tt.path, err)
+			}
+			_, q := stateOf(t, raw)
+			rec := callback(r, url.Values{"state": {q.Get("state")}, "error": {"access_denied"}})
+			if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != tt.want {
+				t.Fatalf("callback: %d %q, want %q", rec.Code, rec.Header().Get("Location"), tt.want)
+			}
+		})
+	}
+}
+
+func TestPathStyleRejectsUnbuildableReturnBeforeState(t *testing.T) {
+	original := platformurl.WorkspaceStyle
+	t.Cleanup(func() { platformurl.WorkspaceStyle = original })
+	platformurl.WorkspaceStyle = platformurl.PathStyle
+	r := newRig(t)
+	a := r.team(teamA)
+
+	for _, path := range []string{"/shop/../settings", "/shop?tab=%zz"} {
+		raw, err := r.svc.StartConnect(context.Background(), a, ownerA, false, path)
+		if raw != "" || status.Code(err) != codes.InvalidArgument || status.Convert(err).Message() != "bad_return_path" {
+			t.Errorf("return path %q: %q, %v; want empty InvalidArgument bad_return_path", path, raw, err)
+		}
+	}
+}
+
+func TestCallbackDoesNotSpendStateWhenReturnCannotBuild(t *testing.T) {
+	original := platformurl.WorkspaceStyle
+	t.Cleanup(func() { platformurl.WorkspaceStyle = original })
+	r := newRig(t)
+	state := r.svc.keys.signState(connectState{
+		Team: teamA, User: ownerA, Exp: r.now.Add(stateTTL).Unix(), Nonce: "invalid-return", Return: "/shop/../settings",
+	})
+
+	platformurl.WorkspaceStyle = platformurl.PathStyle
+	first := callback(r, url.Values{"state": {state}, "error": {"access_denied"}})
+	if first.Code != http.StatusBadRequest || first.Header().Get("Location") != "" || first.Body.String() != "bad state\n" {
+		t.Fatalf("unbuildable return: %d %q %q", first.Code, first.Header().Get("Location"), first.Body.String())
+	}
+
+	// The failed path-style callback did not spend the nonce: the same state can still complete
+	// under the subdomain-style rules it was accepted with.
+	platformurl.WorkspaceStyle = platformurl.SubdomainStyle
+	second := callback(r, url.Values{"state": {state}, "error": {"access_denied"}})
+	want := "https://alpha.example.com/shop/../settings?stripe=cancelled"
+	if second.Code != http.StatusSeeOther || second.Header().Get("Location") != want {
+		t.Fatalf("retry after unbuildable return: %d %q, want %q", second.Code, second.Header().Get("Location"), want)
+	}
+}
 
 func post(h http.Handler, path string, payload []byte, sig string) int {
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(payload))
@@ -251,7 +337,7 @@ func TestConnectFlow(t *testing.T) {
 	// The callback writes nothing and never exchanges the code: whoever's browser approved the
 	// account only gets a token for the starter's admin.
 	r.stripe.codes["code-a"] = codeGrant{acct: "acct_A"}
-	tok := finishTokenOf(t, callback(r, url.Values{"state": {state}, "code": {"code-a"}}), "https://alpha.example.com/shop?stripe=finish#", "code-a")
+	tok := finishTokenOf(t, callback(r, url.Values{"state": {state}, "code": {"code-a"}}), "https://example.com/alpha/shop?stripe=finish#", "code-a")
 	if _, ok, _ := r.st.TeamStripe(ctx, teamA); ok {
 		t.Fatal("the callback connected an account")
 	}
@@ -328,7 +414,7 @@ func TestConnectFlow(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, q := stateOf(t, raw)
-		return finishTokenOf(t, callback(r, url.Values{"state": {q.Get("state")}, "code": {code}}), "https://bravo.example.com/shop?stripe=finish#", code)
+		return finishTokenOf(t, callback(r, url.Values{"state": {q.Get("state")}, "code": {code}}), "https://example.com/bravo/shop?stripe=finish#", code)
 	}
 	// An expired finish token.
 	r.stripe.codes["code-b"] = codeGrant{acct: "acct_B"}
@@ -370,7 +456,7 @@ func TestConnectFlow(t *testing.T) {
 	r.st.roles[[2]int64{ownerB, teamB}] = "owner"
 	rawB, _ = r.svc.StartConnect(ctx, b, ownerB, false, "/shop?tab=pay")
 	_, qb = stateOf(t, rawB)
-	if rec := callback(r, url.Values{"state": {qb.Get("state")}, "error": {"access_denied"}}); rec.Header().Get("Location") != "https://bravo.example.com/shop?tab=pay&stripe=cancelled" {
+	if rec := callback(r, url.Values{"state": {qb.Get("state")}, "error": {"access_denied"}}); rec.Header().Get("Location") != "https://example.com/bravo/shop?tab=pay&stripe=cancelled" {
 		t.Fatalf("cancelled: %q", rec.Header().Get("Location"))
 	}
 	// An operator who entered the team may connect while still an operator.
@@ -423,7 +509,7 @@ func TestConnectSwitchWaitsForOrders(t *testing.T) {
 	}
 	finish := func(state, code, acct string) error {
 		r.stripe.codes[code] = codeGrant{acct: acct}
-		tok := finishTokenOf(t, callback(r, url.Values{"state": {state}, "code": {code}}), "https://alpha.example.com/shop?stripe=finish#", code)
+		tok := finishTokenOf(t, callback(r, url.Values{"state": {state}, "code": {code}}), "https://example.com/alpha/shop?stripe=finish#", code)
 		return r.svc.FinishConnect(ctx, a, ownerA, false, tok)
 	}
 	s1, s2, s3, s4 := start(), start(), start(), start() // started before the first connect landed

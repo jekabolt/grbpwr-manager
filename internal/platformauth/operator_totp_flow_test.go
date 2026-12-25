@@ -248,7 +248,7 @@ func TestOperatorTOTPReset(t *testing.T) {
 		t.Fatalf("%d operator sessions live after the reset", n)
 	}
 	f.wantSessionDead(teamTok, "team entry after the reset")
-	_, err = f.svc.ExchangeHandoff(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeHandoffRequest{Code: spare, Verifier: hsVerifier})
+	_, err = f.svc.ExchangeOperatorEntry(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeOperatorEntryRequest{Code: spare, Verifier: hsVerifier})
 	wantCode(t, err, codes.InvalidArgument, "unused entry code after the reset")
 	if n := f.count(`SELECT COUNT(*) FROM operator_totp WHERE user_id = 701`) + f.count(`SELECT COUNT(*) FROM operator_recovery_code WHERE user_id = 701`); n != 0 {
 		t.Fatal("the app or its recovery codes survived the reset")
@@ -268,7 +268,7 @@ func TestOperatorTOTPReset(t *testing.T) {
 // console session of 701, exchanged on the team host. It returns the team token.
 func (f *flow) enterTeam() string {
 	f.t.Helper()
-	ex, err := f.svc.ExchangeHandoff(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeHandoffRequest{Code: f.issueEntry(), Verifier: hsVerifier})
+	ex, err := f.svc.ExchangeOperatorEntry(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeOperatorEntryRequest{Code: f.issueEntry(), Verifier: hsVerifier})
 	if err != nil {
 		f.t.Fatalf("team entry: %v", err)
 	}
@@ -291,8 +291,8 @@ ORDER BY created_at DESC LIMIT 1`); err != nil {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	if err := f.st.IssueHandoff(context.Background(), 701, sid, platformstore.NewToken{CodeHash: hsChallenge,
-		TeamID: 50, TokenHash: hash, ExpiresAt: f.clock.Add(HandoffLongTTL),
+	if err := f.st.IssueOperatorEntry(context.Background(), 701, sid, platformstore.NewToken{CodeHash: hsChallenge,
+		TeamID: 50, TokenHash: hash, ExpiresAt: f.clock.Add(OperatorEntryCodeTTL),
 	}, f.clock); err != nil {
 		f.t.Fatalf("entry code: %v", err)
 	}
@@ -352,7 +352,7 @@ func TestOperatorSecondStepSwitch(t *testing.T) {
 	}
 	f.wantSessionDead(si.GetToken(), "console session after the switch")
 	f.wantSessionDead(teamTok, "team entry after the switch")
-	_, err = f.svc.ExchangeHandoff(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeHandoffRequest{Code: spare, Verifier: hsVerifier})
+	_, err = f.svc.ExchangeOperatorEntry(ctxFrom("10.0.9.1", "opteam"), &auth.ExchangeOperatorEntryRequest{Code: spare, Verifier: hsVerifier})
 	wantCode(t, err, codes.InvalidArgument, "unused entry code after the switch")
 	if ok, err := f.st.SessionActive(ctx, "smember0000000000000000000000000"); err != nil || !ok {
 		t.Fatalf("a member's team session ended: %v", err)

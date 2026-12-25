@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/middleware"
 	"github.com/jekabolt/grbpwr-manager/internal/platformauth"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 	"github.com/jekabolt/grbpwr-manager/internal/rbac"
 	"github.com/jekabolt/grbpwr-manager/internal/teamsync"
 	pb_admin "github.com/jekabolt/grbpwr-manager/proto/gen/admin"
@@ -258,7 +260,7 @@ func (s *Server) peopleAudit(ctx context.Context, p peopleCtx, action string, de
 }
 
 func (s *Server) inviteLink(slug, token string) string {
-	return "https://" + slug + "." + strings.ToLower(strings.TrimSpace(s.platform.cfg.BaseDomain)) + "/join#token=" + token
+	return platformurl.Workspace(s.platform.cfg.BaseDomain, slug, platformurl.Path("join"), nil, url.Values{"token": {token}}.Encode())
 }
 
 // invitePB is an open invite as the screen shows it; a member invite's rights are those inside the
@@ -398,6 +400,7 @@ func (s *Server) ListTeamMembers(ctx context.Context, _ *pb_admin.ListTeamMember
 		out.JoinRequests = append(out.JoinRequests, &pb_admin.TeamJoinRequest{
 			RequestRef: JoinRequestRef(s.platform.cfg.TokenPepper, req.ID),
 			Email:      req.Email,
+			Name:       platformstore.DisplayName(req.FirstName, req.LastName),
 			CreatedAt:  timestamppb.New(req.CreatedAt),
 		})
 	}
@@ -406,11 +409,11 @@ func (s *Server) ListTeamMembers(ctx context.Context, _ *pb_admin.ListTeamMember
 
 func (s *Server) teamJoinLink(slug string, l platformstore.TeamJoinLink) string {
 	token := JoinLinkToken(s.platform.cfg.TokenPepper, l.TeamID, l.Gen, l.Nonce)
-	return "https://" + slug + "." + strings.ToLower(strings.TrimSpace(s.platform.cfg.BaseDomain)) + "/join#link=" + token
+	return platformurl.Workspace(s.platform.cfg.BaseDomain, slug, platformurl.Path("join"), nil, url.Values{"link": {token}}.Encode())
 }
 
 func (s *Server) teamHomeLink(slug string) string {
-	return "https://" + slug + "." + strings.ToLower(strings.TrimSpace(s.platform.cfg.BaseDomain)) + "/"
+	return platformurl.Workspace(s.platform.cfg.BaseDomain, slug, "/", nil, "")
 }
 
 // GetTeamJoinLink answers whether the team's join link is on and, while it is on, the link (the same

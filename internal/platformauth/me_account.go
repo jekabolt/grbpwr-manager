@@ -10,6 +10,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/auth/jwt"
 	"github.com/jekabolt/grbpwr-manager/internal/middleware"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 	"github.com/jekabolt/grbpwr-manager/proto/gen/auth"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -69,7 +70,7 @@ func (s *Service) DeleteMyAccount(ctx context.Context, token string, req *auth.D
 		Confirm:       req.GetConfirmUsername(),
 		Now:           now,
 		Retention:     platformstore.DeleteRetention,
-		RestoreLink:   "https://" + s.base + "/restore",
+		RestoreLink:   platformurl.Root(s.base, platformurl.Path("restore"), nil, ""),
 		WorkingOwners: s.workingOwners(),
 	})
 	switch {

@@ -40,6 +40,7 @@ type fakeEdge struct {
 const (
 	legacyOrigin = "https://admin.grbpwr.com"
 	acmeOrigin   = "https://acme.lekalo.studio"
+	baseOrigin   = "https://lekalo.studio"
 )
 
 func (e *fakeEdge) TeamsMode() bool               { return true }
@@ -58,8 +59,9 @@ func (e *fakeEdge) OriginAllowed(origin string, t tenant.Team, legacy bool) bool
 	if t.ID == 1 && origin == legacyOrigin {
 		return true
 	}
-	return !legacy && origin == "https://"+t.Slug+".lekalo.studio"
+	return !legacy && (origin == baseOrigin || origin == "https://"+t.Slug+".lekalo.studio")
 }
+func (*fakeEdge) RootOriginAllowed(origin string) bool { return origin == baseOrigin }
 func (e *fakeEdge) SessionActive(_ context.Context, sid string) (bool, error) {
 	return e.sessions[sid], nil
 }
@@ -183,6 +185,12 @@ func callAdmin(srv *Server, method, token, origin string) (context.Context, erro
 	md := metadata.New(map[string]string{AuthMetadataKey: "Bearer " + token})
 	if origin != "" {
 		md.Set("grpcgateway-origin", origin)
+		switch origin {
+		case acmeOrigin:
+			md.Set("x-team", "acme")
+		case "https://grbpwr.lekalo.studio":
+			md.Set("x-team", "grbpwr")
+		}
 	}
 	ctx := metadata.NewIncomingContext(context.Background(), md)
 	var got context.Context
@@ -297,7 +305,8 @@ func TestEdgeFeatureOff(t *testing.T) {
 	}
 }
 
-// Suspended (teams §7): every write method is refused with team_read_only, every read passes.
+// Suspended (teams §7): every write method is refused with team_read_only, every read passes —
+// the reads a write grant opens included (rbac.ReadsOnly): the pattern editor's lists must load.
 func TestEdgeSuspendedTeamIsReadOnly(t *testing.T) {
 	e := newEdge()
 	a := edgeAcme
@@ -310,9 +319,8 @@ func TestEdgeSuspendedTeamIsReadOnly(t *testing.T) {
 		if rbac.ConsoleOnly(m) {
 			continue // no team sign-in opens these at all (edge_console_only_test.go)
 		}
-		access, _ := rbac.Access(m)
 		ctx, err := callAdmin(srv, m, tok, acmeOrigin)
-		if access == entity.AccessRead {
+		if rbac.ReadsOnly(m) {
 			reads++
 			if err != nil {
 				t.Errorf("read %s refused on a suspended team: %v", m, err)
@@ -330,6 +338,16 @@ func TestEdgeSuspendedTeamIsReadOnly(t *testing.T) {
 	}
 	if reads == 0 || writes == 0 {
 		t.Fatalf("reads=%d writes=%d: the method walk is empty", reads, writes)
+	}
+	// pinned by name: the home page's pattern block reads these; saving stays refused
+	for _, name := range []string{"ListPatternProjects", "GetPatternProject", "ListPatternProjectRevisions"} {
+		if _, err := callAdmin(srv, rbac.MethodPrefix+name, tok, acmeOrigin); err != nil {
+			t.Errorf("%s refused on a suspended team: %v", name, err)
+		}
+	}
+	_, err := callAdmin(srv, rbac.MethodPrefix+"SavePatternProject", tok, acmeOrigin)
+	if st, _ := status.FromError(err); st.Code() != codes.FailedPrecondition || st.Message() != msgTeamReadOnly {
+		t.Errorf("SavePatternProject on a suspended team: %v", err)
 	}
 }
 
@@ -350,7 +368,8 @@ func TestEdgeUploadRoutes(t *testing.T) {
 		reached = false
 		req := httptest.NewRequest(http.MethodPost, path, nil)
 		req.Header.Set(AuthMetadataKey, "Bearer "+tok)
-		req.Header.Set("Origin", acmeOrigin)
+		req.Header.Set("Origin", baseOrigin)
+		req.Header.Set("Grpc-Metadata-X-Team", "acme")
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, req)
 		return rec.Code, rec.Body.String()
@@ -413,7 +432,7 @@ func TestEdgeFileProxyRoute(t *testing.T) {
 	if code, body := get("", ""); code != http.StatusUnauthorized || reached {
 		t.Fatalf("no token: %d %s", code, body)
 	}
-	if code, body := get(tok, ""); code != http.StatusOK || !reached {
+	if code, body := get(tok, "acme"); code != http.StatusOK || !reached {
 		t.Fatalf("own team: %d %s", code, body)
 	}
 	if code, body := get(tok, "grbpwr"); code != http.StatusForbidden || reached {
@@ -423,7 +442,7 @@ func TestEdgeFileProxyRoute(t *testing.T) {
 	a := edgeAcme
 	a.Status = tenant.StatusSuspended
 	e.teams[7] = a
-	if code, body := get(tok, ""); code != http.StatusOK || !reached {
+	if code, body := get(tok, "acme"); code != http.StatusOK || !reached {
 		t.Fatalf("suspended team read: %d %s", code, body)
 	}
 
@@ -431,7 +450,7 @@ func TestEdgeFileProxyRoute(t *testing.T) {
 	eff := feature.Effective(7, tenant.ProfileAll, nil)
 	eff[feature.Files] = false
 	e.features[7] = eff
-	if code, body := get(tok, ""); code != http.StatusOK || !reached {
+	if code, body := get(tok, "acme"); code != http.StatusOK || !reached {
 		t.Fatalf("files off still reads a url it holds: %d %s", code, body)
 	}
 }

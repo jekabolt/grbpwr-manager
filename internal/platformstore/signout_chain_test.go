@@ -23,16 +23,14 @@ import (
 func confirmS3SignUp(t *testing.T, st *platformstore.Store, name, root string, now time.Time) platformstore.SignUpResult {
 	t.Helper()
 	su := signUpPending(t, st, name, now)
-	handoff := platformstore.NewToken{Purpose: "handoff", CodeHash: hsChallenge, TokenHash: "h-" + name, ExpiresAt: now.Add(time.Minute)}
-	res, err := st.VerifyByLink(context.Background(), "t-"+name, now, handoff, root, platformstore.Review{})
+	res, err := st.VerifyByLink(context.Background(), "t-"+name, now, root, platformstore.Review{})
 	if err != nil || !res.RootSession {
 		t.Fatalf("confirm %s = %+v, %v", name, res, err)
 	}
-	if countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE token_hash = ? AND parent_sid = ? AND used_at IS NULL`,
-		"h-"+name, root) != 1 {
-		t.Fatal("the sign-up hand-off is not on the device of its root session")
+	if countRows(t, st, "SELECT COUNT(*) FROM email_token WHERE purpose='handoff' AND user_id=?", su.UserID) != 0 {
+		t.Fatal("confirmation issued a member code")
 	}
-	s23Exec(t, st, `UPDATE team SET status = 'active' WHERE id = ?`, su.TeamID)
+	s23Exec(t, st, `UPDATE team SET status = 'active',db_name=CONCAT('lk_t_s3',id) WHERE id = ?`, su.TeamID)
 	return su
 }
 
@@ -43,7 +41,7 @@ func s3RootOut(uid int64, root string) platformstore.AccountSignOut {
 // Finding 1: with SignupApproval off the confirm opens the root session and the hand-off code at
 // once. Log out before the exchange expires the code; an exchange first opens a team session of the
 // same device, which the log out ends.
-func TestSignUpHandoffEndsWithItsDevice(t *testing.T) {
+func TestSignUpEntryEndsWithItsDevice(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Millisecond)
 
@@ -55,7 +53,7 @@ func TestSignUpHandoffEndsWithItsDevice(t *testing.T) {
 		if err != nil || !out.Valid || len(out.SIDs) != 1 {
 			t.Fatalf("log out = %+v, %v", out, err)
 		}
-		if _, err := st.ExchangeHandoff(ctx, "h-s3chainl", hsVerifier, su.TeamID, team, platformstore.SessionLiveness{}, now.Add(2*time.Second)); !errors.Is(err, platformstore.ErrTokenInvalid) {
+		if _, err := openMember(ctx, st, su.UserID, su.TeamID, root, team, now.Add(2*time.Second)); !errors.Is(err, platformstore.ErrTokenInvalid) {
 			t.Fatalf("exchange after log out = %v, want ErrTokenInvalid", err)
 		}
 		if countRows(t, st, `SELECT COUNT(*) FROM user_session WHERE user_id = ? AND revoked_at IS NULL`, su.UserID) != 0 {
@@ -67,7 +65,7 @@ func TestSignUpHandoffEndsWithItsDevice(t *testing.T) {
 		st := openFresh(t)
 		root, team := s3SID("vroote"), s3SID("vteame")
 		su := confirmS3SignUp(t, st, "s3chaine", root, now)
-		if _, err := st.ExchangeHandoff(ctx, "h-s3chaine", hsVerifier, su.TeamID, team, platformstore.SessionLiveness{}, now.Add(time.Second)); err != nil {
+		if _, err := openMember(ctx, st, su.UserID, su.TeamID, root, team, now.Add(time.Second)); err != nil {
 			t.Fatal(err)
 		}
 		out, err := st.SignOutDevice(ctx, s3RootOut(su.UserID, root), now.Add(2*time.Second))
@@ -92,7 +90,7 @@ func TestSignUpHandoffEndsWithItsDevice(t *testing.T) {
 			wg.Add(2)
 			go func() {
 				defer wg.Done()
-				_, exErr = st.ExchangeHandoff(ctx, "h-"+name, hsVerifier, su.TeamID, team, platformstore.SessionLiveness{}, now.Add(time.Second))
+				_, exErr = openMember(ctx, st, su.UserID, su.TeamID, root, team, now.Add(time.Second))
 			}()
 			go func() {
 				defer wg.Done()
@@ -121,14 +119,14 @@ func seedS3Console(t *testing.T, st *platformstore.Store, now time.Time) {
 	s23Exec(t, st, `INSERT INTO platform_user (id, email, handle, password_hash, status, is_operator) VALUES
  (?, 's3-op@x.io', 's3-op', 'hash', 'active', 1)`, s3Operator)
 	s23Exec(t, st, `INSERT INTO team (id, slug, name, db_name, status) VALUES (?, 's3-gamma', 'Gamma', 'lkb_t_s3gamma', 'active')`, s3TeamG)
-	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud, created_at, last_seen_at) VALUES
- (?, ?, NULL, 'console', ?, ?)`, s3SID("console"), s3Operator, now, now)
+	s23Exec(t, st, `INSERT INTO user_session (sid, user_id, team_id, aud, cred_gen, created_at, last_seen_at) VALUES
+	 (?, ?, NULL, 'console', 0, ?, ?)`, s3SID("console"), s3Operator, now, now)
 }
 
 func s3ConsoleCode(t *testing.T, st *platformstore.Store, c byte, now time.Time) string {
 	t.Helper()
 	hash := hex64(c)
-	if err := st.IssueHandoff(context.Background(), s3Operator, s3SID("console"),
+	if err := st.IssueOperatorEntry(context.Background(), s3Operator, s3SID("console"),
 		platformstore.NewToken{CodeHash: hsChallenge, TeamID: s3TeamG, TokenHash: hash, ExpiresAt: now.Add(time.Minute)}, now); err != nil {
 		t.Fatal(err)
 	}
@@ -415,4 +413,17 @@ AND COLUMN_TYPE = 'char(32)' AND IS_NULLABLE = 'YES' AND COLUMN_DEFAULT IS NULL`
 	if err != nil || lt.UserID != 881 || lt.SID != "" {
 		t.Fatalf("an old ticket = %+v, %v", lt, err)
 	}
+}
+
+func openMember(ctx context.Context, st *platformstore.Store, uid, tid int64, root, sid string, now time.Time) (platformstore.SessionHead, error) {
+	var handle, slug string
+	if err := st.DB().QueryRowContext(ctx, "SELECT u.handle,t.slug FROM platform_user u CROSS JOIN team t WHERE u.id=? AND t.id=?", uid, tid).Scan(&handle, &slug); err != nil {
+		return platformstore.SessionHead{}, err
+	}
+	var head platformstore.SessionHead
+	policy := platformstore.AuthAttemptPolicy{Window: time.Hour, MaxFailures: 60, BlockFor: time.Hour}
+	_, _, err := st.EnterWorkspace(ctx, platformstore.WorkspaceEntry{UserID: uid, Handle: handle, RootSID: root, SID: sid, Slug: slug, Now: now,
+		Live: platformstore.SessionLiveness{RootNotBefore: now.Add(-30 * 24 * time.Hour)}, AccountKey: strings.Repeat("a", 64), IPKey: strings.Repeat("b", 64), AccountPolicy: policy, IPPolicy: policy,
+		Mint: func(g platformstore.WorkspaceGrant) (string, error) { head = g.Head; return "issued", nil }})
+	return head, err
 }

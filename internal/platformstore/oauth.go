@@ -508,24 +508,14 @@ WHERE token_hash = ? AND purpose = 'signin' AND used_at IS NULL`, now.UTC(), tok
 }
 
 // SignInExchange is an exchanged sign-in code: the account (its root session is open) and, when the
-// code was issued after an invite, the team to enter (0 = none). Bridge is set when the code came
-// from a team session (IssueRootCode): the head of the device chain the root session joined.
+// code was issued after an invite, the team to enter (0 = none).
 type SignInExchange struct {
 	User        User
 	EnterTeamID int64
-	Bridge      *BridgeHead
 }
 
-// ExchangeSignInCode spends a sign-in code once, within its lifetime, and opens the root session
-// sid in the same transaction: the account (FOR SHARE) before the code (FOR UPDATE), the session
-// only on the credential generation read there. Unknown, used, expired, an account that is not
-// active or is an operator's: ErrTokenInvalid. Every code is spent only with the verifier of the
-// challenge it was issued for (a wrong one, or none, leaves it for its own browser; a code with no
-// challenge is never spent): a provider's is bound to the page that started the flow
-// (BindSignInCode), a bridge code to the team page that asked. A code with a parent_sid came from a
-// team session (IssueRootCode): that session must still be an unrevoked team session live within l,
-// and so must the head of its chain; the root session joins the chain (see bridge.go).
-func (s *Store) ExchangeSignInCode(ctx context.Context, tokenHash, sid, verifier string, l SessionLiveness, now time.Time) (SignInExchange, error) {
+// ExchangeSignInCode opens a full root only for a provider code without a parent.
+func (s *Store) ExchangeSignInCode(ctx context.Context, tokenHash, sid, verifier string, _ SessionLiveness, now time.Time) (SignInExchange, error) {
 	now = now.UTC()
 	var uids []int64
 	if err := s.db.SelectContext(ctx, &uids, `SELECT user_id FROM email_token WHERE token_hash = ? AND purpose = 'signin'`,
@@ -558,28 +548,19 @@ WHERE token_hash = ? AND purpose = 'signin' FOR UPDATE`, tokenHash); err != nil 
 		if !t.CodeHash.Valid || !VerifierMatches(t.CodeHash.String, verifier) {
 			return ErrTokenInvalid // not the browser that asked: left for its own
 		}
-		var parent string
-		var bridge *BridgeHead
 		if t.ParentSID.Valid {
-			o, head, ok, err := bridgeChainTx(ctx, tx, t.ParentSID.String, u.ID, l)
-			if err != nil {
-				return err
-			}
-			if !ok || o.Aud != SessionTeam {
-				return ErrTokenInvalid
-			}
-			parent, bridge = o.Chain, &head
+			return ErrTokenInvalid
 		}
 		if err := consumeTx(ctx, tx, t.ID, now); err != nil {
 			return err
 		}
-		if err := createSessionTx(ctx, tx, sid, u.ID, 0, SessionRoot, parent, u.CredGen, now); err != nil {
+		if err := createSessionTx(ctx, tx, sid, u.ID, 0, SessionRoot, "", u.CredGen, now); err != nil {
 			if errors.Is(err, ErrCredentialsChanged) {
 				return ErrTokenInvalid
 			}
 			return err
 		}
-		res = SignInExchange{User: u, EnterTeamID: t.TeamID.Int64, Bridge: bridge}
+		res = SignInExchange{User: u, EnterTeamID: t.TeamID.Int64}
 		return nil
 	})
 	if err != nil {

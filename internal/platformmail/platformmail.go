@@ -14,30 +14,24 @@
 package platformmail
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
-	htmltemplate "html/template"
 	"io"
 	"log/slog"
 	"net/http"
 	netmail "net/mail"
 	"sort"
 	"strings"
-	texttemplate "text/template"
 	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/mail"
 	"github.com/jekabolt/grbpwr-manager/openapi/gen/resend"
 	"github.com/jmoiron/sqlx"
+	openapitypes "github.com/oapi-codegen/runtime/types"
 )
-
-//go:embed templates/*.gohtml
-var templateFS embed.FS
 
 const (
 	defaultInterval = 5 * time.Second
@@ -103,6 +97,7 @@ type Worker struct {
 	known    string // kindsSQL(letterKinds): the kinds claim takes
 	now      func() time.Time
 	interval time.Duration
+	lookup   lookupState // the delivery lookup's memory (lookup.go); the loop goroutine's own
 }
 
 // New builds a worker. sender may be nil when no Resend key is configured.
@@ -160,6 +155,9 @@ func (w *Worker) loop(ctx context.Context) {
 	for {
 		if _, err := w.Tick(ctx); err != nil && ctx.Err() == nil {
 			slog.Default().ErrorContext(ctx, "platformmail: tick", slog.String("err", err.Error()))
+		}
+		if _, err := w.lookupOne(ctx); err != nil && ctx.Err() == nil {
+			slog.Default().WarnContext(ctx, "platformmail: delivery lookup", slog.String("err", err.Error()))
 		}
 		if now := w.clock(); now.Sub(lastSweep) >= sweepEvery {
 			if n, err := w.Sweep(ctx); err != nil {
@@ -287,8 +285,8 @@ func (w *Worker) one(ctx context.Context, afterID int64) (id int64, changed bool
 	var perm *PermanentError
 	switch {
 	case serr == nil:
-		return r.ID, true, w.finish(ctx, r.ID, lease, `status = 'sent', sent_at = ?, last_error = NULL, provider_id = ?`, done,
-			nullable(providerID))
+		return r.ID, true, w.finish(ctx, r.ID, lease, `status = 'sent', sent_at = ?, last_error = NULL, provider_id = ?, lookup_at = ?`, done,
+			nullable(providerID), w.firstLookup(r.Template, providerID, done))
 	case errors.As(serr, &perm) || attempts >= maxAttempts:
 		slog.Default().ErrorContext(ctx, "platformmail: letter failed", slog.Int64("id", r.ID), slog.String("template", r.Template),
 			slog.String("err", truncate(serr.Error())))
@@ -416,13 +414,6 @@ func truncate(s string) string {
 	return s
 }
 
-// --- templates ---
-
-type templates struct {
-	html map[string]*htmltemplate.Template
-	text map[string]*texttemplate.Template
-}
-
 // Kinds of letter (platform_email.template).
 const (
 	KindVerify = "verify"
@@ -465,7 +456,7 @@ type need int
 const (
 	needNothing need = iota // a notice: no link, no code (operator_alert)
 	needLink                // the link it prints as its button (and the code beside it, if any)
-	needCode                // the code it prints, no link (operator_setup, email_add)
+	needCode                // the code it prints, no link (verify, join_code, email_add, operator_setup)
 )
 
 // letterKind is one kind of letter: what it needs to be sent and how long its way in lives. expiry 0
@@ -476,13 +467,13 @@ type letterKind struct {
 	expiry time.Duration
 }
 
-// letterTable has a row for every kind in the platform_email.template ENUM and a template for each
+// letterTable has a row for every kind in the platform_email.template ENUM and a rendering for each
 // (TestLetterTableMatchesTemplateEnum turns a kind without a row red). claim takes only these kinds
 // from the queue: a letter of a kind an older worker does not know (a rollout runs both for minutes)
 // stays pending for the new one instead of being marked failed.
 var letterTable = map[string]letterKind{
-	KindVerify:          {needLink, 24 * time.Hour},
-	KindJoinCode:        {needLink, 24 * time.Hour},
+	KindVerify:          {needCode, 24 * time.Hour},
+	KindJoinCode:        {needCode, 24 * time.Hour},
 	KindReset:           {needLink, time.Hour},
 	KindRestore:         {needLink, time.Hour},
 	KindInvite:          {needLink, 7 * 24 * time.Hour},
@@ -500,7 +491,7 @@ var letterTable = map[string]letterKind{
 	KindPasswordChanged: {needLink, 0},
 }
 
-// letterKinds are letterTable's kinds, sorted (templates are parsed and claimed in this order).
+// letterKinds are letterTable's kinds, sorted (letters are claimed in this order).
 var letterKinds = func() []string {
 	ks := make([]string, 0, len(letterTable))
 	for k := range letterTable {
@@ -559,171 +550,6 @@ func sweepSQL(now time.Time) (string, []any) {
 	return strings.Join(parts, " OR "), args
 }
 
-type buttonData struct{ Link, Label string }
-
-type letterData struct {
-	Subject, Address, Code, Link, Team, From, Base, Email string
-	// Until and Deleted are dates as the letters show them ("dec 19"); "" = none.
-	Until, Deleted string
-	// Event is the operator_alert line ("app set up", "app reset", "recovery code used").
-	Event string
-	// Groups are the task letters' blocks.
-	Groups []TaskGroup
-	// Ignore adds the «not expecting this? ignore it» line above the footer (ignoreLine).
-	Ignore bool
-}
-
-// ignoreLine: the letters someone may ask for with another person's address (sign-up and join
-// codes, invites, resets, restores, an added address's code) end with «not expecting this? ignore it».
-// «password changed» does not: a change its owner did not make is not to be ignored (its line is
-// «not you?» and the forgot-password button).
-var ignoreLine = map[string]bool{KindVerify: true, KindJoinCode: true, KindInvite: true, KindReset: true, KindRestore: true, KindEmailAdd: true}
-
-// day renders a date as the letters show it: "dec 19" (UTC).
-func day(t *time.Time) string {
-	if t == nil || t.IsZero() {
-		return ""
-	}
-	return strings.ToLower(t.UTC().Format("Jan 2"))
-}
-
-func parseTemplates() (*templates, error) {
-	t := &templates{html: map[string]*htmltemplate.Template{}, text: map[string]*texttemplate.Template{}}
-	funcs := htmltemplate.FuncMap{"button": func(link, label string) buttonData { return buttonData{link, label} }}
-	for _, k := range letterKinds {
-		h, err := htmltemplate.New("layout").Funcs(funcs).ParseFS(templateFS, "templates/layout.html.gohtml", "templates/"+k+".html.gohtml")
-		if err != nil {
-			return nil, fmt.Errorf("platformmail: parse %s html: %w", k, err)
-		}
-		x, err := texttemplate.New(k+".txt.gohtml").ParseFS(templateFS, "templates/"+k+".txt.gohtml")
-		if err != nil {
-			return nil, fmt.Errorf("platformmail: parse %s text: %w", k, err)
-		}
-		t.html[k], t.text[k] = h, x
-	}
-	return t, nil
-}
-
-// operatorEvents are the operator_alert lines by event.
-var operatorEvents = map[string]string{"setup": "app set up", "reset": "app reset", "recovery": "recovery code used"}
-
-// spaced renders a six-digit code as the letter shows it: "482 913".
-func spaced(code string) string {
-	if len(code) != 6 {
-		return code
-	}
-	return code[:3] + " " + code[3:]
-}
-
-func (t *templates) render(kind string, p Payload, base string) (Message, error) {
-	h, ok := t.html[kind]
-	if !ok {
-		return Message{}, fmt.Errorf("platformmail: unknown template %q", kind)
-	}
-	d := letterData{Code: spaced(p.Code), Link: p.Link, Team: p.TeamName, From: p.From, Base: base, Email: p.Email,
-		Until: day(p.Until), Deleted: day(p.Deleted)}
-	if p.Slug != "" && base != "" {
-		d.Address = p.Slug + "." + base
-	}
-	switch kind {
-	case KindVerify:
-		if p.Code == "" {
-			return Message{}, errors.New("platformmail: verify letter without a code")
-		}
-		d.Subject = d.Code + " · confirm email"
-	case KindReset:
-		if p.Code == "" {
-			return Message{}, errors.New("platformmail: reset letter without a code")
-		}
-		d.Subject = d.Code + " · reset password"
-	case KindInvite:
-		if p.TeamName == "" {
-			return Message{}, errors.New("platformmail: invite letter without a team")
-		}
-		d.Subject = "join " + p.TeamName
-	case KindJoinCode:
-		if p.Code == "" || p.TeamName == "" {
-			return Message{}, errors.New("platformmail: join code letter without a code or team")
-		}
-		d.Subject = d.Code + " · join " + p.TeamName
-	case KindJoinRequest:
-		if p.TeamName == "" || p.Slug == "" || p.Email == "" {
-			return Message{}, errors.New("platformmail: join request letter without a team or email")
-		}
-		d.Subject = "join request · " + p.TeamName
-	case KindJoinApproved:
-		if p.TeamName == "" {
-			return Message{}, errors.New("platformmail: join approved letter without a team")
-		}
-		d.Subject = p.TeamName + " · joined"
-	case KindTeamRequest:
-		if p.TeamName == "" || p.Slug == "" {
-			return Message{}, errors.New("platformmail: team request letter without a team")
-		}
-		d.Subject = "new team · " + p.TeamName
-	case KindTeamApproved:
-		if p.TeamName == "" {
-			return Message{}, errors.New("platformmail: team approved letter without a team")
-		}
-		d.Subject = p.TeamName + " · approved"
-	case KindRestore:
-		if p.Code == "" || d.Until == "" {
-			return Message{}, errors.New("platformmail: restore letter without a code or a date")
-		}
-		d.Subject = d.Code + " · restore account"
-	case KindPasswordSet:
-		if p.TeamName == "" || p.From == "" {
-			return Message{}, errors.New("platformmail: password set letter without a team or a name")
-		}
-		d.Subject = p.TeamName + " · password changed"
-	case KindPasswordChanged:
-		if p.Link == "" {
-			return Message{}, errors.New("platformmail: password changed letter without a link")
-		}
-		d.Subject = "password changed"
-	case KindEmailAdd:
-		if p.Code == "" {
-			return Message{}, errors.New("platformmail: email add letter without a code")
-		}
-		d.Subject = d.Code + " · confirm email"
-	case KindAccountDeleted:
-		if d.Until == "" {
-			return Message{}, errors.New("platformmail: account deleted letter without a date")
-		}
-		d.Subject = "account deleted"
-	case KindOperatorSetup:
-		if p.Code == "" {
-			return Message{}, errors.New("platformmail: operator setup letter without a code")
-		}
-		d.Subject = d.Code + " · console setup"
-	case KindOperatorAlert:
-		d.Event = operatorEvents[p.Event]
-		if d.Event == "" || p.Email == "" {
-			return Message{}, errors.New("platformmail: operator alert letter without an event or an email")
-		}
-		d.Subject = "console · " + d.Event
-	case KindTaskDigest, KindTaskDue:
-		if len(p.Groups) == 0 || p.Event == "" {
-			return Message{}, errors.New("platformmail: task letter without tasks or a subject")
-		}
-		d.Groups, d.Event = p.Groups, p.Event
-		if kind == KindTaskDigest {
-			d.Subject = p.TeamName + " · " + p.Event
-		} else {
-			d.Subject = "due tomorrow · " + p.Event
-		}
-	}
-	d.Ignore = ignoreLine[kind]
-	var hb, tb bytes.Buffer
-	if err := h.ExecuteTemplate(&hb, "layout", d); err != nil {
-		return Message{}, fmt.Errorf("platformmail: render %s html: %w", kind, err)
-	}
-	if err := t.text[kind].Execute(&tb, d); err != nil {
-		return Message{}, fmt.Errorf("platformmail: render %s text: %w", kind, err)
-	}
-	return Message{Subject: d.Subject, HTML: hb.String(), Text: tb.String()}, nil
-}
-
 // --- Resend ---
 
 type resendSender struct{ cli *resend.Client }
@@ -758,8 +584,14 @@ func (s *resendSender) Send(ctx context.Context, m Message, key string) error {
 // the letter is sent all the same, only its delivery events cannot be matched).
 func (s *resendSender) SendID(ctx context.Context, m Message, key string) (string, error) {
 	html, text := m.HTML, m.Text
-	resp, err := s.cli.PostEmails(ctx, resend.SendEmailRequest{From: m.From, To: []string{m.To}, Subject: m.Subject,
-		Html: &html, Text: &text}, func(_ context.Context, r *http.Request) error {
+	req := resend.SendEmailRequest{From: m.From, To: []string{m.To}, Subject: m.Subject, Html: &html, Text: &text}
+	if strings.Contains(html, `src="cid:lekalo-mark"`) {
+		filename, cid := "lekalo-mark.png", "lekalo-mark"
+		var file openapitypes.File
+		file.InitFromBytes(markPNG, filename)
+		req.Attachments = &[]resend.Attachment{{Content: &file, Filename: &filename, ContentId: &cid}}
+	}
+	resp, err := s.cli.PostEmails(ctx, req, func(_ context.Context, r *http.Request) error {
 		r.Header.Set("Idempotency-Key", key)
 		return nil
 	})

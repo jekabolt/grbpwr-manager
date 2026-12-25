@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 
 	"google.golang.org/grpc/metadata"
@@ -18,19 +19,105 @@ var (
 	errSlugReserved = errors.New("address is reserved")
 )
 
-// IsReservedSlug reports whether s is a name the platform keeps for itself (hosts, mail CNAMEs,
-// product names). send / rsend are live Resend CNAMEs on lekalo.studio; shop is the shop zone
-// (shop.lekalo.studio, X18).
+var reservedSlugs = []string{
+	"about",
+	"account",
+	"accounts",
+	"admin",
+	"api",
+	"app",
+	"assets",
+	"auth",
+	"backend",
+	"beta",
+	"billing",
+	"blog",
+	"bounce",
+	"careers",
+	"cdn",
+	"changelog",
+	"confirm",
+	"console",
+	"contact",
+	"dev",
+	"docs",
+	"download",
+	"enterprise",
+	"features",
+	"files",
+	"grbpwr",
+	"help",
+	"home",
+	"imap",
+	"integrations",
+	"invite",
+	"join",
+	"legal",
+	"lekalo",
+	"login",
+	"logout",
+	"mail",
+	"media-proxy",
+	"new",
+	"oauth",
+	"our-story",
+	"overview",
+	"partners",
+	"press",
+	"pricing",
+	"privacy",
+	"profile",
+	"public",
+	"register",
+	"resend",
+	"reset",
+	"restore",
+	"robots",
+	"rsend",
+	"security",
+	"send",
+	"settings",
+	"shop",
+	"signin",
+	"signout",
+	"signup",
+	"sitemap",
+	"smtp",
+	"src",
+	"sso",
+	"staging",
+	"static",
+	"status",
+	"support",
+	"team",
+	"teams",
+	"terms",
+	"ui-kit",
+	"unsubscribe",
+	"verify",
+	"vpn",
+	"welcome",
+	"well-known",
+	"workspace",
+	"workspaces",
+	"www",
+	"zoho",
+}
+
+// ReservedSlugs returns the sorted names the platform keeps for itself. The returned slice is a copy.
+func ReservedSlugs() []string { return slices.Clone(reservedSlugs) }
+
+// IsReservedSlug reports whether s is in ReservedSlugs.
 func IsReservedSlug(s string) bool {
-	switch s {
-	case "www", "api", "app", "admin", "console", "beta", "staging", "dev", "vpn",
-		"mail", "smtp", "imap", "send", "rsend", "bounce",
-		"files", "cdn", "static", "assets", "status", "docs", "help", "support",
-		"auth", "login", "signup", "register", "billing", "backend", "shop",
-		"grbpwr", "lekalo", "zoho", "resend":
-		return true
-	}
-	return false
+	_, ok := slices.BinarySearch(reservedSlugs, s)
+	return ok
+}
+
+// SlugShaped reports whether s has the workspace slug grammar, without applying registration's
+// reserved-name policy. Addressing existing workspaces must use this shape check: grbpwr is both a
+// reserved registration name and a real workspace.
+func SlugShaped(s string) bool {
+	return slugPattern.MatchString(s) && !strings.Contains(s, "--")
 }
 
 // ValidSlug checks a workspace address: shape, no "--", not reserved. Uniqueness against team and

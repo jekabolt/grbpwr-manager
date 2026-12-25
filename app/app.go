@@ -64,6 +64,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/platformmail"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
 	"github.com/jekabolt/grbpwr-manager/internal/revalidation"
+	"github.com/jekabolt/grbpwr-manager/internal/reviewbuild"
 	"github.com/jekabolt/grbpwr-manager/internal/runpackaccess"
 	"github.com/jekabolt/grbpwr-manager/internal/shippinglabel"
 	"github.com/jekabolt/grbpwr-manager/internal/shopdomains"
@@ -1087,6 +1088,9 @@ func (a *App) Start(ctx context.Context) error {
 		return err
 	}
 	adminS.SetAdminAuthInvalidator(authS.InvalidateAdminAccount)
+	if a.c.Platform.BaseDomain == "beta.lekalo.studio" {
+		adminS.SetReviewBuild(reviewbuild.New(getCommitHash()))
+	}
 	adminS.SetPatternProjectRevisionLimit(a.c.PatternProjects.RevisionLimit)
 	// THE PAID HANDLERS READ THE SAME FLAG THE WORKER WAS GATED ON, AND FROM THE SAME VALUE.
 	//

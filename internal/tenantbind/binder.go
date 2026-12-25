@@ -287,7 +287,7 @@ func (b *Binder) SchemaBehind(t tenant.Team) bool {
 // RequestedTeam is the team a request names by its Host and X-Team header (teams §6). ok=false: it
 // names none (teams mode off; the API, root or any non-team host; no header). Host and X-Team
 // must agree when both name a team. Host is lower-cased and loses its port and trailing dot; a team
-// label is one ASCII slug label under the base domain. An invalid, reserved or unknown address and a
+// label is one ASCII slug label under the base domain. An invalid or unknown address and a
 // disagreement is refused with PermissionDenied team_mismatch; a control-plane failure is
 // Unavailable. The Origin is not consulted: it is a browser defence only.
 func (b *Binder) RequestedTeam(ctx context.Context, host, xteam string) (tenant.Team, bool, error) {
@@ -340,7 +340,7 @@ func (b *Binder) hostSlug(host, base string) (string, error) {
 		return "", nil
 	}
 	label := strings.TrimSuffix(h, "."+base)
-	if !strings.Contains(label, ".") && label != b.teamOne.Slug && tenant.IsReservedSlug(label) {
+	if !strings.Contains(label, ".") && label != b.teamOne.Slug && platformHostLabel(label) {
 		return "", nil // a platform host (api, console, www …)
 	}
 	if strings.Contains(label, ".") || !b.validTeamLabel(label) {
@@ -349,9 +349,25 @@ func (b *Binder) hostSlug(host, base string) (string, error) {
 	return label, nil
 }
 
-// validTeamLabel: team #1's own slug, or a valid (ASCII, unreserved) workspace address.
+// validTeamLabel applies only the address grammar. Registration reservations must not make an
+// existing workspace unaddressable (team #1's grbpwr is the permanent example).
 func (b *Binder) validTeamLabel(l string) bool {
-	return l == b.teamOne.Slug || tenant.ValidSlug(l) == nil
+	return tenant.SlugShaped(l)
+}
+
+// platformHostLabel is the fixed set of first-party subdomains that are not workspace hosts. It is
+// intentionally not tenant.ReservedSlugs: that larger list is registration/routing policy, while
+// this list distinguishes infrastructure hosts from legacy workspace subdomains.
+func platformHostLabel(label string) bool {
+	switch label {
+	case "www", "api", "app", "admin", "console", "beta", "staging", "dev", "vpn",
+		"mail", "smtp", "imap", "send", "rsend", "bounce", "files", "cdn", "static",
+		"assets", "status", "docs", "help", "support", "auth", "login", "signup",
+		"register", "billing", "backend", "shop", "grbpwr", "lekalo", "zoho", "resend":
+		return true
+	default:
+		return false
+	}
 }
 
 // TeamSession re-checks the live tuple behind a team token (short cache by sid; the cached answer
@@ -460,16 +476,39 @@ func (b *Binder) InvalidateMember(uid, tid int64) {
 	b.cacheMu.Unlock()
 }
 
+// RedirectOnlyOrigin mirrors the client's legacy redirect bootstrap. Only a
+// single workspace label below the platform base is retired. Infrastructure,
+// storefronts and installations without a platform keep their existing rules.
+func (b *Binder) RedirectOnlyOrigin(origin string) bool {
+	if origin == "" {
+		return false
+	}
+	b.mu.RLock()
+	base := b.baseDomain
+	b.mu.RUnlock()
+	if base == "" {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	label, ok := strings.CutSuffix(host, "."+base)
+	return ok && (label == b.teamOne.Slug || tenant.ValidSlug(label) == nil)
+}
+
 // OriginAllowed is the second lock of the admin chain (teams §6). An empty origin passes (no
-// browser). Otherwise the origin must be https://<team.slug>.<base>, or — for team #1 only — one of
-// PLATFORM_LEGACY_ADMIN_ORIGINS. legacy marks a pre-teams token: it is team #1 but never accepted
-// on a lekalo team host, so only the legacy origins admit it.
+// browser). A current team token comes from the base origin and X-Team names the workspace.
+// For team #1, the existing
+// PLATFORM_LEGACY_ADMIN_ORIGINS remain accepted. legacy marks a pre-teams token: it is team #1 but
+// only the legacy origins admit it.
 func (b *Binder) OriginAllowed(origin string, t tenant.Team, legacy bool) bool {
 	if strings.TrimSpace(origin) == "" {
 		return true
 	}
 	n := normOrigin(origin)
-	if n == "" {
+	if n == "" || b.RedirectOnlyOrigin(n) {
 		return false
 	}
 	b.mu.RLock()
@@ -481,7 +520,7 @@ func (b *Binder) OriginAllowed(origin string, t tenant.Team, legacy bool) bool {
 	if legacy || base == "" || t.Slug == "" {
 		return false
 	}
-	return n == "https://"+strings.ToLower(t.Slug)+"."+base
+	return n == "https://"+base
 }
 
 // RootOriginAllowed is OriginAllowed's rule for the root host (a provider sign-in starts there,

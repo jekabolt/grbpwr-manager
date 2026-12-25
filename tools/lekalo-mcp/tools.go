@@ -211,9 +211,7 @@ func (c *client) boardName(ctx context.Context, id int) string {
 
 var tickerRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*-\d+$`)
 
-// resolveTask accepts a task id ("96", "#96") or a board ticker ("LEK-67"). A ticker is looked up
-// through the list search and matched against every text field of the found tasks, so it works
-// whatever the ticker field is called.
+// Use the team-scoped resolver. Free text and labels are not task identities.
 func (c *client) resolveTask(ctx context.Context, ref string) (int, error) {
 	ref = strings.TrimPrefix(strings.TrimSpace(ref), "#")
 	if id, err := strconv.Atoi(ref); err == nil && id > 0 {
@@ -222,40 +220,15 @@ func (c *client) resolveTask(ctx context.Context, ref string) (int, error) {
 	if !tickerRe.MatchString(ref) {
 		return 0, fmt.Errorf("task %q: give a task number or a ticker like LEK-67", ref)
 	}
-	v := url.Values{"query": {ref}, "includeArchived": {"true"}, "limit": {"50"}}
 	var r obj
-	if err := c.call(ctx, http.MethodGet, "/api/admin/task/list"+q(v), nil, &r); err != nil {
+	if err := c.call(ctx, http.MethodGet, "/api/admin/task-by-ticker/"+strings.ToUpper(ref), nil, &r); err != nil {
 		return 0, err
 	}
-	for _, t := range list(r, "tasks") {
-		if hasString(t, ref) {
-			return num(t, "id"), nil
-		}
+	id := num(r, "id")
+	if id <= 0 {
+		return 0, fmt.Errorf("no task with ticker %s", ref)
 	}
-	return 0, fmt.Errorf("no task with ticker %s", strings.ToUpper(ref))
-}
-
-func hasString(v any, want string) bool {
-	switch x := v.(type) {
-	case string:
-		return strings.EqualFold(x, want)
-	case map[string]any:
-		for k, e := range x {
-			if k == "description" || k == "title" {
-				continue
-			}
-			if hasString(e, want) {
-				return true
-			}
-		}
-	case []any:
-		for _, e := range x {
-			if hasString(e, want) {
-				return true
-			}
-		}
-	}
-	return false
+	return id, nil
 }
 
 // ticker returns the task's ticker (board key + number within the board, e.g. LEK-67).
@@ -395,6 +368,7 @@ type fileIn struct {
 // ---- registration ----
 
 func register(s *mcp.Server, c *client) {
+	registerReviews(s, c)
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: true}
 
 	mcp.AddTool(s, &mcp.Tool{Name: "list_boards", Description: "List the team's task boards with their active task counts.", Annotations: ro},

@@ -38,6 +38,10 @@ const (
 	DeliverySoftBounce = "soft_bounce"
 	// DeliveryFailed: Resend could not send (email.failed: our side, a bad key, a quota). Same.
 	DeliveryFailed = "failed"
+	// DeliveryUndelivered: the provider, asked (lookup.go), says the letter bounced, and not which
+	// kind of bounce. The invite shows «not delivered»; the address is not listed; any event about
+	// the letter replaces it, since an event knows the kind.
+	DeliveryUndelivered = "undelivered"
 )
 
 // hardDelivery: a final bad outcome that a later, milder event never overwrites.
@@ -237,11 +241,10 @@ func (h *EventHandler) Apply(ctx context.Context, typ, emailID string, to []stri
 		return foreign()
 	}
 	var row struct {
-		ID       int64   `db:"id"`
-		To       string  `db:"to_email"`
-		Delivery *string `db:"delivery"`
+		ID int64  `db:"id"`
+		To string `db:"to_email"`
 	}
-	err := h.db.GetContext(ctx, &row, `SELECT id, to_email, delivery FROM platform_email WHERE provider_id = ? ORDER BY id LIMIT 1`, emailID)
+	err := h.db.GetContext(ctx, &row, `SELECT id, to_email FROM platform_email WHERE provider_id = ? ORDER BY id LIMIT 1`, emailID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return foreign() // not a platform letter
@@ -251,28 +254,39 @@ func (h *EventHandler) Apply(ctx context.Context, typ, emailID string, to []stri
 	if !recipientMatches(row.To, to) {
 		return nil
 	}
-	// A late milder event (delivered, delayed, a soft bounce, failed) never overwrites a permanent
-	// bounce or complaint already recorded.
-	if row.Delivery != nil && hardDelivery(*row.Delivery) && !hardDelivery(delivery) {
-		delivery = *row.Delivery
-	}
-	if row.Delivery != nil && *row.Delivery == DeliveryComplained && delivery == DeliveryBounced {
-		delivery = DeliveryComplained
-	}
-	if _, err := h.db.ExecContext(ctx, `UPDATE platform_email SET delivery = ?, delivery_at = ? WHERE id = ?`, delivery, at, row.ID); err != nil {
+	// The outcome already recorded is read under the row's lock and written in the same
+	// transaction as the list, so two events, or an event and the delivery lookup (lookup.go),
+	// cannot decide on a value the other has just replaced, and an address is never listed
+	// without its letter saying why.
+	tx, err := h.db.BeginTxx(ctx, nil)
+	if err != nil {
 		return fmt.Errorf("record delivery: %w", err)
 	}
-	if reason == "" {
-		return nil
+	defer func() { _ = tx.Rollback() }()
+	var cur *string
+	if err := tx.GetContext(ctx, &cur, `SELECT delivery FROM platform_email WHERE id = ? FOR UPDATE`, row.ID); err != nil {
+		return fmt.Errorf("find letter: %w", err)
 	}
-	// A complaint outranks a bounce; the first time stays.
-	if _, err := h.db.ExecContext(ctx, `INSERT INTO platform_mail_suppression (email, reason, first_at, last_at, events)
-VALUES (?, ?, ?, ?, 1)
-ON DUPLICATE KEY UPDATE events = events + 1, last_at = GREATEST(last_at, VALUES(last_at)),
-  reason = IF(VALUES(reason) = 'complaint', 'complaint', reason)`, row.To, reason, at, at); err != nil {
-		return fmt.Errorf("suppress: %w", err)
+	// A late milder event (delivered, delayed, a soft bounce, failed) never overwrites a permanent
+	// bounce or complaint already recorded, and a bounce never a complaint. The outcome that stays
+	// keeps its own time.
+	wins := cur == nil || !(hardDelivery(*cur) && !hardDelivery(delivery)) && !(*cur == DeliveryComplained && delivery == DeliveryBounced)
+	if wins {
+		if _, err := tx.ExecContext(ctx, `UPDATE platform_email SET delivery = ?, delivery_at = ? WHERE id = ?`, delivery, at, row.ID); err != nil {
+			return fmt.Errorf("record delivery: %w", err)
+		}
 	}
-	slog.Default().InfoContext(ctx, "platformmail: address suppressed", slog.String("reason", reason), slog.Int64("letter", row.ID))
+	if reason != "" {
+		if err := suppress(ctx, tx, row.To, reason, at); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("record delivery: %w", err)
+	}
+	if reason != "" {
+		logSuppressed(ctx, reason, row.ID)
+	}
 	return nil
 }
 

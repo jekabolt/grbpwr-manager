@@ -47,7 +47,8 @@ func TestSchemaGateOnStorefront(t *testing.T) {
 
 // Review item 4: the team a request names by Host / X-Team.
 func TestRequestedTeam(t *testing.T) {
-	b, _ := teamsBinder(t) // base domain beta.lekalo.studio, team 7 = acme
+	b, p := teamsBinder(t) // base domain beta.lekalo.studio, team 7 = acme
+	p.dir.teams[8] = tenant.Team{ID: 8, Slug: "profile", Status: tenant.StatusActive}
 	cases := []struct {
 		name, host, xteam string
 		want              int64 // 0 = names none
@@ -60,9 +61,12 @@ func TestRequestedTeam(t *testing.T) {
 		{"team host", "acme.beta.lekalo.studio", "", 7, false},
 		{"team host, case, port, dot", "ACME.Beta.Lekalo.Studio.:443", "", 7, false},
 		{"header only", "api.beta.lekalo.studio", "Acme", 7, false},
+		{"base host and header", "beta.lekalo.studio", "acme", 7, false},
 		{"host and header agree", "acme.beta.lekalo.studio", "acme", 7, false},
 		{"host and header disagree", "acme.beta.lekalo.studio", "grbpwr", 0, true},
 		{"team one by header", "", "grbpwr", 1, false},
+		{"existing reserved slug by header", "api.beta.lekalo.studio", "profile", 8, false},
+		{"existing reserved slug by host", "profile.beta.lekalo.studio", "", 8, false},
 		{"unknown team", "", "nobody", 0, true},
 		{"reserved slug header", "", "console", 0, true},
 		{"non-ascii header", "", "аcme", 0, true},

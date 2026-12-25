@@ -88,7 +88,7 @@ func TestRefusedFinishKeepsAuthorization(t *testing.T) {
 		state := states[0]
 		states = states[1:]
 		r.stripe.codes[code] = codeGrant{acct: acct, live: live}
-		tok := finishTokenOf(t, callback(r, url.Values{"state": {state}, "code": {code}}), "https://alpha.example.com/shop?stripe=finish#", code)
+		tok := finishTokenOf(t, callback(r, url.Values{"state": {state}, "code": {code}}), "https://example.com/alpha/shop?stripe=finish#", code)
 		return r.svc.FinishConnect(ctx, a, ownerA, false, tok)
 	}
 	if err := finish("code-live", "acct_L", true); refusal(err) != "FailedPrecondition stripe_wrong_mode" {
@@ -120,7 +120,7 @@ func TestFinishOverKeysRefusesBeforeExchange(t *testing.T) {
 	}
 	_, q := stateOf(t, raw)
 	r.stripe.codes["code-k"] = codeGrant{acct: "acct_K"}
-	tok := finishTokenOf(t, callback(r, url.Values{"state": {q.Get("state")}, "code": {"code-k"}}), "https://alpha.example.com/shop?stripe=finish#", "code-k")
+	tok := finishTokenOf(t, callback(r, url.Values{"state": {q.Get("state")}, "code": {"code-k"}}), "https://example.com/alpha/shop?stripe=finish#", "code-k")
 	r.stripe.own["sk_test_alpha"] = platformstore.StripeAccountState{AccountID: "acct_A", ChargesEnabled: true}
 	if err := r.svc.SetKeys(ctx, a, "pk_test_A", "sk_test_alpha", "whsec_1"); err != nil {
 		t.Fatal(err)

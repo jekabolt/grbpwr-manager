@@ -102,6 +102,14 @@ func retireTeamOneTokensTx(ctx context.Context, tx *sqlx.Tx, teamID, userID int6
 	if _, err := tx.ExecContext(ctx, `UPDATE platform_user SET credential_gen = credential_gen + 1 WHERE id = ?`, userID); err != nil {
 		return fmt.Errorf("platformstore: retire legacy tokens: %w", err)
 	}
+	// Only legacy tokens must die here. Carry current sessions (including
+	// pending rights refreshes) across this non-password generation change.
+	// Never adopt a stale or unknown generation, or undo a revocation.
+	if _, err := tx.ExecContext(ctx, `UPDATE user_session s JOIN platform_user u ON u.id = s.user_id
+ SET s.cred_gen = u.credential_gen WHERE s.user_id = ? AND s.cred_gen + 1 = u.credential_gen
+ AND (s.revoked_at IS NULL OR s.rights_revoked_at IS NOT NULL)`, userID); err != nil {
+		return fmt.Errorf("platformstore: advance session generation: %w", err)
+	}
 	return nil
 }
 
@@ -155,8 +163,9 @@ type TeamInvite struct {
 	// not used).
 	Permissions []byte `db:"permissions"`
 	// Bounced: this invite's own latest letter (written at its last send) never reached the inbox:
-	// it bounced permanently, drew a spam complaint, the provider reported it failed, or the worker
-	// gave up on it (suppressed address, provider refusal, retries used up, team unavailable; X6).
+	// it bounced permanently, drew a spam complaint, the provider reported it failed or — asked, when
+	// no event came — bounced, or the worker gave up on it (suppressed address, provider refusal,
+	// retries used up, team unavailable; X6).
 	// A soft bounce or a letter still retrying is not. Letters of other teams or other invites to
 	// the same address never count.
 	Bounced bool `db:"bounced"`
@@ -165,7 +174,7 @@ type TeamInvite struct {
 // openInviteSelect reads a team's open invites (team id the first argument).
 const openInviteSelect = `SELECT i.id, i.email, i.role, i.created_at, i.expires_at, i.name, i.permissions,
   EXISTS (SELECT 1 FROM platform_email e WHERE e.invite_id = i.id AND e.created_at >= i.created_at
-    AND (e.delivery IN ('bounced', 'complained', 'failed') OR e.status = 'failed')) AS bounced
+    AND (e.delivery IN ('bounced', 'complained', 'failed', 'undelivered') OR e.status = 'failed')) AS bounced
 FROM team_invite i
 WHERE i.team_id = ? AND i.accepted_at IS NULL AND i.revoked_at IS NULL`
 

@@ -15,6 +15,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/entity"
 	"github.com/jekabolt/grbpwr-manager/internal/feature"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 	"github.com/jekabolt/grbpwr-manager/internal/rbac"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	"github.com/jekabolt/grbpwr-manager/internal/tenantbind"
@@ -25,6 +26,24 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+func TestTeamMemberLinkStyles(t *testing.T) {
+	original := platformurl.WorkspaceStyle
+	t.Cleanup(func() { platformurl.WorkspaceStyle = original })
+	s := &Server{}
+	s.SetPlatform(nil, platformstore.Config{BaseDomain: "beta.lekalo.studio", TokenPepper: strings.Repeat("p", 32)})
+	join := platformstore.TeamJoinLink{TeamID: 7, Gen: 2, Nonce: []byte("nonce")}
+
+	platformurl.WorkspaceStyle = platformurl.SubdomainStyle
+	require.Equal(t, "https://acme.beta.lekalo.studio/join#token=invite", s.inviteLink("acme", "invite"))
+	require.Equal(t, "https://acme.beta.lekalo.studio/", s.teamHomeLink("acme"))
+	require.Contains(t, s.teamJoinLink("acme", join), "https://acme.beta.lekalo.studio/join#link=")
+
+	platformurl.WorkspaceStyle = platformurl.PathStyle
+	require.Equal(t, "https://beta.lekalo.studio/acme/join#token=invite", s.inviteLink("acme", "invite"))
+	require.Equal(t, "https://beta.lekalo.studio/acme/", s.teamHomeLink("acme"))
+	require.Contains(t, s.teamJoinLink("acme", join), "https://beta.lekalo.studio/acme/join#link=")
+}
 
 func TestUnitDefaultInvitePermissions(t *testing.T) {
 	perms := DefaultInvitePermissions([]feature.Key{feature.Products, feature.Orders})
@@ -228,7 +247,7 @@ func TestTeamMembersFlow(t *testing.T) {
 	require.Equal(t, "pending", inv.Invite.Status)
 	var payload string
 	require.NoError(t, st.DB().Get(&payload, `SELECT payload FROM platform_email WHERE to_email = 'new@x.io' ORDER BY id DESC LIMIT 1`))
-	require.Contains(t, payload, "https://acme.beta.lekalo.studio/join#token=")
+	require.Contains(t, payload, "https://beta.lekalo.studio/acme/join#token=")
 	require.NotContains(t, payload, `"code"`)
 	// No name set: the letter has no «invited by» at all — never the login or the handle.
 	require.NotContains(t, payload, `"from"`)

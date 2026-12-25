@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/jekabolt/grbpwr-manager/internal/apisrv/auth"
@@ -12,6 +11,7 @@ import (
 	"github.com/jekabolt/grbpwr-manager/internal/middleware"
 	"github.com/jekabolt/grbpwr-manager/internal/platformauth"
 	"github.com/jekabolt/grbpwr-manager/internal/platformstore"
+	"github.com/jekabolt/grbpwr-manager/internal/platformurl"
 	"github.com/jekabolt/grbpwr-manager/internal/tenant"
 	pb_admin "github.com/jekabolt/grbpwr-manager/proto/gen/admin"
 	"github.com/shopspring/decimal"
@@ -274,7 +274,7 @@ func (s *Server) ApproveTeam(ctx context.Context, req *pb_admin.ApproveTeamReque
 	if t.Status != string(tenant.StatusReview) {
 		return nil, status.Error(codes.FailedPrecondition, "wrong_status")
 	}
-	link := "https://" + t.Slug + "." + strings.ToLower(strings.TrimSpace(s.cfg.BaseDomain)) + "/"
+	link := platformurl.Workspace(s.cfg.BaseDomain, t.Slug, "/", nil, "")
 	if err := s.st.ApproveTeam(ctx, t.ID, link, s.nowUTC()); err != nil {
 		return nil, storeErr(ctx, "approve team", err)
 	}
@@ -337,8 +337,8 @@ func (s *Server) EnterTeam(ctx context.Context, req *pb_admin.EnterTeamRequest) 
 	now := s.nowUTC()
 	// Issued only while the operator's console session is live (a password change revokes it and
 	// expires unused hand-offs in one transaction).
-	err = s.st.IssueHandoff(ctx, c.UserID, c.SessionID, platformstore.NewToken{
-		TeamID: t.ID, TokenHash: hash, CodeHash: req.GetChallenge(), ExpiresAt: now.Add(platformauth.HandoffLongTTL),
+	err = s.st.IssueOperatorEntry(ctx, c.UserID, c.SessionID, platformstore.NewToken{
+		TeamID: t.ID, TokenHash: hash, CodeHash: req.GetChallenge(), ExpiresAt: now.Add(platformauth.OperatorEntryCodeTTL),
 	}, now)
 	if errors.Is(err, platformstore.ErrTokenInvalid) {
 		return nil, status.Error(codes.Unauthenticated, "unauthorized")

@@ -931,16 +931,20 @@ email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?`, p.Now, u.ID); 
 	}, r)
 }
 
+// PendingJoinRequest is one request on the people screen. FirstName and LastName are the
+// requester's own, as their account has them now; both are empty until the person fills the profile.
 type PendingJoinRequest struct {
 	ID        int64     `db:"id"`
 	UserID    int64     `db:"user_id"`
 	Email     string    `db:"email"`
+	FirstName string    `db:"first_name"`
+	LastName  string    `db:"last_name"`
 	CreatedAt time.Time `db:"created_at"`
 }
 
 func (s *Store) PendingJoinRequests(ctx context.Context, teamID int64, now time.Time) ([]PendingJoinRequest, error) {
 	var out []PendingJoinRequest
-	if err := s.db.SelectContext(ctx, &out, `SELECT r.id, r.user_id, u.email, r.created_at
+	if err := s.db.SelectContext(ctx, &out, `SELECT r.id, r.user_id, u.email, u.first_name, u.last_name, r.created_at
 FROM team_join_request r JOIN platform_user u ON u.id = r.user_id
 WHERE r.team_id = ? AND r.status = 'pending' AND r.created_at > ?
 ORDER BY r.created_at, r.id`, teamID, now.Add(-joinRequestLifetime)); err != nil {
@@ -954,7 +958,7 @@ ORDER BY r.created_at, r.id`, teamID, now.Add(-joinRequestLifetime)); err != nil
 // without putting approved requests back on the people screen.
 func (s *Store) JoinRequestsForApproval(ctx context.Context, teamID int64, now time.Time) ([]PendingJoinRequest, error) {
 	var out []PendingJoinRequest
-	if err := s.db.SelectContext(ctx, &out, `SELECT r.id, r.user_id, u.email, r.created_at
+	if err := s.db.SelectContext(ctx, &out, `SELECT r.id, r.user_id, u.email, u.first_name, u.last_name, r.created_at
 FROM team_join_request r
 JOIN platform_user u ON u.id = r.user_id
 LEFT JOIN team_member m ON m.team_id = r.team_id AND m.user_id = r.user_id

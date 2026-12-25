@@ -16,19 +16,15 @@ import (
 
 // Lifetimes (02-DESIGN §4, §5, §8).
 const (
-	VerifyTTL      = 24 * time.Hour
-	ResetTTL       = time.Hour // at least platformstore.ResetLetterWindow, the letters' cap window
-	RestoreTTL     = time.Hour // a restore letter (RequestAccountRestore, a sign-up with a deleted account's email)
-	HandoffTTL     = 60 * time.Second
-	HandoffLongTTL = 10 * time.Minute // issued by VerifyEmail / AcceptInvite
+	VerifyTTL            = 24 * time.Hour
+	ResetTTL             = time.Hour        // at least platformstore.ResetLetterWindow, the letters' cap window
+	RestoreTTL           = time.Hour        // a restore letter (RequestAccountRestore, a sign-up with a deleted account's email)
+	OperatorEntryCodeTTL = 10 * time.Minute // console workspace launch
 	// RootSessionTTL is the root session's absolute lifetime from sign-in (password or provider); it
 	// is never renewed (teams O §5).
 	RootSessionTTL = 30 * 24 * time.Hour
 	// SignInCodeTTL is the provider sign-in code's lifetime (single use, hashed).
-	SignInCodeTTL = 60 * time.Second
-	// BridgeRootTTL caps a root session opened from a team session (IssueRootSignInCode); it also
-	// never outlives the device it came from (bridge.go).
-	BridgeRootTTL     = time.Hour
+	SignInCodeTTL     = 60 * time.Second
 	PendingTeamTTL    = 48 * time.Hour
 	InviteLetterTTL   = 7 * 24 * time.Hour
 	CodeFailureWindow = 24 * time.Hour
@@ -61,8 +57,11 @@ const (
 	// once across the process (memory).
 	MaxLogoSetsPerHr = 30
 	MaxLogoDecodes   = 2
-	// MaxRootCodesPerHr bounds IssueRootSignInCode per account (one per `teams` click).
-	MaxRootCodesPerHr = 60
+	// Shared offices have a separate, larger budget for committed entries.
+	MaxWorkspaceEntriesPerHr   = 60
+	MaxWorkspaceEntriesPerIPHr = 600
+	MaxWorkspaceAttemptsPerMin = 90
+	workspaceRightsTimeout     = 5 * time.Second
 	// PasswordFailureWindow / MaxPasswordFailures are the persistent password-guess budget for one
 	// (login, trusted source) pair. The eleventh attempt is refused before a password check.
 	PasswordFailureWindow = time.Minute

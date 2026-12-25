@@ -4399,9 +4399,17 @@ func (c *Client) AuthDeleteMyAccount(ctx context.Context, in *auth.DeleteMyAccou
 	return out, nil
 }
 
-func (c *Client) AuthExchangeHandoff(ctx context.Context, in *auth.ExchangeHandoffRequest) (*auth.ExchangeHandoffResponse, error) {
-	out := new(auth.ExchangeHandoffResponse)
-	if err := c.call(ctx, "POST", "/api/auth/exchange-handoff", in, out); err != nil {
+func (c *Client) AuthEnterWorkspace(ctx context.Context, in *auth.EnterWorkspaceRequest) (*auth.EnterWorkspaceResponse, error) {
+	out := new(auth.EnterWorkspaceResponse)
+	if err := c.call(ctx, "POST", "/api/auth/workspace/enter", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) AuthExchangeOperatorEntry(ctx context.Context, in *auth.ExchangeOperatorEntryRequest) (*auth.ExchangeOperatorEntryResponse, error) {
+	out := new(auth.ExchangeOperatorEntryResponse)
+	if err := c.call(ctx, "POST", "/api/auth/operator-entry/exchange", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -4450,22 +4458,6 @@ func (c *Client) AuthGetSignInOptions(ctx context.Context, in *auth.GetSignInOpt
 func (c *Client) AuthGetTeamCard(ctx context.Context, in *auth.GetTeamCardRequest) (*auth.GetTeamCardResponse, error) {
 	out := new(auth.GetTeamCardResponse)
 	if err := c.call(ctx, "POST", "/api/auth/get-team-card", in, out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *Client) AuthIssueHandoff(ctx context.Context, in *auth.IssueHandoffRequest) (*auth.IssueHandoffResponse, error) {
-	out := new(auth.IssueHandoffResponse)
-	if err := c.call(ctx, "POST", "/api/auth/issue-handoff", in, out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *Client) AuthIssueRootSignInCode(ctx context.Context, in *auth.IssueRootSignInCodeRequest) (*auth.IssueRootSignInCodeResponse, error) {
-	out := new(auth.IssueRootSignInCodeResponse)
-	if err := c.call(ctx, "POST", "/api/auth/issue-root-sign-in-code", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -4530,6 +4522,14 @@ func (c *Client) AuthOperatorSetupMail(ctx context.Context, in *auth.OperatorSet
 func (c *Client) AuthOperatorVerify(ctx context.Context, in *auth.OperatorVerifyRequest) (*auth.OperatorVerifyResponse, error) {
 	out := new(auth.OperatorVerifyResponse)
 	if err := c.call(ctx, "POST", "/api/auth/operator/verify", in, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) AuthRefreshTeamSession(ctx context.Context, in *auth.RefreshTeamSessionRequest) (*auth.RefreshTeamSessionResponse, error) {
+	out := new(auth.RefreshTeamSessionResponse)
+	if err := c.call(ctx, "POST", "/api/auth/team-session/refresh", in, out); err != nil {
 		return nil, err
 	}
 	return out, nil

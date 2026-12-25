@@ -131,13 +131,13 @@ func TestMemberPasswordMark(t *testing.T) {
  (2, 'new@x.io', 'member', '[]', ?, 101, '2099-01-01'), (2, 'new@x.io', 'member', '[]', ?, 101, '2099-01-01')`, hex64('i'), hex64('k'))
 	_, err = st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: hex64('i'), Now: now.Add(5 * time.Minute),
 		PasswordMatches: func(string) bool { return true },
-		Handoff:         platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('j'), ExpiresAt: now.Add(time.Hour)}})
+		ProviderCode:    platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('j'), ExpiresAt: now.Add(time.Hour)}})
 	marked("accept invite with the password", err)
 	google := &platformstore.ProviderSignIn{Provider: platformstore.ProviderGoogle, Subject: "g-104", Email: "new@x.io",
 		EmailVerified: true, EmailAuthoritative: true}
 	_, err = st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: hex64('k'), Now: now.Add(5 * time.Minute),
 		Provider: google, ProviderEmail: "new@x.io", UnusableHash: func() (string, error) { return "!unusable", nil },
-		Handoff: platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('l'), ExpiresAt: now.Add(time.Hour)}})
+		ProviderCode: platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('l'), ExpiresAt: now.Add(time.Hour)}})
 	marked("accept invite with Google", err)
 	_, err = st.CreateTeam(ctx, newTeam(104, "mine", now.Add(5*time.Minute)))
 	marked("create a team", err)
@@ -174,7 +174,7 @@ func TestMemberPasswordMark(t *testing.T) {
  (5, 'new@x.io', 'member', '[]', ?, 106, '2099-01-01')`, hex64('m'))
 	if _, err := st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: hex64('m'), Now: now.Add(8 * time.Minute),
 		PasswordMatches: func(string) bool { return true },
-		Handoff:         platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('n'), ExpiresAt: now.Add(time.Hour)}}); err != nil {
+		ProviderCode:    platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('n'), ExpiresAt: now.Add(time.Hour)}}); err != nil {
 		t.Fatalf("back into the marking team: %v", err)
 	}
 	s23Exec(t, st, `UPDATE team_member SET status = 'active' WHERE team_id = 5 AND user_id = 104`)
@@ -261,7 +261,7 @@ func TestCredentialWritesExpireResetLetters(t *testing.T) {
 	s23Exec(t, st, `INSERT INTO team_invite (team_id, email, role, permissions, token_hash, invited_by, expires_at) VALUES
  (5, 'half@x.io', 'member', '[]', ?, 106, '2099-01-01')`, hex64('i'))
 	if _, err := st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: hex64('i'), Now: now.Add(5 * time.Minute),
-		NewPasswordHash: "invite-hash", Handoff: platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('j'), ExpiresAt: now.Add(time.Hour)}}); err != nil {
+		NewPasswordHash: "invite-hash", ProviderCode: platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('j'), ExpiresAt: now.Add(time.Hour)}}); err != nil {
 		t.Fatalf("accept as a pending account: %v", err)
 	}
 	if n := countRows(t, st, `SELECT COUNT(*) FROM email_token WHERE user_id = 108 AND purpose = 'reset' AND used_at IS NULL`); n != 0 {
@@ -491,7 +491,7 @@ func TestTeamOneOldDoorsGuarded(t *testing.T) {
 		t.Fatalf("second set: %v", err)
 	}
 	if n := countRows(t, st, `SELECT COUNT(*) FROM platform_email WHERE to_email = 'helper@x.io' AND template = 'password_set'
- AND team_id IS NULL AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.link')) = 'https://grbpwr.beta.example/'`); n != 1 {
+ AND team_id IS NULL AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.link')) = 'https://beta.example/grbpwr/'`); n != 1 {
 		t.Fatalf("password_set letters of the second set = %d", n)
 	}
 	// One cap across the doors: two sets so far, the people screen's door counts too.
@@ -635,7 +635,7 @@ func TestEmaillessAccountJoinsNoOtherTeam(t *testing.T) {
 		// invite (terms first), never the emailless account.
 		if _, err := st.AcceptInvite(ctx, platformstore.AcceptParams{TokenHash: hex64(inviteA), Now: at,
 			PasswordMatches: func(string) bool { return true }, NewPasswordHash: "typed", HandleBase: "gone",
-			Handoff: platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('j'), ExpiresAt: at.Add(time.Hour)}}); !errors.Is(err, platformstore.ErrTermsRequired) {
+			ProviderCode: platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('j'), ExpiresAt: at.Add(time.Hour)}}); !errors.Is(err, platformstore.ErrTermsRequired) {
 			t.Fatalf("%s: accept invite with the password = %v, want ErrTermsRequired", state, err)
 		}
 		// With the account's own Google sign-in: the identity is another account's than the address's.
@@ -643,7 +643,7 @@ func TestEmaillessAccountJoinsNoOtherTeam(t *testing.T) {
 			Provider: &platformstore.ProviderSignIn{Provider: platformstore.ProviderGoogle, Subject: "g-104", Email: "gone@x.io",
 				EmailVerified: true, EmailAuthoritative: true},
 			ProviderEmail: "gone@x.io", UnusableHash: func() (string, error) { return "!unusable", nil },
-			Handoff: platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('l'), ExpiresAt: at.Add(time.Hour)}}); !errors.Is(err, platformstore.ErrInviteMismatch) {
+			ProviderCode: platformstore.NewToken{CodeHash: hsChallenge, TokenHash: hex64('l'), ExpiresAt: at.Add(time.Hour)}}); !errors.Is(err, platformstore.ErrInviteMismatch) {
 			t.Fatalf("%s: accept invite with Google = %v, want ErrInviteMismatch", state, err)
 		}
 		if n := countRows(t, st, `SELECT
