@@ -1169,6 +1169,16 @@ func (s *Store) deleteTechCardAndListOrphanedPatternURLs(ctx context.Context, id
 		if err != nil {
 			return err
 		}
+		// InnoDB may cascade to pieces or BOM lines before their own operation
+		// inputs and material mappings. Remove those card-owned referrers first,
+		// as on update. An external RESTRICT below rolls this back with the card.
+		if err := storeutil.ExecNamed(ctx, rep.DB(),
+			`DELETE FROM tech_card_operation WHERE tech_card_id = :id`, map[string]any{"id": id}); err != nil {
+			return fmt.Errorf("clear tech card operations before delete: %w", err)
+		}
+		if err := clearTechCardPieceMaterials(ctx, rep.DB(), id); err != nil {
+			return err
+		}
 		rows, err := storeutil.ExecNamedRows(ctx, rep.DB(),
 			`DELETE FROM tech_card WHERE id = :id`, map[string]any{"id": id})
 		if err != nil {

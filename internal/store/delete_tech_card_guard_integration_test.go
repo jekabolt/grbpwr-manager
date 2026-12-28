@@ -91,3 +91,67 @@ func TestDeleteTechCardBlockedByStyleAssembly(t *testing.T) {
 	require.NoError(t, T.UpsertStyleAssembly(ctx, styleID, nil, "tester"))
 	require.NoError(t, T.DeleteTechCard(ctx, compID))
 }
+
+// Operations link to the same card's pieces and BOM lines with RESTRICT.
+// Only external references (here a colourway) should block deleting the card.
+func TestDeleteTechCardWithAssemblyInputs(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	cfg := *testCfg
+	cfg.Automigrate = true
+	s, err := NewForTest(ctx, cfg)
+	require.NoError(t, err)
+	defer s.Close()
+	cards := s.TechCards()
+	ns := func(v string) sql.NullString { return sql.NullString{String: v, Valid: true} }
+	id, err := cards.AddTechCard(ctx, &entity.TechCardInsert{
+		Name: "TC53 assembly", StyleNumber: ns("TC53-ORDER"), Stage: entity.TechCardStageProto,
+		MeasurementUnit: entity.TechCardUnitMm, ApprovalState: entity.TechCardApprovalDraft,
+		BomItems: []entity.TechCardBomItem{{LineKey: "FAB", Section: entity.BomSectionFabric, Name: "Fabric"}},
+		Pieces:   []entity.TechCardPiece{{LineKey: "FR", Name: "Front", PiecesPerGarment: 1, Grainline: "lengthwise"}},
+		Operations: []entity.TechCardOperation{{
+			OperationType: entity.OpTypeMachine, MachineType: ns("lockstitch"), Zone: entity.ZoneOuter,
+			PieceLineKeys: []string{"FR"}, BomLineKeys: []string{"FAB"},
+			AssemblyInputs: []entity.OperationInput{{Kind: entity.AssemblyInputPiece, Key: "FR"}},
+		}},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = testDB.Exec("DELETE FROM tech_card_operation WHERE tech_card_id = ?", id)
+		_, _ = testDB.Exec("DELETE FROM tech_card WHERE id = ?", id)
+	})
+	checkLinks := func() {
+		t.Helper()
+		card, err := cards.GetTechCardById(ctx, id)
+		require.NoError(t, err)
+		require.Len(t, card.Operations, 1)
+		op := card.Operations[0]
+		require.Equal(t, []string{"FR"}, op.PieceLineKeys)
+		require.Equal(t, []string{"FAB"}, op.BomLineKeys)
+		require.Len(t, op.AssemblyInputs, 1)
+		require.Equal(t, "FR", op.AssemblyInputs[0].Key)
+	}
+	checkLinks()
+	mediaID, err := s.Media().AddMedia(ctx, &entity.MediaItem{
+		FullSizeMediaURL: "https://x/tc53.jpg", FullSizeWidth: 1, FullSizeHeight: 1,
+		ThumbnailMediaURL: "https://x/tc53t.jpg", ThumbnailWidth: 1, ThumbnailHeight: 1,
+		CompressedMediaURL: "https://x/tc53c.jpg", CompressedWidth: 1, CompressedHeight: 1,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = testDB.Exec("DELETE FROM media WHERE id = ?", mediaID) })
+	res, err := testDB.ExecContext(ctx, `INSERT INTO product
+ (sku,color,color_code,color_hex,country_of_origin,thumbnail_id,style_id)
+ VALUES ('TC53-CW','black','BLK','#000000','US',?,?)`, mediaID, id)
+	require.NoError(t, err)
+	cw, err := res.LastInsertId()
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = testDB.Exec("DELETE FROM product WHERE id = ?", cw) })
+	var blocked *entity.ValidationError
+	require.ErrorAs(t, cards.DeleteTechCard(ctx, id), &blocked)
+	checkLinks()
+	_, err = testDB.ExecContext(ctx, "DELETE FROM product WHERE id = ?", cw)
+	require.NoError(t, err)
+	require.NoError(t, cards.DeleteTechCard(ctx, id))
+	_, err = cards.GetTechCardById(ctx, id)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+}
