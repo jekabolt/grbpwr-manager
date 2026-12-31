@@ -11161,6 +11161,9 @@ message SavePatternProjectRequest {
   bytes payload = 5;
   string payload_sha256 = 6; // lower-case hex SHA-256 of payload
   uint64 expected_lock_version = 7; // 0 only for create
+  // Optional fresh, random project ID for creation only. A lost response can
+  // be checked via GetPatternProject without creating a second project.
+  string creation_id = 8;
 }
 
 message SavePatternProjectResponse {
