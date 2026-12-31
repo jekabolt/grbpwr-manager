@@ -212,11 +212,21 @@ func (s *Server) SavePatternProject(ctx context.Context, req *pb_admin.SavePatte
 		if req.GetExpectedLockVersion() != 0 {
 			return nil, status.Error(codes.InvalidArgument, "new project expected_lock_version must be zero")
 		}
-		projectID, err = mintPatternProjectID()
-		if err != nil {
-			return nil, status.Error(codes.Internal, "pattern project id could not be created")
+		// Still an INSERT guarded by the primary key. Never convert a repeated
+		// creation into an update, not even when its content is identical.
+		projectID = req.GetCreationId()
+		if projectID == "" {
+			projectID, err = mintPatternProjectID()
+			if err != nil {
+				return nil, status.Error(codes.Internal, "pattern project id could not be created")
+			}
+		} else if !validPatternProjectID(projectID) {
+			return nil, status.Error(codes.InvalidArgument, "invalid creation_id")
 		}
 	} else {
+		if req.GetCreationId() != "" {
+			return nil, status.Error(codes.InvalidArgument, "creation_id is only valid on create")
+		}
 		if !validPatternProjectID(projectID) {
 			return nil, status.Error(codes.InvalidArgument, "invalid pattern project id")
 		}
@@ -252,6 +262,25 @@ func (s *Server) SavePatternProject(ctx context.Context, req *pb_admin.SavePatte
 	}, limit)
 	if err != nil {
 		s.cleanupPatternProjectObjects(ctx, objectKey)
+		if req.GetCreationId() != "" && s.repo.IsErrUniqueViolation(err) {
+			// A repeated create can only acknowledge the exact first write.
+			// The attempted upload has its own immutable key, already removed.
+			doc, readErr := s.repo.PatternProjects().GetPatternProject(ctx, projectID, 0)
+			if readErr != nil {
+				if errors.Is(readErr, sql.ErrNoRows) {
+					return nil, patternProjectError(entity.ErrPatternProjectConflict)
+				}
+				return nil, patternProjectError(readErr)
+			}
+			old := doc.Project
+			if old.ID != projectID || old.CurrentRevision != 1 || old.LockVersion != 1 || old.CreatedBy == "" ||
+				old.CreatedBy != authsrv.GetAdminUsername(ctx) || old.Title != title ||
+				old.Format != req.GetFormat() || old.TechCardID != techCardID ||
+				old.PayloadSHA256 != sha || old.PayloadSize != uint64(len(req.GetPayload())) {
+				return nil, patternProjectError(entity.ErrPatternProjectConflict)
+			}
+			return &pb_admin.SavePatternProjectResponse{Project: patternProjectToPB(old)}, nil
+		}
 		return nil, patternProjectError(err)
 	}
 	s.cleanupPatternProjectObjects(ctx, pruned...)
